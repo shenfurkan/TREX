@@ -53,19 +53,28 @@ planet exists, and the output field `claim_eligible` is always `false`.
 
 ## What you need
 
-1. A light curve of the signal with per-point flux uncertainties. The
-   single-curve route takes a folded curve with times relative to the transit
-   midpoint; calibrate the uncertainties at native cadence before folding.
+1. A light curve of the signal with per-point flux uncertainties. The folded
+   route takes a folded curve with times relative to the transit midpoint;
+   calibrate the uncertainties at native cadence before folding, then supply the
+   native exposure and phase-bin width. The joint-observation route takes
+   native-time observations with one shared TDB reference, one epoch and, for
+   each observation, its own band response, exposure quadrature, aperture shares
+   and fixed fractional uncertainty; it does not fold the data.
 2. A stellar scene: the target's mass, radius, temperature, TESS magnitude,
    parallax and metallicity; every resolved neighbour with its brightness
    difference and share of the aperture flux; a bound on unresolved companions;
    and a simulated background-star population for the field.
-   `target.from_tic` can acquire this scene from public archives.
+   `target.from_tic` can acquire this scene from public archives. A joint scene
+   also declares one `datasets` record per observation, with matching band,
+   aperture and source shares.
 3. The measured period in days and depth in ppm.
 
 TREX does not find the signal, choose its period or ephemeris, calibrate the
 noise, localise the source or measure a high-resolution contrast curve. Those
-steps come before TREX.
+steps come before TREX. The folded route is TESS-only. The joint route can use
+another passband only with a matching physical light model; only TESS has a
+packaged limb-darkening coefficient table. The AstroImageJ importer is
+`trex.app.aij_loader.read_aij_observation`.
 
 ## Install
 
@@ -127,9 +136,11 @@ scene from public archives. The exact signatures, units and errors are in the
   the noise weights. Start with the
   [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/tutorial.md),
   then [From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/from-tic.md).
-- **From prepared files:** `python -m trex.run` runs a single folded curve or
-  joint observations from an input directory, can resume a paused run and
-  reports the outcome as an exit code. See
+- **From prepared files:** `python -m trex.run` runs a folded single curve,
+  native-time joint observations, or a period measure from an input directory,
+  can resume a paused run and reports the outcome as an exit code. AstroImageJ
+  tables are read first with the Python importer, not directly by the command.
+  See
   [Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/prepared-runs.md).
 
 With the production budget, the synthetic example takes hours on a few CPU
@@ -139,12 +150,18 @@ These are expectations, not a benchmark.
 ## Reading the result
 
 A completed run has `status: ok` in `summary.json`. If the evidence is missing,
-insufficient or has not converged, TREX writes `failure.json` with a deferred
-status and no FPP or NFPP instead of reporting a number. A deferral is a
-statement about convergence, not a probability of zero. A small FPP is not a
-detection, a validation or a confirmation. `scenarios.csv` lists each
-scenario's probability; an `unavailable` row carries its reason and contributes
-no weight.
+insufficient or has not converged, TREX records `failure.json` with a deferred
+status and no FPP or NFPP instead of reporting a number, when a new output can
+be published; an existing output is left untouched, and a checkpoint pause
+leaves no output. A non-`ok` `TrexResult` returned by `run_trex_vetting` is not
+written by the command: the target API records it as a failure, so a non-`ok`
+status is not a successful probability. A deferral is a statement about
+convergence, not a probability of zero. A small FPP is not a detection, a
+validation or a confirmation. `scenarios.csv` exists only for an `ok` result; it
+lists one row per modelled scenario and host, including `host-excluded`
+neighbours at zero probability. A scenario missing a required input prevents
+publication and is named in `unavailable_scenarios` or in `failure.json`; it is
+not a zero-probability row.
 [Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/outputs.md)
 explains every field.
 

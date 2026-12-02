@@ -1,11 +1,12 @@
 # Inputs and units
 
-This page lists what you have to supply: the phase-folded light curve and
-measured transit parameters, the per-sector weights, the scene (calibrated
-target, resolved neighbours, aperture flux shares and background population),
-the contrast curve and the TRILEGAL file, with their units, accepted values and
-the validation TREX applies. It is a reference; the [tutorial](tutorial.md)
-shows the calls in order and [From a scene](from-scene.md) shows how to build a
+This page lists what you have to supply: either a phase-folded light curve or
+native-time joint observations, the measured transit parameters, the
+per-sector weights or per-dataset shares, the scene (calibrated target, resolved
+neighbours, aperture flux shares and background population), the passbands, the
+contrast curve and the TRILEGAL file, with their units, accepted values and the
+validation TREX applies. It is a reference; the [tutorial](tutorial.md) shows
+the folded calls in order and [From a scene](from-scene.md) shows how to build a
 scene by hand.
 
 TREX never replaces a missing measurement with a default. The run either
@@ -15,6 +16,12 @@ a fabricated background) would change the probabilities without telling the
 reader.
 
 ## 1. The light curve and measured parameters
+
+This section describes the folded single-curve route. The joint-observation
+route keeps native times and per-dataset responses and is described in
+[section 1.1](#11-joint-observations-native-time-bands-and-per-dataset-apertures);
+it does not use `sector_weights`, `exptime_days` or `bin_integration_days` as
+separate arguments.
 
 `calc_probs` and the low-level `run_trex_vetting` take the same observations
 under slightly different argument names:
@@ -165,9 +172,101 @@ unqualified spacecraft state-vector origins/frames are unsupported.
 `trex.photometry.time_axis` then performs split-JD reference rebasing without
 collapsing absolute Julian dates to one float.
 
+### 1.1 Joint observations: native time, bands and per-dataset apertures
+
+The joint route is for data that are not folded: several visits, possibly in
+different filters, each with its own detector response and aperture. It is not
+an alternative way to pass one folded TESS curve. Use it only when every
+observation has a measured band response, exposure model and aperture share.
+
+The input objects are `trex.photometry.observations.Observation` and
+`ObservationSet`. Each `Observation` owns one retained chronological stream:
+
+| Field | Unit or form | Rule |
+|---|---|---|
+| `dataset_id` | non-empty string | unique within the set; also the scene dataset key |
+| `segment_id` | non-empty string | retained visit or segment identity |
+| `band_id` | instrument-qualified string | contains `/` and no whitespace; for example `Roman/WFI03.F146`, not a bare filter letter |
+| `response_id` | non-empty string | edition identity of the response/model asset; must equal the bound `StellarLight` grid's passband input ID |
+| `time_axis` | `TimeAxis` | native TDB midpoints, split reference; the observation's own header cadence and stamp |
+| `flux`, `sigma` | normalized fractional aperture flux | one value per retained row; `sigma` scalar or per row, finite and positive |
+| `exposure_response` | `ExposureResponse` | explicit boxcar or stacked live windows; each observation owns its exposure integration |
+| `aperture_id` | non-empty string | must match the scene dataset's `aperture.id` |
+| `source_shares` | mapping source ID to scalar or per-row fraction | every scene source must be present; `None` is unknown and is refused, while exact `0` is a flat prediction |
+| `lineage` | one nonempty collection per row | original exposure identities; no exposure may appear in two rows |
+| `raw_rows`, `raw_count` | integer indices and count | retained rows into the original product; masking belongs to the producer |
+| `uncertainty_source` | non-empty string | states how the fixed fractional uncertainty was calibrated |
+| `baseline` | `GaussianBaseline` or `None` | optional per-observation proper Gaussian prior |
+
+An `ObservationSet` requires at least one observation and one shared
+`astropy.time.Time` reference in TDB. Each observation keeps its own native
+chronological rows; the epoch is one conjunction in days relative to the shared
+reference, common to every band. Do not pass a per-band epoch, a folded time
+array, or a separate legacy `exptime_days` or phase-bin width: the joint
+observations own their exposure, aperture and baseline models.
+
+`trex.evidence.joint_observations.ScenarioObservations` binds a
+`trex.models.joint_likelihood.JointLikelihood`, the host source ID, the shared
+epoch and one `StellarLight` per band. It refuses a missing band model, a
+band/response mismatch, a scene dataset with a different band or aperture, a
+missing source share, and a share that differs from the calibrated scene. A
+band's physical light is compiled from that band's response table and the
+target's own extinction; the TESS limb-darkening lookup is not substituted for
+another band.
+
+For a prepared joint run, the scene also declares one `datasets` record per
+observation. The record names the `dataset_id`, the native `band` (at minimum
+its `id`; optional `unit`, `system`, `reference` and `population_column`), the
+`aperture` (`id`, `kind`, `denominator`, optional `denominator_value` and
+`frame`), per-source `shares`, optional `outside_aperture`, `magnitudes` and
+`cadence_ids`. `tic_id` may be `None` when an exact `target_identity` is
+supplied; `target_source_id` names the host in the same identity text used by
+the observations. When several bands exist and no TESS cut applies,
+`background_selection_band` must name one dataset band whose own target
+magnitude and depth define the shared background faint limit. Every dataset
+must state every scene source: an omitted source is not silently a zero.
+
+### 1.2 Passbands and response tables
+
+A passband is an instrument-qualified response, not a filter letter. The
+`trex.stellar_light.response.SpectralResponse` record keeps the source's
+wavelength convention, detector type (energy or photon counter), declared
+components (filter, instrument, detector, atmosphere) and zero-point system.
+TREX refuses a negative response rather than clipping it, and implements no
+bandpass conversion: a TESS contrast curve cannot be converted to another band,
+and a response table cannot be relabelled as another instrument.
+
+The packaged and verified reader foundations are:
+
+| Foundation | Reader | What it accepts | Current limit |
+|---|---|---|---|
+| TESS | canonical `TESS/TESS.T` | Folded TESS photometry and the packaged limb-darkening grid | The folded route is TESS-only; a non-TESS contrast curve is refused |
+| Roman/WFI | `trex.acquisition.passbands.read_roman_effective_area` | One GSFC per-SCA effective-area column in m², for SCA 1-18, with the file's own m² declaration and an explicit wavelength unit | Pre-launch released parameters, not an in-flight calibration; historical WFIRST labels such as `W146` are refused, and no Roman wide-band limb-darkening table is installed |
+| Roman/WFI zero points | `read_roman_zero_points` | The released per-SCA Vega, AB and ST magnitudes | The three systems are kept separate; they are not interchangeable without the source's own conversion |
+| PLATO | `read_plato_transmission` | One declared DLR-TN-0113 v2 N-CAM or F-CAM transmission column, in nm | Optics and filters only, with no detector quantum efficiency; pre-launch as-designed or expected curves, not an in-flight calibration |
+| Ground-based SVO | `read_svo_response` | A locally obtained SVO VOTable with an explicit air or vacuum wavelength convention | Not bundled, and no redistribution right is asserted; a filter-only curve is not a complete telescope, detector and atmosphere response |
+
+Roman effective areas include filter, optics and detector quantum efficiency,
+but the reader cannot turn an as-designed curve into a measured one. PLATO
+transmission files contain no quantum efficiency, so they are not a complete
+photon response; a consumer needing absolute signal or detector-weighted
+colours must supply that edition explicitly.
+
+Only the canonical TESS response has a packaged limb-darkening coefficient
+table. `trex.stellar_light.host_limb_darkening.resolve_host_ldc` refuses a
+`Roman/` or `PLATO/` request instead of substituting TESS coefficients and
+points to the prepared PHOENIX angular profile. The official PLATO
+limb-darkening table is not installed, and the predeclared PLATO comparison
+fails its declared tolerances; see [How TREX works](how-trex-works.md). A joint
+observation can still use a Roman or PLATO response through a compiled
+`StellarLight` grid, but that is an angular-profile calculation, not a claim of
+validated Roman or PLATO limb-darkening coefficients.
+
 ## 2. Sector weights
 
-`sector_weights` maps each observed TESS sector to a positive weight:
+`sector_weights` maps each observed TESS sector to a positive weight. It belongs
+to the folded route; a joint-observation run does not take sector weights and
+uses its per-dataset aperture shares instead.
 
 ```python
 sector_weights={1: 3.0, 2: 1.0}
@@ -228,8 +327,11 @@ string, NaN or infinity is refused with `<field> must be a finite real scalar`
 
 `TargetScene` accepts a `sectors` list of positive integers but does not reject
 duplicates at construction; `bind_scene` refuses an empty or duplicated sector
-list, because the weights could not be matched to it unambiguously. A scene
-without `feh_dex` is constructible but every calculation refuses:
+list, because the weights could not be matched to it unambiguously. A
+joint-observation scene is the exception: its `datasets` carry the observation
+identities, so `sectors` may be empty and `tic_id` may be `None` with an exact
+`target_identity`. A scene without `feh_dex` is constructible but every
+calculation refuses:
 
 ```text
 scene.feh_dex is required to evaluate every false-positive scenario
@@ -651,6 +753,10 @@ reason. [API](api.md#noise-calibration) lists the signature.
   `source`) for resolved neighbours. It cannot be mixed with explicit `u1`/`u2`
   overrides, and a missing target `A_V` refuses rather than defaulting. Without
   it, the historical physics is retained.
+- `joint_observations`: a prepared `ScenarioObservations` for native-time joint
+  data. It owns the exposure, aperture and baseline models; pass
+  `sector_weights=None`, `exptime_days=None`, zero bin width and no separate
+  baseline. See [section 1.1](#11-joint-observations-native-time-bands-and-per-dataset-apertures).
 - `depth_sigma_ppm`, `duration_days`, `duration_sigma_days`: measured values
   that shape the proposal windows. They are optional and do not enter the
   likelihood. Bind them only when measured.
@@ -737,9 +843,12 @@ is not a scientific result and not a convergence failure.
 - [Outputs](outputs.md): the files these inputs produce.
 - [From a TIC ID](from-tic.md): how the acquisition fills the scene fields.
 - [From a scene](from-scene.md): the offline path.
-- [Prepared runs](prepared-runs.md): the legacy single-curve format and the
-  version-2 joint-observation format with compiled band-light assets.
+- [Prepared runs](prepared-runs.md): the legacy single-curve format, the
+  joint-observation format with compiled band-light assets, and the period
+  measure format.
 - [Background population](background-population.md): the TRILEGAL file and its
   fallback.
+- [Python API](api.md#astroimagej-photometry): the AstroImageJ importer and the
+  native-time observation API.
 - [Concepts](concepts.md): the units table and what the probabilities mean.
 - [Tutorial](tutorial.md): the calls in order.

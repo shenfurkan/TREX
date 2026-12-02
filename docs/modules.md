@@ -45,7 +45,7 @@ The short compatibility modules `trex.target`, `trex.scene`, `trex.engine`,
 | Evaluate | `run_trex_vetting` → `calc_target_evidences` → `simulate_TP`/`simulate_EB` and `lnL_TP`/`lnL_EB` | Per-scenario log evidences, ESS and fit records |
 | Normalize | `scenario_period_log_priors` → `compute_fpp_nfpp` (inside `generate_diagnostics`) | `FPP`, `NFPP`, the probability vector and diagnostics |
 | Refine if needed | `evidence_needs_escalation` → `run_mc_importance` → `run_nested_escalation` | Replacement evidences and a checkpoint |
-| Report | `write_outputs`, optionally `plot_fits` | `summary.json` and `scenarios.csv`, or `failure.json` |
+| Report | `write_outputs`, optionally `plot_fits` | `summary.json` and `scenarios.csv`, or `failure.json`; the command adds `period-marginalization.json` for a successful period run |
 
 The arrows are dependencies, not a claim that each function calls the next
 directly. `calc_probs` is the compatibility wrapper; the engine selects the
@@ -359,6 +359,8 @@ inference.
 | `acquire_host_tables(...)` | `trex.acquisition.neighbor_tables` | Retain Gaia, StarHorse and SHBoost host records |
 | `acquire_metallicity(...)` | `trex.acquisition.metallicity` | Acquire the ordered APOGEE, GALAH, GSP-Spec and SHBoost composition |
 | `acquire_background_population(...)` | `trex.acquisition.background_population` | Get a TRILEGAL population, or the recorded fallback |
+| `read_roman_effective_area(...)`, `read_roman_zero_points(...)` | `trex.acquisition.passbands` | Validate a Roman/WFI per-SCA effective-area or zero-point table |
+| `read_plato_transmission(...)`, `read_svo_response(...)` | `trex.acquisition.passbands` | Validate a PLATO transmission column or a local SVO VOTable; no band conversion |
 | `acquire_trilegal(...)` | `trex.acquisition.trilegal` | Submit, poll and retain a TRILEGAL population |
 | `tess_magnitude_from_gaia_photometry(...)` | `trex.acquisition.photometry` | Convert Gaia photometry with the TIC v8 relation |
 | `GaiaDetectionConstraint` | `trex.acquisition.gaia_constraints` | A source-scoped record; TREX 1.0 accepts only evidence-neutral records |

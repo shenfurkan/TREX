@@ -106,6 +106,7 @@ Open `trex-demo/result/summary.json`. The fields that matter first are:
 | `effective_sample_sizes` | Final ESS per scenario |
 | `scenario_monte_carlo_evidence` | First-stage evidence, its error, ESS and status per scenario |
 | `scenario_evidence_refinement` | Whether refinement replaced the first-stage estimate, and why |
+| `sampling_uncertainty` | Draw-level FPP/NFPP standard error, or why it is unavailable |
 | `unavailable_scenarios` | Scenarios excluded for a missing input, with reasons |
 | `diagnostics` | Named checks and numerical warnings |
 
@@ -250,6 +251,16 @@ weights[sector] = float(np.sum(1.0 / np.asarray(lc.flux_err.value) ** 2))
 positive weights. If the weights do not match the photometry, the dilution
 applied to the model will not match the dilution in the data.
 
+If you do not want to fold, or you have several bands, use the joint route
+instead. It takes native TDB times relative to one shared reference, each
+observation's own band response, exposure quadrature, aperture shares and fixed
+fractional uncertainty, and one epoch shared by all visits. The AstroImageJ
+importer and the `ObservationSet` contract are on
+[Prepared runs](prepared-runs.md#version-2-joint-observations) and
+[Python API](api.md#astroimagej-photometry). Do not mix a folded curve with
+joint observations: `calc_probs` and `run_observation_vetting` are different
+entry points.
+
 ## 4. Acquire the scene from a TIC ID
 
 For the public TOI-181 example:
@@ -297,8 +308,12 @@ explicit physical stellar light it must carry its own `stellar_atmosphere`. The
 archive order, fallbacks and retained records are on [From a TIC ID](from-tic.md).
 
 If you already have a calibrated `TargetScene`, use `target.from_scene` instead
-and see [From a scene](from-scene.md). Both paths require the same binding:
-sector weights, depth and exposure.
+and see [From a scene](from-scene.md). The folded path requires the same binding
+whether you acquire the scene with `from_tic` or supply it with `from_scene`:
+sector weights, depth and exposure. Native-time joint observations use a
+different binding: pass `joint_observations` and set `sector_weights=None` and
+`exptime_days=None`, because each observation owns its exposure, band, aperture
+and uncertainty; see [Prepared runs](prepared-runs.md#version-2-joint-observations).
 
 A measured high-resolution contrast curve can be supplied to either path with
 `contrast_curve` and `contrast_band="TESS"`. TREX does not acquire imaging
@@ -353,7 +368,7 @@ has not been established.
 | `0` | Completed with a reported FPP and NFPP. |
 | `1` | Execution failure, including publication failure; the original exception propagates. |
 | `2` | Input, checkpoint or output refused before a result existed. A new output retains `failure.json` when publication succeeds; an existing output is left untouched. |
-| `3` | Unresolved evidence: `failure.json` or a non-ok `summary.json` retains the reason, and no FPP/NFPP is reported as success. |
+| `3` | Unresolved evidence: `failure.json` retains the reason, and no FPP/NFPP is reported as success. A non-`ok` result returned by `run_trex_vetting` is not serialized by this command. |
 | `75` | Checkpoint pause; no new output is created. Rerun the same command with the same inputs and budget. |
 
 A non-zero exit is not an FPP of zero. For exit `75`, keep the checkpoint and
@@ -382,10 +397,13 @@ resolved-neighbour eclipse dominates, a nearby star is a better explanation. If
 competitive. No single row is the full inference.
 
 A completed example run writes `summary.json` and `scenarios.csv`; a refused
-calculation writes `failure.json` only, so a failed run cannot be read as an FPP
-of zero. Inputs rejected before the calculation may leave no file; the Python
-exception carries the validation message. `write_outputs` does not overwrite an
-existing non-empty directory.
+calculation writes `failure.json` only when a new output can be published, so a
+failed run cannot be read as an FPP of zero. Inputs rejected before the
+calculation may leave no file; the Python exception carries the validation
+message. `write_outputs` does not overwrite an existing non-empty directory.
+The `scenarios.csv` table exists only for an `ok` result; it includes
+`host-excluded` rows at zero probability, but a missing-input scenario prevents
+publication instead of appearing as an unavailable row.
 
 ### Reduced budgets, deferrals and production runs
 

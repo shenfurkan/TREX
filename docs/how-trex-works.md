@@ -336,12 +336,19 @@ coefficients from the same selection rule.
 
 These coefficient tables are TESS-band. TREX also bundles the PlatoSim3
 N-CAM and F-CAM optical-transmission curves (filter and instrument only; no
-detector quantum efficiency), but PLATO limb darkening is not validated: the
-predeclared comparison of TREX PHOENIX intensities through the packaged N-CAM
-curve with the official Morello et al. (2022, RNAAS 6, 248,
+detector quantum efficiency) and the GSFC Roman/WFI per-SCA effective-area and
+zero-point tables. Both are pre-launch released parameters, not in-flight
+calibrations; the readers validate their own units, identities and component
+declarations, and neither supplies a limb-darkening coefficient table. PLATO
+limb darkening is not validated: the predeclared comparison of TREX PHOENIX
+intensities through the packaged N-CAM curve with the official Morello et al.
+(2022, RNAAS 6, 248,
 <https://doi.org/10.5281/zenodo.7339706>) release fails its declared
 tolerances. TREX therefore claims no PLATO limb-darkening support; the same
-comparison must pass before any PLATO coefficient is used or quoted.
+comparison must pass before any PLATO coefficient is used or quoted. A Roman
+wide-band table (Sing et al. 2026, arXiv:2609.00263) is not installed in this
+release, so a Roman host also uses the prepared PHOENIX angular profile rather
+than a coefficient table.
 
 ## 4. Aperture flux, dilution and the renormalized light curve
 
@@ -402,6 +409,41 @@ f̄ = Σ_s w_s f_s / Σ_s w_s
 `w_s` is the sum of inverse variances of that sector's native cadences. This is
 the aperture combination only; the flux uncertainty is a separate, fixed
 native-time calibration (Section 5).
+
+## 4.1 Joint observations
+
+The joint route keeps every observation separate instead of folding it into one
+TESS curve. The scenario inventory, priors and normalization are unchanged; only
+the data model changes. For a source with aperture share `f_s` in a dataset, the
+predicted fractional aperture flux is
+
+```text
+F_model = 1 + f_s (F_intrinsic - 1)
+```
+
+where `F_intrinsic` is the same transit or eclipse shape on that dataset's
+native times. One orbital draw supplies one period, epoch, inclination,
+eccentricity and set of body radii to every dataset; each dataset evaluates the
+shape through its own band response and limb-darkening representation. The
+joint log likelihood is the sum of the per-dataset Gaussian terms, with each
+dataset's own fixed fractional uncertainty and exposure quadrature. It is not a
+product of independently renormalized TESS curves, and no dataset's `sigma` is
+re-estimated from another dataset.
+
+The shared epoch is one conjunction in TDB days relative to the observation
+set's split-JD reference. The same epoch applies in every band; a per-band
+timing offset is not part of this model. A dataset with an exact zero aperture
+share predicts flat flux there and remains in the scenario table; an unknown
+share is refused rather than treated as zero.
+
+The joint route requires an explicit physical light model for each band. The
+TESS limb-darkening table is not substituted for a Roman, PLATO or ground-based
+response. A native nested estimator is admitted only when every scenario the
+scene can produce has a native joint callback; otherwise the scalar joint
+likelihood with dynesty is retained. See
+[Prepared runs](prepared-runs.md#version-2-joint-observations) for the file
+contract and [Inputs](inputs.md#11-joint-observations-native-time-bands-and-per-dataset-apertures)
+for the field rules.
 
 ## 5. The likelihood
 

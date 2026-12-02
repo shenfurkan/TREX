@@ -49,14 +49,17 @@ star.bind_scene(scene, *, sector_weights, depth_ppm, exptime_days,
                 input_artifacts=None, bin_integration_days=0.0,
                 random_seed=None, baseline=None, stellar_light=None,
                 depth_sigma_ppm=None, duration_days=None,
-                duration_sigma_days=None)
+                duration_sigma_days=None, joint_observations=None)
 ```
 
 `scene` must be a validated `TargetScene`; another object raises
 `TypeError("scene must be a validated TargetScene")`. `from_scene` requires the
-three binding values `sector_weights`, `depth_ppm` and `exptime_days`; the
-remaining arguments are optional. `bind_scene` returns `None` and invalidates
-any earlier result on that target.
+three binding values `sector_weights`, `depth_ppm` and `exptime_days` for the
+folded route; the remaining arguments are optional. The joint-observation route
+passes `joint_observations` and sets `sector_weights=None` and
+`exptime_days=None` with zero bin width; the observations own the exposure,
+aperture and baseline models. `bind_scene` returns `None` and invalidates any
+earlier result on that target.
 
 `bind_scene` owns every evidence input: the scene, sector weights, depth, native
 exposure, bin width, run-seed choice and optional models. `calc_probs` receives
@@ -75,27 +78,34 @@ replace a bound value, so changing one requires rebinding the scene.
 | `duration_days`, `duration_sigma_days` | days | no | positive; centre the duration proposal; not likelihood data |
 | `baseline` | `GaussianBaseline` | no | advanced; dynesty only, single-sector scene, exact unbinned native-time observations |
 | `stellar_light` | `StellarLight` | no | advanced; requires the target's own `A_V` and, for each neighbour that can host the observed depth, its own `stellar_atmosphere` |
+| `joint_observations` | `ScenarioObservations` | no | native-time joint data; pass `sector_weights=None`, `exptime_days=None`, zero bin width and no separate baseline |
 
-`bind_scene` requires the scene's TIC ID and sector list to match the target,
-every scene source to appear exactly once in the target star table, the sector
-weights to cover exactly the scene sectors, and, when the target already
-retains a background digest, that digest to match the scene's background. It
-rebuilds the scene from `scene.to_dict()` and re-verifies the background before
-reducing the aperture fractions. A scene whose target, sectors or source table
-does not match is refused. Relative `input_artifacts` paths are resolved against
-the process working directory and recorded as absolute paths.
+`bind_scene` requires the scene's target identity and sector list to match the
+target, every scene source to appear exactly once in the target star table, the
+sector weights to cover exactly the scene sectors on the folded route, and, when
+the target already retains a background digest, that digest to match the
+scene's background. A joint scene matches by `target_source_id` and its
+`datasets`; it may have no TIC id and an empty sector list. It rebuilds the
+scene from `scene.to_dict()` and re-verifies the background before reducing the
+aperture fractions. A scene whose target, sectors or source table does not
+match is refused. Relative `input_artifacts` paths are resolved against the
+process working directory and recorded as absolute paths.
 
-The three required values are measurements from the caller's light curve.
-`depth_ppm` is the measured transit depth, not a fitted model parameter;
+The three required values are measurements from the caller's folded light
+curve. `depth_ppm` is the measured transit depth, not a fitted model parameter;
 `sector_weights` are the sums of inverse variances of the retained native
 cadences; `exptime_days` is the native exposure. TREX does not estimate red
-noise from folded times and does not derive a depth from the scene.
+noise from folded times and does not derive a depth from the scene. A joint run
+supplies the depth and the shared epoch; each observation supplies its own
+exposure and aperture model.
 
 After `calc_probs`, `star.write_outputs(directory)` writes `summary.json` and
-`scenarios.csv`, or `failure.json` when the calculation recorded a failure. It
-refuses a symlink and any existing output unless `existing_empty=True` is used
-for an empty directory; that flag is for a resumable output the command
-manages. See [Outputs](outputs.md).
+`scenarios.csv`, or `failure.json` when the calculation recorded a failure. A
+successful `python -m trex.run` period run writes `period-marginalization.json`
+beside `summary.json`; `write_outputs` itself does not. It refuses a symlink and any
+existing output unless `existing_empty=True` is used for an empty directory;
+that flag is for a resumable output the command manages. See
+[Outputs](outputs.md).
 
 A completed call has `trex_result.status == "ok"`. A convergence or
 missing-evidence refusal raises and leaves a failure record: that is a deferral,
@@ -114,7 +124,7 @@ scenario input, not a source attribution or a claim.
 
 | Field | Type and unit | Required | Rule |
 |---|---|---|---|
-| `tic_id` | integer | yes | positive; booleans are refused |
+| `tic_id` | integer or `None` | yes, or `None` with an exact `target_identity` | positive; booleans are refused. A scene with `None` needs an exact `target_identity` |
 | `ra_deg` | float, degrees | yes | finite, `[0, 360)` |
 | `dec_deg` | float, degrees | yes | finite, `[-90, 90]` |
 | `M_s_Msun` | float, solar masses | yes | finite and positive |
@@ -124,13 +134,53 @@ scenario input, not a source attribution or a claim.
 | `plx_mas` | float, milliarcseconds | yes | finite and positive |
 | `feh_dex` | float, dex | no | finite; `None` is allowed by the constructor but every calculation refuses; when supplied, `metallicity_provenance` is required and its `value_dex` must equal this value |
 | `metallicity_provenance` | mapping | with `feh_dex` | a caller-supplied record or an admitted catalogue record; see below |
-| `sectors` | list of integers | yes | positive integers; a JSON list, not a tuple or array; duplicates are refused when binding |
+| `sectors` | list of integers | folded: yes; joint: may be empty | positive integers; a JSON list, not a tuple or array; duplicates are refused when binding |
+
+### Joint-observation scenes
+
+A native-time joint scene declares its observations instead of per-sector TESS
+apertures:
+
+- `datasets`: one record per `Observation`, in declaration order. Each record
+  has `dataset_id`, `band` (at least `id`; optional `unit`, `system`,
+  `reference`, `population_column`), `aperture` (`id`, `kind`, `denominator`,
+  optional `denominator_value`, `frame`), `shares` (a source-to-fraction mapping
+  or the serialized list), optional `outside_aperture`, `magnitudes` and
+  `cadence_ids`. Every scene source must be named; an omitted source is refused,
+  not read as zero.
+- `target_source_id`: the host's exact identity text, matching the observation
+  source shares and `ScenarioObservations.host_id`.
+- `tic_id` may be `None` when `target_identity` supplies an exact catalogue
+  identity. A TIC id and an identity must agree when both are present.
+- `sectors` may be empty: the joint observations carry their own dataset
+  identities, not TESS sector numbers.
+- `target_aperture_flux_fractions` may be empty or omitted when `datasets` is
+  supplied; the dataset shares are the calibrated aperture evidence.
+- `background_selection_band` is required when the scene has more than one band
+  and no TESS background cut. It names a dataset band whose target magnitude and
+  depth define the shared background faint limit. `background_completeness` is a
+  verbatim statement, not a default of one.
+
+Bind the joint scene with:
+
+```python
+star = target.from_scene(
+    scene, sector_weights=None, depth_ppm=DEPTH_PPM, exptime_days=None,
+    joint_observations=joint_observations,
+)
+```
+
+`joint_observations` is a `ScenarioObservations` with the same host ID, a shared
+TDB epoch and one `StellarLight` per band. The scene's dataset IDs, bands,
+apertures and shares must match the observations exactly; a mismatch is refused
+before any draw. The prepared version-2 directory is written with
+`export_observation_input`; see [Prepared runs](prepared-runs.md#version-2-joint-observations).
 
 ### Aperture fractions and unresolved companions
 
 | Field | Type and unit | Required | Rule |
 |---|---|---|---|
-| `target_aperture_flux_fractions` | list of records | yes | non-empty; each record is `{"sector": integer > 0, "fraction": float in [0, 1]}`; sectors unique; the weighted target fraction must be positive |
+| `target_aperture_flux_fractions` | list of records | folded: yes; joint: may be empty | non-empty for a folded scene; each record is `{"sector": integer > 0, "fraction": float in [0, 1]}`; sectors unique; the weighted target fraction must be positive |
 | `contrast_separations` | 1-D float, arcseconds | with the curve | at least two points; finite; positive; strictly increasing |
 | `contrast_values` | 1-D float, magnitudes | with the curve | same shape as the separations; finite limiting Δmag; no monotonicity or sorting is imposed |
 | `contrast_provenance` | mapping | no | requires a measured curve; `kind` must be `measured-contrast-curve`; `source`, `band` and `limitation` must be non-empty strings; `band` must be TESS; extra keys are retained |
@@ -260,14 +310,16 @@ does not re-derive a missing provenance record from the values.
   `metallicity_unavailable_reason`, and to
   `aperture_flux_fractions_upper_95` and
   `aperture_flux_fraction_limitation`.
-- At binding, `sectors` must be non-empty and duplicate-free; every weighted
-  sector must appear in the target fraction list and in every neighbour's joint
-  fraction list. `bind_scene` requires `sector_weights` to equal the scene's
-  sectors, so the weighted set is the scene sector set. Extra fraction sectors
-  are unused.
-- The target's weighted fraction must be positive. The sum of the target and
-  all neighbour joint fractions must not exceed 1 beyond `eps * N`, where `N`
-  is the number of supplied shares.
+- At binding, a folded scene's `sectors` must be non-empty and duplicate-free;
+  every weighted sector must appear in the target fraction list and in every
+  neighbour's joint fraction list. `bind_scene` requires `sector_weights` to
+  equal the scene's sectors, so the weighted set is the scene sector set. Extra
+  fraction sectors are unused. A joint scene instead uses its `datasets` shares;
+  its `sectors` may be empty and its per-sector target fractions may be empty.
+- For a folded scene, the target's weighted fraction must be positive. The sum
+  of the target and all neighbour joint fractions must not exceed 1 beyond
+  `eps * N`, where `N` is the number of supplied shares. A joint scene enforces
+  the same per-dataset sum through its `datasets` records.
 - Neighbour `source_id` values must be unique. A source ID outside the scene is
   refused in `neighbor_parameter_evaluations`.
 
@@ -461,9 +513,10 @@ approximations apply to the observation.
 
 - [Inputs](inputs.md): every scene field, unit and rule.
 - [Prepared runs](prepared-runs.md): the same scene and light curve from three
-  files on the command line.
-- [Outputs](outputs.md): `summary.json`, `scenarios.csv` and `failure.json`.
-- [Python API](api.md): signatures, return values and the bound attributes.
+  files on the command line, including the version-2 joint format.
+- [Python API](api.md#astroimagej-photometry): the AstroImageJ importer,
+  native-time observation API, signatures and bound attributes.
+- [Outputs](outputs.md): `summary.json`, `scenarios.csv`, `period-marginalization.json` and `failure.json`.
 - [From a TIC ID](from-tic.md): the acquisition path.
 - [Background population](background-population.md): the CSV format and the
   fallback.

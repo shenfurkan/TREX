@@ -57,20 +57,43 @@ keep their own attribution notices.
 
 ## What a run looks like
 
-A run needs three things:
+Every run needs a light curve, a stellar scene and the measured period and
+depth. The light curve arrives by one of two routes:
 
-1. Prepared photometry with per-point flux uncertainties. The single-curve
-   route takes a folded curve with times relative to transit midpoint; calibrate
-   the uncertainties at native cadence before folding. The joint-observation
-   route takes separate observations with a shared TDB time reference,
-   exposure information and per-band light models, without folding them.
-2. A stellar scene: the target's mass, radius, temperature, TESS magnitude,
-   parallax and metallicity; every resolved neighbour with its brightness
-   difference and share of the aperture flux; a bound on unresolved companions;
-   and a simulated background-star population for the field.
-3. The measured period in days and depth in ppm. Supply exposure and per-sector
-   weights for a single curve, or the epoch in the shared time reference for
-   joint observations. See [Prepared runs](prepared-runs.md) for the file layouts.
+| If you have | Use | Time basis | Flux model |
+|---|---|---|---|
+| Folded TESS photometry from one or more sectors | `target.from_tic` or `target.from_scene`, then `calc_probs`, or a version-1 prepared directory | Phase-folded TDB days from transit midpoint | One fixed calibrated `sigma`, shared by every point or supplied per point |
+| Native-time observations in one or more passbands, not folded | `run_observation_vetting`, or `export_observation_input` then a version-2 prepared directory | Native TDB days relative to one shared split-JD reference | Each observation keeps its own band response, exposure quadrature, aperture shares and fixed fractional uncertainty |
+
+Choose the folded route for the ordinary TESS vetting case: it is the route the
+scenario definitions, limb-darkening tables and contrast-curve handling are
+calibrated for. Choose the joint route only when you have independent
+observations whose passbands, exposures and apertures you can calibrate per
+dataset; it evaluates the same scenarios but does not fold the data or reuse a
+TESS sky-aperture model.
+
+The scene is the same kind of object in both routes. The folded route uses the
+target's and neighbours' per-sector aperture flux fractions and your
+inverse-variance sector weights. The joint route declares one `datasets` record
+per observation: its dataset ID, instrument-qualified band ID, aperture
+identity, per-source aperture shares and band magnitudes. The scene's dataset
+IDs, bands, apertures and shares must match the observations exactly.
+
+Passbands are part of the input, not a label TREX converts. The folded route is
+TESS-only. The joint route requires a physical `StellarLight` model for every
+band, built from that band's response table. TREX packages the canonical TESS
+response and readers for Roman/WFI, PLATO and local SVO tables; only TESS has a
+packaged limb-darkening coefficient table. See
+[Inputs](inputs.md#12-passbands-and-response-tables) for the readers and their
+limits.
+
+The measured period is always in days, and the depth is always in ppm. A folded
+run also needs the native exposure, the phase-bin width and per-sector weights.
+A joint run supplies the exposure inside each `Observation` and the conjunction
+epoch relative to the shared TDB reference; it does not also take a separate
+exposure, bin width or sector weights. See [Prepared runs](prepared-runs.md) for
+both file layouts and [Python API](api.md#astroimagej-photometry) for the
+AstroImageJ importer.
 
 TREX draws simulated systems from astrophysical priors for each scenario and
 computes how well each draw reproduces the light curve. It averages the
@@ -78,6 +101,20 @@ likelihood over the draws to get a scenario **evidence**, applies the scenario
 period prior, and normalizes the evidences into probabilities. FPP sums every
 modelled explanation except a planet on the target. NFPP sums the explanations
 hosted by resolved neighbours.
+
+The `python -m trex.run` command writes `summary.json` and `scenarios.csv` for
+`status: ok`; the table has one row per modelled scenario and host, including
+physically `host-excluded` neighbours at zero probability. A successful
+period-marginalized run also leaves `period-marginalization.json`; a non-`ok`
+period result is recorded as `failure.json`, not as that file. A raised refusal,
+deferral or execution failure leaves `failure.json` instead when a new output
+can be published, with no scenario table and no FPP/NFPP; an existing output is
+left untouched, and a checkpoint pause leaves no output. A non-`ok` `TrexResult`
+returned by `run_trex_vetting` is not written by the command: `calc_probs`
+refuses to build a probability table for it and records the failure. Sampling
+and refinement diagnostics are in `summary.json` (`effective_sample_sizes`,
+`scenario_monte_carlo_evidence`, `scenario_evidence_refinement`,
+`sampling_uncertainty`).
 
 ## Install
 
@@ -153,6 +190,7 @@ at a fixed URL under `/docs/` for agents and plain-text readers.
 | analyse a TESS target from a TIC ID | [Tutorial](tutorial.md), then [From a TIC ID](from-tic.md) |
 | use my own stellar scene | [From a scene](from-scene.md), with [Inputs](inputs.md) open |
 | run from prepared files | [Prepared runs](prepared-runs.md) |
+| use native-time observations from several passbands | [Prepared runs](prepared-runs.md#version-2-joint-observations), then [Python API](api.md#astroimagej-photometry) for the AstroImageJ importer |
 | read a result | [Outputs](outputs.md), then [Concepts](concepts.md) |
 | understand how a probability was computed | [How TREX works](how-trex-works.md) |
 | find what a function or module does | [Module and function reference](modules.md) |

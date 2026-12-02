@@ -11,7 +11,10 @@ TREX uses the fixed scenario inventory of Giacalone et al. (2021), *AJ* 161, 24,
 <https://doi.org/10.3847/1538-3881/abc6af>: 15 target scenarios and three
 scenario types for each resolved neighbour. The 18 names are 15 target names
 plus three neighbour names; the evaluated vector has `15 + 3n` entries when the
-scene has `n` resolved neighbours.
+scene has `n` resolved neighbours. The same inventory and row meanings apply to
+a folded single-curve run and to a native-time joint run; the joint route
+changes how each dataset's aperture share and band light enter the likelihood,
+not which scenarios exist.
 
 ## Naming
 

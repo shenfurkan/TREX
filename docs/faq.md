@@ -167,6 +167,44 @@ The forward model integrates the transit over the actual exposure. A guessed
 exposure changes the predicted shape. The binding records the real cadence; the
 calculation must use it.
 
+### Should I fold my light curve or prepare joint observations?
+
+Use the folded route for ordinary TESS photometry: `target.from_tic` or
+`target.from_scene`, then `calc_probs`. It takes one fixed calibrated `sigma`,
+the native exposure, the phase-bin width and per-sector inverse-variance
+weights, and it is the path the packaged TESS limb-darkening grid and
+contrast-curve rules are built for.
+
+Use the joint route only for native-time observations whose passbands,
+exposures and apertures you can calibrate per dataset: `run_observation_vetting`,
+or `export_observation_input` followed by `python -m trex.run`. Each observation
+keeps its own band response, `ExposureResponse`, `aperture_id`, per-source
+shares and fixed fractional uncertainty, and all visits share one TDB reference
+and one epoch. It does not take a separate exposure, bin width or sector
+weights. See [Prepared runs](prepared-runs.md#version-2-joint-observations).
+
+### Can I import an AstroImageJ table directly?
+
+Not into `python -m trex.run`. Read the table with
+`trex.app.aij_loader.read_aij_observation`, add the returned `Observation` to an
+`ObservationSet`, and export that set with `export_observation_input`. The
+importer needs exactly one each of `BJD_TDB`, `rel_flux_T1`, `rel_flux_err_T1`,
+`AIRMASS` and `FWHM`, at least two rows, and full TDB barycentric Julian dates.
+It does not mask, detrend or re-estimate the uncertainty. See
+[Python API](api.md#astroimagej-photometry).
+
+### Which passbands can TREX use?
+
+The folded route is TESS-only, and a contrast curve must be in the TESS band.
+The joint route can use another response only with a matching `StellarLight`
+grid. TREX packages a Roman/WFI per-SCA effective-area reader and PLATO N-CAM
+and F-CAM transmission readers, plus a local SVO VOTable reader. The Roman and
+PLATO tables are pre-launch released parameters, not in-flight calibrations;
+PLATO has no detector quantum efficiency in the packaged curves. Only TESS has
+a packaged limb-darkening coefficient table, so Roman and PLATO hosts use the
+prepared PHOENIX angular profile. See
+[Inputs](inputs.md#12-passbands-and-response-tables).
+
 ## Convergence and refinement
 
 ### What does a low effective sample size mean?
@@ -195,7 +233,11 @@ not a deferred result.
 
 Read the exception and, if present, `failure.json`. Missing observations, archive
 outages and numerical failures are not zero probabilities. A check that fails
-before the calculation starts may not create an output file.
+before the calculation starts may not create an output file. A non-`ok`
+`TrexResult` returned by `run_trex_vetting` has no probability table; the target
+API records it as a failure rather than publishing a non-`ok` summary. If a
+`summary.json` exists with a non-`ok` status, read `status` and the diagnostics
+before any number: it is a deferral, not an FPP of zero.
 
 ### Why does refinement not run at 4,096 draws?
 

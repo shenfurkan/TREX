@@ -299,9 +299,11 @@ matched-input comparison reports joint differences rather than a single cause.
   checkpoints; the estimator is part of the resume binding.
 - `python -m trex.run` distinguishes lifecycle exits: `0` completed with FPP
   and NFPP; `1` execution failure (including numerical or required-record
-  publication failure); `2` input/checkpoint/output refusal; `3` unresolved
-  evidence; `75` checkpoint pause. A returned non-ok result retains a non-ok
-  summary, not a successful probability result.
+  publication failure); `2` input/checkpoint/output refusal; `3` raised
+  unresolved evidence; `75` checkpoint pause. A `TrexResult` returned non-`ok`
+  by `run_trex_vetting` has no probability table; the target's `calc_probs`
+  records it as a failure, so the command writes `failure.json`, not a non-`ok`
+  summary.
 - With a new output, the prepared-input command retains `failure.json` for
   handled input/checkpoint refusals and raised calculation failures or
   deferrals, including the original exception and diagnostics, when publication

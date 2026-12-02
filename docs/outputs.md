@@ -1,18 +1,21 @@
 # Outputs
 
 This page explains what a run writes and what each field means. It covers the
-files produced by `write_outputs`, the columns of the scenario table, the
-failure record, checkpoints, plots and logs.
+files produced by `write_outputs`, the command's period-marginalization file, the
+columns of the scenario table, the failure record, checkpoints, plots and logs.
 
-A successful run writes two files:
+A successful `python -m trex.run` run writes two files, plus a third for a
+period-marginalized run:
 
 ```text
 result/
 ├── summary.json
-└── scenarios.csv
+├── scenarios.csv
+└── period-marginalization.json   # successful version-3 input only
 ```
 
-A refused, deferred or failed calculation may write one file instead:
+The command may write one file instead for a refused, deferred or failed
+calculation:
 
 ```text
 result/
@@ -22,21 +25,25 @@ result/
 The command-line path and its input directory are documented in
 [Prepared runs](prepared-runs.md). Inputs rejected before a calculation starts
 may leave no file at all; the Python exception carries the reason. Existing
-output directories are never overwritten.
+output directories are never overwritten. `scenarios.csv` exists only for a
+completed `ok` result; a failure, deferral or pause has no scenario table.
 
 ## Outcomes
 
 | Outcome | Record | Command exit |
 |---|---|---|
-| Completed calculation | `summary.json` and `scenarios.csv`, `status: ok` | 0 |
-| Insufficient, missing or unconverged evidence | `failure.json` with `operational_diagnosis.status: deferred`; no FPP/NFPP | 3 |
+| Completed calculation | `summary.json` and `scenarios.csv`, `status: ok`; `period-marginalization.json` for a period run | 0 |
+| Insufficient, missing or unconverged evidence, raised | `failure.json` with `operational_diagnosis.status: deferred`; no FPP/NFPP | 3 |
 | Execution failure | `failure.json` with `operational_diagnosis.status: failed` | 1 |
 | Refusal before a result | `failure.json` when a new output can be published, otherwise no record | 2 |
 | Paused refinement | no output file from the command; a library `write_outputs` record is a deferred `failure.json` with category `paused` | 75 |
 
-Publication itself can fail; the original exception then propagates and a
-record is not guaranteed. A pause is a recovery state, not a deferral or an
-execution failure. A run with fewer than 1,000,000 draws per scenario is a
+A non-`ok` `TrexResult` returned directly by `run_trex_vetting` is not a file
+outcome: `calc_probs` refuses to build a probability table for it and records
+the failure, so the command writes `failure.json` rather than a non-`ok`
+summary. Publication itself can fail; the original exception then propagates
+and a record is not guaranteed. A pause is a recovery state, not a deferral or
+an execution failure. A run with fewer than 1,000,000 draws per scenario is a
 software check: an `ok` status at such a budget is not production-budget
 scientific evidence.
 
@@ -58,6 +65,7 @@ The top-level keys are exactly:
 | `claim_eligible` | boolean | Always `false` |
 | `input_identity` | string | Digest of the bound scene and the scientific inputs the engine evaluated |
 | `effective_sample_sizes` | object | Final Kish effective sample size (ESS) by scenario, where the retained estimator reports one |
+| `sampling_uncertainty` | object | Draw-level delta-method standard error of FPP/NFPP, or an explicit `status: unavailable` record with its reason |
 | `scenario_monte_carlo_evidence` | array | First-stage Monte Carlo evidence, its error, ESS and availability per scenario |
 | `scenario_evidence_refinement` | array | Whether a refinement stage replaced each Monte Carlo estimate |
 | `unavailable_scenarios` | array | Scenarios whose required model input was absent, with reasons; a run containing one normally defers |
@@ -97,6 +105,27 @@ substitution that reports no Kish ESS may be absent from the map; its estimate
 is then described in `scenario_evidence_refinement` and
 `supplemental_nested_evidence`. The map is evidence about the realized weights,
 not a convergence certificate.
+
+### `sampling_uncertainty`
+
+The draw-level sampling record for the normalized FPP/NFPP pair. It is not a
+population or model spread, and it is not a claim calibration.
+
+| Field | Meaning |
+|---|---|
+| `status` | `available` when every scenario with normalized probability reported a log-evidence error; otherwise `unavailable` |
+| `reason` | `missing-scenario-log-evidence-error`, `degenerate-evidence-set`, `no-normalized-probabilities`, `shared-period-draws` or `not-computed` |
+| `method` | `delta-method-independent-scenario-log-evidence-errors` |
+| `error_unit` | `nats` |
+| `population_spread_included`, `missed_support_included` | `false` in this release |
+| `limitations` | The prose limit that applies to the record |
+| `scenarios_without_log_evidence_error` | Scenario keys that blocked an available estimate |
+| `fpp_standard_error`, `nfpp_standard_error` | Joint standard errors, present only when `status` is `available` |
+| `fpp_nfpp_covariance`, `fpp_nfpp_correlation` | Joint covariance and correlation; the correlation is null when either standard error is zero |
+
+A missing error makes the whole estimate `unavailable`; it is not replaced by
+zero. A period-marginalized run with shared period draws reports
+`shared-period-draws` because the per-period covariance is not estimated.
 
 ### `scenario_monte_carlo_evidence`
 
@@ -341,13 +370,19 @@ coordinates and interpolation). The `background_population` record carries the
 fallback model, population SHA-256, trigger and limitation. The unmeasured
 optional records are absent rather than filled with defaults.
 
-## 2. `scenarios.csv`
+## 2. `scenarios.csv` and `period-marginalization.json`
 
-One row per scenario and host, in scenario-index order. The columns are exactly:
+One row per scenario and host, in scenario-index order, for a completed `ok`
+result. A failure, deferral or pause has no scenario table. Physically
+`host-excluded` neighbours still appear, at probability zero, so the inventory
+is visible; a scenario excluded for a missing input blocks publication instead
+of appearing here.
+
+The columns are exactly:
 
 | Column | Unit | Meaning |
 |---|---|---|
-| `ID` | none | Host star identifier; the target's TIC ID or the neighbour's source ID |
+| `ID` | none | Host star identifier; the target's TIC ID, or its exact target source ID in a joint scene, and the neighbour's source ID |
 | `scenario` | none | `TP`, `EB`, `NTP`, ... |
 | `M_s` | M☉ | Host mass of the representative draw |
 | `R_s` | R☉ | Host radius of the representative draw |
@@ -390,12 +425,37 @@ Reading the table:
 No single row carries the full inference, which is the evidence integral. Treat
 the representative draw as a visual and numerical summary only.
 
+### `period-marginalization.json`
+
+A successful version-3 `python -m trex.run` (`status: ok`) writes this file
+beside `summary.json`; `write_outputs` itself does not. A non-`ok` period result
+is recorded as `failure.json`, not as this file. It records how the per-period
+evidences were combined; it is not a second probability table.
+
+| Field | Meaning |
+|---|---|
+| `method` | Registered period-evidence method |
+| `measure` | The validated `PeriodMeasure` record, including its period support and provenance |
+| `status` | Marginalization status; the command writes this file for a successful (`ok`) run |
+| `reference_period_days` | Period of the phase-folded observation; one of the hypotheses |
+| `n_draws`, `random_seed`, `same_seed_across_periods` | Draw budget and seed reused at every period |
+| `effective_sample_sizes` | Per-scenario minimum ESS over evaluated periods, a routing input, not a mixture error |
+| `per_period` | One row per hypothesis with `period_days`, `status`, prior-free `lnZ`, per-period ESS, structural-zero statuses, JAX fallbacks and limb-darkening events |
+| `marginalized_lnZ`, `marginalized_scenario_log_priors` | Marginalized per-scenario evidence and applied period-prior terms |
+| `scenarios_without_period_prior_support` | Scenarios with no G21 prior support at one or more periods; their presence makes the status `prior-unsupported` |
+| `sampling_uncertainty` | Prose stating that the supplied period masses are fixed and their uncertainty is not propagated |
+
+A `prior-unsupported` file is not an FPP/NFPP of zero. The retained
+probabilities are conditional on the supported scenarios.
+
 ## 3. Failures and status
 
 ### Status values
 
-A published `summary.json` records a calculation outcome. Read `status` before
-reading `FPP` or `NFPP`; only `ok` supplies a usable pair.
+A calculation result records an outcome in `status`. Read it before reading
+`FPP` or `NFPP`; only `ok` supplies a usable pair. The command publishes a
+`summary.json` only for `ok`; the non-`ok` values below describe a returned
+`TrexResult` or a failure record.
 
 | Status | Meaning and reader action |
 |---|---|
@@ -403,6 +463,7 @@ reading `FPP` or `NFPP`; only `ok` supplies a usable pair.
 | `degenerate_evidence` | A missing-input, numerical or effective-sample-size gate prevented a usable normalization. Treat the run as deferred, not as a probability of zero |
 | `all_neginf` | Every sampled scenario had zero finite weight. `FPP` may show the normalization fallback `1.0`; that is a failed computation, not a measured FPP |
 | `anomaly` | `NaN` or `+inf` appeared in the evidences; no FPP or NFPP is usable |
+| `prior-unsupported` | A period-marginalized run has no G21 period-prior support for at least one scenario. The retained probabilities are conditional on the supported scenarios and no FPP/NFPP is derived; the command records this as `failure.json`, not a published summary |
 
 `not-run` is the default status of an in-memory `TrexResult` before any
 calculation and is not a normal output file. "Deferred" and "paused" are
@@ -411,9 +472,10 @@ lifecycle outcomes, not additional `status` strings.
 The normal calculation path publishes a completed result only for `ok`; a
 non-`ok` result raised by `calc_probs` is recorded as `failure.json` through the
 target's failure record, with convergence and missing-evidence cases normally
-arriving as `TrexEvidenceUnavailableError`. A returned non-`ok` result is a
-deferral (exit 3) with no usable probability, and neither form is a probability
-of zero.
+arriving as `TrexEvidenceUnavailableError`. A `TrexResult` returned directly by
+`run_trex_vetting` can carry a non-`ok` status, but it has no probability table
+and is not a command output; the command path records it as a failure. Neither
+form is a probability of zero.
 
 ### `failure.json`
 
@@ -533,6 +595,10 @@ Resume requires:
 - the same TREX source/tables and integration inputs for the nested sampler
   state.
 
+A period-marginalized run (version 3) does not produce a fixed-period
+`monte-carlo.json`; it refuses a fixed-period escalation state rather than
+reusing one.
+
 A pause is a recovery state, not a deferral or an execution failure: it retains
 the seed, budget and input identity and produces no probability. The handoff
 binding compares the input digests of `trex-input.json`,
@@ -615,7 +681,7 @@ codes.
 | `0` | Completed with `status: ok` and a reported FPP/NFPP pair |
 | `1` | Execution failed, including a publication failure; the original exception is retained |
 | `2` | Input, checkpoint or output refused before a result existed; a new output may retain `failure.json` |
-| `3` | The calculation ran but required evidence stayed unresolved; `failure.json` (or a returned non-`ok` result) retains the reason, and no FPP/NFPP is reported as a success |
+| `3` | The calculation ran but required evidence stayed unresolved; `failure.json` retains the reason, and no FPP/NFPP is reported as a success |
 | `75` | Refinement paused at a retained checkpoint; the command creates no output file, and rerunning the same command with the same inputs and controls continues it |
 
 ## 8. A reading checklist
@@ -630,7 +696,9 @@ Read in this order:
 3. `effective_sample_sizes`, `scenario_evidence_refinement` and
    `supplemental_nested_evidence` agree: every scenario has a finite ESS or an
    explicit substitution, sub-floor scenarios are refined or below the routing
-   allowance, and every substituted estimate names its estimator.
+   allowance, and every substituted estimate names its estimator. Check
+   `sampling_uncertainty` separately: its `status` says whether a draw-level
+   standard error exists, not whether the model is correct.
 4. `FPP` and `NFPP` are finite and consistent with the scenario table. The
    `fpp`, `nfpp` and `overall` diagnostics are a threshold screen, not a claim.
 5. `scenarios.csv` tells a physically plausible story: the dominant scenarios,

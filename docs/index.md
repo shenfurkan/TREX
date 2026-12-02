@@ -16,15 +16,15 @@ have calibrated inputs. The output guide explains the result files.
 | [Installation](installation.md) | Python and platform requirements, pip and uv installs, dependencies, verification, reproducibility |
 | [Tutorial](tutorial.md) | A synthetic run end to end, then the steps for a real target |
 | [From a TIC ID](from-tic.md) | Which archives are queried, what is retained, and what is approximated |
-| [Prepared runs](prepared-runs.md) | `python -m trex.run` for single-curve or joint observations, resume and exit codes |
-| [Outputs](outputs.md) | How to read `summary.json`, `scenarios.csv` and `failure.json` |
+| [Prepared runs](prepared-runs.md) | `python -m trex.run` for single-curve, joint-observation or period-measure input, resume and exit codes |
+| [Outputs](outputs.md) | How to read `summary.json`, `scenarios.csv`, `period-marginalization.json` and `failure.json` |
 
 ## Using TREX
 
 | Page | What it answers |
 |---|---|
-| [Inputs](inputs.md) | Units, formats and validation for the light curve, scene, contrast curve and background population |
-| [Python API](api.md) | `target`, `TargetScene`, `run_trex_vetting`, `TrexResult`, constants, exceptions, environment variables |
+| [Inputs](inputs.md) | Units, formats and validation for the light curve, joint observations, passbands, scene, contrast curve and background population |
+| [Python API](api.md) | `target`, `TargetScene`, `run_trex_vetting`, `TrexResult`, AstroImageJ, constants, exceptions, environment variables |
 | [From a scene](from-scene.md) | Building and binding your own scene and contrast curve |
 | [Concepts](concepts.md) | Transit candidates, FPP/NFPP, priors, evidence, draws and ESS |
 | [How TREX works](how-trex-works.md) | The complete calculation, assumptions and limits |

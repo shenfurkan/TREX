@@ -39,6 +39,7 @@ object, but the names are the same objects.
 | `trex.app.aij_loader` | same | `read_aij_observation` imports AstroImageJ differential photometry |
 | `trex.app.observation_vetting` | same | `run_observation_vetting` fits scenarios jointly on native-time observations |
 | `trex.app.observation_io` | same | `export_observation_input` writes a version-2 joint observation directory |
+| `trex.acquisition.passbands` | same | `read_roman_effective_area`, `read_roman_zero_points`, `read_plato_transmission` and `read_svo_response` for response tables |
 | `trex.acquisition.gaia_constraints` | same | `GaiaDetectionConstraint` for source-scoped detection records |
 
 Prefer the short public paths above. The `trex.app` modules are implementation
@@ -103,7 +104,10 @@ target.from_scene(scene, *, contrast_curve=None, contrast_band=None, **binding)
 
 Create an offline target from a validated `TargetScene`. It downloads nothing
 and synthesizes no stellar parameters. `**binding` is the `bind_scene`
-contract below; `sector_weights`, `depth_ppm` and `exptime_days` are required.
+contract below; `sector_weights`, `depth_ppm` and `exptime_days` are required
+for the folded route. For joint observations, pass `joint_observations`, set
+`sector_weights=None` and `exptime_days=None`, and keep the bin width zero; the
+observations own their exposure, aperture and baseline models.
 
 `contrast_curve` accepts a two-column file, a `(separations, delta_magnitudes)`
 pair, or a `(2, N)` array. `contrast_band` is then required and must be `TESS`;
@@ -174,9 +178,9 @@ per-sector aperture fractions onto the observed photometry.
 
 | Argument | Unit | Required |
 |---|---|---|
-| `sector_weights` | inverse variance | yes; positive weights covering exactly the scene sectors |
+| `sector_weights` | inverse variance | folded: yes, positive weights covering exactly the scene sectors; joint: `None` |
 | `depth_ppm` | ppm | yes; `0 < depth < 10⁶` |
-| `exptime_days` | days | yes; positive |
+| `exptime_days` | days | folded: yes, positive; joint: `None` |
 | `input_artifacts` | path → SHA-256 | no; when omitted, the scene background file is hashed |
 | `bin_integration_days` | days | no; scalar `≥ 0` (`0` selects exposure-only integration), or one strictly positive width per photometry point |
 | `random_seed` | none | no; non-negative integer or `None`; `None` lets the run generate one seed and record it with the result or failure |
@@ -215,23 +219,61 @@ observation = read_aij_observation(
 ```
 
 Supply a tab-delimited AstroImageJ table (such as `Measurements.tbl`) or a
-comma-delimited `.csv` with `BJD_TDB`, `rel_flux_T1`, `rel_flux_err_T1`,
-`AIRMASS` and `FWHM` (case-insensitive). The dates must already be full
-barycentric Julian dates in TDB. Pass the shared scalar TDB `astropy.time.Time`
-reference, the exposure stamp (`"start"`, `"mid"` or `"end"`), and the boxcar
-duration in days. Keep per-exposure durations, aperture shares and lineage in
-file order; TREX sorts them with the measurements.
+comma-delimited `.csv` with exactly one of each of `BJD_TDB`, `rel_flux_T1`,
+`rel_flux_err_T1`, `AIRMASS` and `FWHM` (case-insensitive). The dates must
+already be full barycentric Julian dates in TDB; a value below 2,400,000, a
+non-finite cell, a row that does not match the header, or fewer than two
+measurements raises. No row is masked, clipped or rejected.
+
+Pass the shared scalar TDB `astropy.time.Time` reference, the exposure stamp
+(`"start"`, `"mid"` or `"end"`), and the boxcar duration in days. Keep
+per-exposure durations, aperture shares and lineage in file order; TREX sorts
+them with the measurements. Lineage is one nonempty collection of original
+exposure identities per row.
 
 The loader returns an `Observation` for an `ObservationSet`. It divides flux
-and errors by the supplied quiescent flux (`1` for already normalized data),
-without estimating that scale, masking data or detrending. Supply a Gaussian
-baseline prior in column order `(AIRMASS, FWHM)`, on the raw columns in the
-export's units, with no intercept. Joint inference also needs a calibrated
-scene with matching dataset/aperture/source shares and physical light models
-for the exact passbands. This is not an input format for `python -m trex.run`.
+and errors by the supplied positive scalar quiescent flux (`1` for already
+normalized data), without estimating that scale, calibrating the uncertainty,
+masking data or detrending. The supplied `uncertainty_source` must state how the
+reported errors were calibrated. Supply a Gaussian baseline prior in column
+order `(AIRMASS, FWHM)`, on the raw columns in the export's units, with no
+intercept. Both the prior mean and its covariance are required, as are
+`baseline_mode` and `baseline_source`.
+
+Joint inference also needs a calibrated scene with matching
+dataset/aperture/source shares and physical light models for the exact
+passbands. `band_id` must be instrument-qualified (for example
+`Roman/WFI03.F146`, not a bare filter letter) and `response_id` must identify
+the exact response/model edition; the `StellarLight` grid and the scene dataset
+must agree on both. This is not an input format for `python -m trex.run`; parse
+the table first, then use `export_observation_input` for the prepared command.
 
 See [native-time observation vetting](#native-time-observation-vetting) to run
 an assembled set.
+
+### Packaged response tables
+
+The joint route needs a `StellarLight` per band, compiled from that band's
+response. `trex.acquisition.passbands` reads the packaged or locally obtained
+tables:
+
+```python
+from trex.acquisition.passbands import (
+    read_plato_transmission, read_roman_effective_area, read_roman_zero_points,
+    read_svo_response,
+)
+```
+
+`read_roman_effective_area` reads one GSFC per-SCA Roman/WFI effective-area
+column in m²; the file must declare m², the SCA must match the filename, and a
+historical WFIRST label is refused. `read_roman_zero_points` keeps Vega, AB and
+ST zero points separate. `read_plato_transmission` reads one declared
+DLR-TN-0113 v2 N-CAM or F-CAM column in nm. `read_svo_response` reads a locally
+obtained SVO VOTable with an explicit air or vacuum convention. None of these
+readers converts a band, clips a negative response or supplies detector quantum
+efficiency that the source file lacks. Only TESS has a packaged limb-darkening
+coefficient table; Roman and PLATO requests route to the prepared PHOENIX
+angular profile. See [Inputs](inputs.md#12-passbands-and-response-tables).
 
 ### Binding inputs versus calculation arguments
 
@@ -254,6 +296,7 @@ star.calc_probs(
     exptime=0.00139, nsamples=20, molusc_file=None,
     escalation_checkpoint_directory=None, escalation_state_in=None,
     escalation_state_out=None, escalation_deadline_monotonic=None,
+    resume_initial_monte_carlo=False,
 )
 ```
 
@@ -280,12 +323,16 @@ result attributes on the object.
 | `escalation_state_in` | mapping | Resume a split run from a saved state |
 | `escalation_state_out` | dict | Return pending state instead of publishing incomplete results |
 | `escalation_deadline_monotonic` | seconds | Host monotonic deadline for refinement |
+| `resume_initial_monte_carlo` | boolean | Reuse the checkpoint's completed initial Monte Carlo work under the same explicit seed and budget |
 
 `N` smaller than 1,000,000 is for software tests; an `ok` status at such a
 budget is not production-budget scientific evidence. `parallel=True` passes the
 hardware default worker count to the engine; the nested estimator itself is
 unchanged. With a bound `GaussianBaseline`, `time` must be the baseline's exact
 native chronological TDB days from conjunction and the bin width must be zero.
+With a bound joint observation set, pass `exptime=None` and the first
+observation's native proposal photometry; the other datasets enter through the
+bound joint likelihood, not as extra arrays.
 
 ### Seeds and reproducibility
 
@@ -322,6 +369,12 @@ On failure the result attributes are cleared, `failure_record` is set by the
 failure wrapper, and the exception propagates. When the engine built the record,
 it carries a `TrexEvidenceUnavailableError`'s `diagnostics`.
 
+A non-`ok` `TrexResult` returned by `run_trex_vetting` is not published by
+`calc_probs`: it refuses to build the probability table, records the failure
+and raises. `write_outputs` then writes `failure.json`, not a non-`ok`
+`summary.json`. Call `run_trex_vetting` directly when you need the raw
+`TrexResult` without the target wrapper.
+
 `star.claim_eligible` is a class attribute and is always `False`.
 
 ### `doctor`
@@ -343,12 +396,20 @@ star.write_outputs(directory, *, existing_empty=False)
 ```
 
 Create `directory` and write the result. After a successful `calc_probs` it
-writes `scenarios.csv` and `summary.json`; a non-`ok` result raised by
-`calc_probs` is retained as `failure.json` instead. With a failure record it
-writes only `failure.json`, so no FPP/NFPP can be read from it. With the default
-`existing_empty=False`, it raises `FileExistsError` if the directory already
-exists. With `existing_empty=True`, it may create a missing directory, but an
-existing one must be empty and must not be a symlink.
+writes `scenarios.csv` and `summary.json`; it does not write
+`period-marginalization.json` (the `python -m trex.run` command writes that file
+for a version-3 input). A non-`ok` result raised by `calc_probs` is retained as
+`failure.json` instead. With a failure record it writes only `failure.json`, so
+no FPP/NFPP can be read from it. With the default `existing_empty=False`, it
+raises `FileExistsError` if the directory already exists. With
+`existing_empty=True`, it may create a missing directory, but an existing one
+must be empty and must not be a symlink.
+
+`write_outputs` serializes whichever result the target holds: a non-`ok`
+`TrexResult` in `trex_result` produces a `summary.json` carrying that status.
+The standard `calc_probs` path never leaves such a result, because it raises
+before the table is accepted; a non-`ok` summary is therefore a deferral, never
+a successful probability.
 
 Returns `None`. Raises `ValueError` if no calculation was attempted and no
 failure was recorded. Non-finite numbers remain visible in JSON as strings.
@@ -408,6 +469,9 @@ TargetScene(
     unresolved_resolution_limit_arcsec=None, localization_evidence=None,
     neighbor_parameter_evaluations=None, metallicity_provenance=None,
     contrast_provenance=None, background_population_provenance=None,
+    datasets=None, target_source_id=None, target_identity=None,
+    background_selection_band=None, background_completeness=None,
+    target_distribution=None,
 )
 ```
 
@@ -415,11 +479,25 @@ Validates and stores the scene. Units: ICRS degrees, `M_sun`, `R_sun`, K, TESS
 magnitude, mas, days/sectors as named. Field rules are in
 [Inputs](inputs.md#3-the-scene).
 
+For a joint-observation scene, `datasets` adds one record per `Observation`
+(`dataset_id`, `band`, `aperture`, `shares`, optional `outside_aperture`,
+`magnitudes` and `cadence_ids`), `target_source_id` names the host in the same
+identity text as the observations, and `tic_id` may be `None` when an exact
+`target_identity` is supplied. `background_selection_band` is required when the
+scene has several bands and no TESS cut; `background_completeness` is a verbatim
+statement of the retained population's completeness. `target_distribution` is
+an advanced characterized target grid; it replaces fixed `M_s`/`R_s`/`Teff`.
+See [Inputs](inputs.md#11-joint-observations-native-time-bands-and-per-dataset-apertures).
+
 Validation responsibilities owned by the constructor:
 
 - Finite coordinates in `[0, 360)` and `[-90, 90]`; positive mass, radius,
   temperature and parallax.
-- A positive-integer `tic_id`; a list of positive-integer `sectors`.
+- A positive-integer `tic_id`, or `None` with an exact `target_identity` for a
+  joint scene; a list of positive-integer `sectors` (may be empty for a joint
+  scene).
+- Dataset records, when supplied, must name every scene source, use unique
+  dataset IDs and sum each dataset's in-aperture shares to at most one.
 - Paired contrast arrays, strictly increasing positive separations, and a
   measured-curve or resolution-limit bound. A measured curve defaults the
   unresolved limit to `GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC` (2.2 arcsec).
@@ -450,6 +528,8 @@ Useful members:
 | `target_aperture_flux_fraction(sector_weights)` | float | Weighted target share |
 | `neighbor_dicts_for_evidence(sector_weights=None)` | list of dicts | Per-neighbour host properties |
 | `neighbor_masses_radii()` | `(masses, radii, delta_mags)` | Arrays, `NaN` where unmeasured |
+| `dataset(dataset_id)` | dict | Copy of one validated observation-dataset record |
+| `dataset_flux_fraction(dataset_id, source_id)` | float or array | One source's calibrated share in that dataset |
 | `companion_delta_mags()` | array | Δmag for all neighbours, `NaN` where unmeasured |
 | `n_neighbors` | int | Number of resolved neighbours |
 | `has_contrast_data` | bool | `True` exactly when a measured contrast curve is stored |
@@ -478,13 +558,13 @@ run_trex_vetting(
     escalation_checkpoint_directory=None, escalation_wall_time_seconds=None,
     escalation_deadline_monotonic=None, resume_initial_monte_carlo=False,
     baseline=None, stellar_light=None, joint_observations=None,
-    release_constraints=None,
+    release_constraints=None, period_posterior=None,
 )
 ```
 
 The engine entry point behind `calc_probs`. It consumes a `TargetScene` and the
-observations and returns a `TrexResult`. `calc_probs` is the higher-level
-wrapper that adds the compatibility attributes.
+observations and returns a `TrexResult`; it writes no files. `calc_probs` is the
+higher-level wrapper that adds the compatibility attributes.
 
 | Argument | Unit | Meaning |
 |---|---|---|
@@ -514,6 +594,7 @@ wrapper that adds the compatibility attributes.
 | `stellar_light` | `StellarLight` | Explicit physical-light model; requires the target's own `A_V` |
 | `joint_observations` | `ScenarioObservations` | Joint aperture likelihood and exact band assets; do not also pass sector weights, a legacy exposure, bin width or baseline |
 | `release_constraints` | list or tuple of `GaiaDetectionConstraint`, or `None` | Optional evidence-neutral records; see below |
+| `period_posterior` | `PeriodMeasure` or its mapping, or `None` | Marginalize every scenario and resolved host over a complete finite period support; `period_days` must equal its reference period. A fixed-period escalation state is refused |
 
 `run_trex_vetting` requires `escalation_checkpoint_directory` or the
 `TREX_ESCALATION_CHECKPOINT_DIRECTORY` environment variable before Monte
@@ -586,9 +667,9 @@ result = run_observation_vetting(
 The keyword-only inputs are `period_days`, `depth_ppm`, `epoch_days`,
 `band_light`, and optional `shared_baseline=None`, followed by keyword
 engine controls such as `n_draws`, `random_seed`, and `n_jobs`. The function
-returns a `TrexResult`. Pass an `ObservationSet`, with epoch in days relative
-to its shared TDB reference and `band_light` mapping each exact band ID to
-its `StellarLight` model. `shared_baseline`, if supplied, is a
+returns a `TrexResult` and writes no files. Pass an `ObservationSet`, with epoch
+in days relative to its shared TDB reference and `band_light` mapping each exact
+band ID to its `StellarLight` model. `shared_baseline`, if supplied, is a
 `GaussianBaseline` prior across the streams. The first stream supplies
 proposal coordinates; the likelihood uses every stream on its own times,
 with its calibrated shares and integration. Use dynesty for joint scenes
@@ -606,6 +687,7 @@ A dataclass with these fields:
 | `probs` | `numpy.ndarray` or `None` | Normalized scenario probabilities |
 | `status` | str | Normalization status; default `"not-run"` |
 | `effective_sample_sizes` | dict | Final Kish ESS by scenario name |
+| `sampling_uncertainty` | dict | Draw-level delta-method FPP/NFPP error record, or an explicit `status: unavailable` reason |
 | `supplemental_nested_evidence` | dict | Substituted estimator records |
 | `nested_evidence_escalation` | dict or `None` | Refinement routing record |
 | `jax_batch_fallbacks` | dict | Per-scenario accelerator fallbacks |
@@ -615,6 +697,7 @@ A dataclass with these fields:
 | `scenario_fits` | list | Per-scenario representative draws and availability |
 | `fit_evaluation` | dict | Exposure, bin width, time domain and representative-draw origin used for replay |
 | `phase_wall_seconds` | dict | Wall time per phase; `None` for a phase that did not run |
+| `period_marginalization` | dict or absent | Period-evidence record, present only for a period-marginalized run |
 | `diagnostics` | list of `TrexDiagnostic` | Named checks |
 | `claim_eligible` | bool | Always `False` |
 | `claim_block_reason` | str | Why the result is not a claim |

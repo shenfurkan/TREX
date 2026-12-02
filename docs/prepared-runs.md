@@ -2,11 +2,14 @@
 
 This page answers the question "how do I run a target from the command line,
 without writing a Python script around TREX?" It documents the input files,
-output and checkpoint rules, resume behaviour and exit codes.
+output and checkpoint rules, resume behaviour and exit codes. It covers the
+folded single-curve format (version 1), the joint-observation format (version 2)
+and the period-measure format (version 3).
 
-This path is for a scene and light curve that have already been prepared and
-validated. It does not acquire anything from a TIC ID and does not calibrate the
-light-curve noise.
+These paths are for a scene and light curve that have already been prepared and
+validated. They do not acquire anything from a TIC ID and do not calibrate the
+light-curve noise. The joint format also does not fold the data: each
+observation keeps its own native times, band response, exposure and aperture.
 
 ## Command
 
@@ -23,10 +26,12 @@ Options:
 | `--escalation-checkpoint-directory` | `OUTPUT_DIRECTORY.escalation` | Recovery directory for a paused refinement |
 
 The command prints `status=... FPP=... NFPP=...; see OUTPUT_DIRECTORY` on
-success, or a pause message and the checkpoint path. A completed non-`ok`
-result prints `status=...; no complete FPP/NFPP pair was reported`. A refusal
-and a scientific deferral are reported on standard error. A completed result is
-not a validation or confirmation; every result carries `claim_eligible: false`.
+success, or a pause message and the checkpoint path. A raised scientific
+deferral is reported on standard error and leaves `failure.json`, not a
+successful probability. A non-`ok` `TrexResult` from `run_trex_vetting` has no
+probability table; the target API records it as a failure and the command does
+not serialize it as a summary. A completed result is not a validation or
+confirmation; every result carries `claim_eligible: false`.
 
 The engine also reads these environment variables:
 
@@ -44,8 +49,9 @@ These limits change when a pause happens, not the scientific draw budget.
 
 ## The input directory
 
-Both the legacy single-curve format (version 1) and the joint-observation
-format ([version 2](#version-2-joint-observations)) require these three files:
+Both the legacy single-curve format (version 1), the joint-observation format
+([version 2](#version-2-joint-observations)) and the period-measure format
+([version 3](#version-3-period-measure)) require these three files:
 
 ```text
 INPUT_DIRECTORY/
@@ -74,6 +80,11 @@ The version-1 JSON object (`version` omitted or set to `1`) has three required k
 
 Other top-level keys in version 1 are ignored. Inside `scene` and `binding`, unknown keys are
 passed to `TargetScene` or `bind_scene` and are refused rather than ignored.
+
+Version 2 adds `observations`, `epoch_days`, an optional `shared_baseline` and the
+`band_light` map; its `scene` must also carry `datasets`. Version 3 adds a
+complete `period_measure` and may declare `photometry_domain`. The three common
+files keep their names and roles in every version.
 
 A complete minimal payload:
 
@@ -319,7 +330,7 @@ digests are compared before the scene is restored.
 | `0` | Completed with `status="ok"` and a reported `FPP`/`NFPP` pair |
 | `1` | Execution or publication failure, including a numerical likelihood failure and an uncaught exception |
 | `2` | Refused before a result: argument, output, checkpoint, input-loading, input-binding or invalid-input admission |
-| `3` | The calculation ran but evidence stayed unresolved, or the returned status was not `ok` |
+| `3` | The calculation ran but required evidence stayed unresolved; `failure.json` retains the reason, and no FPP/NFPP is reported as a success |
 | `75` | Paused at a retained checkpoint; no output was created |
 
 The constants are `EXIT_COMPLETED = 0`, `EXIT_FAILED = 1`, `EXIT_REFUSED = 2`,
@@ -347,16 +358,21 @@ The distinction matters for unattended callers:
 
 | Outcome | Exit | Output directory |
 |---|---:|---|
-| Success, `status="ok"` | 0 | `summary.json` and `scenarios.csv`; no `failure.json` |
+| Success, `status="ok"` | 0 | `summary.json` and `scenarios.csv`; `period-marginalization.json` for a successful version-3 run; no `failure.json` |
 | Handled refusal, new output | 2 | `failure.json` only, when publication succeeds |
 | Handled refusal, empty resumable output | 2 | untouched; the handoff is retained |
 | Handled refusal, existing output | 2 | nothing; the existing output is left untouched |
 | Argument-parser error | 2 | nothing; the output path is not considered |
 | Refusal of the output path itself | 2 | nothing |
 | Execution failure | 1 | `failure.json` only, unless the empty resumable output is protected or publication fails |
-| Scientific deferral, unresolved evidence | 3 | `failure.json` only, unless the empty resumable output is protected |
-| Scientific deferral, completed non-`ok` status | 3 | `summary.json` and `scenarios.csv`, with the non-`ok` status; no `failure.json` |
+| Scientific deferral, raised | 3 | `failure.json` only, unless the empty resumable output is protected |
 | Checkpoint pause | 75 | nothing; `monte-carlo.json` and sampler state remain in the checkpoint |
+
+A non-`ok` `TrexResult` returned directly by `run_trex_vetting` is a Python API
+outcome, not a command output: it carries no probability table. The target's
+`calc_probs` records it in `failure_record` and raises, so a later
+`write_outputs` writes `failure.json`; the command does not publish a non-`ok`
+`summary.json` from that result.
 
 `failure.json` contains the error type, reason, operational diagnosis and, when
 available, diagnostics and the limb-darkening grid summary. It has no `FPP` or
@@ -384,7 +400,9 @@ directory or one of the success files, so a record is not guaranteed.
 7. If the first call returns pending Monte Carlo state, publish
    `monte-carlo.json`; continue nested refinement in the same process when the
    session deadline permits.
-8. Write the result, or the failure, and return the exit code.
+8. Write the result, or the failure, and return the exit code. A successful
+   version-3 run also writes `period-marginalization.json` beside
+   `summary.json`.
 
 The command is the same engine as the Python API. It adds resumability and the
 file-based input contract, not a different calculation.
@@ -392,21 +410,65 @@ file-based input contract, not a different calculation.
 ## Version 2: joint observations
 
 Use `trex.app.observation_io.export_observation_input` to write a calibrated
-scene and `ObservationSet` for the same `python -m trex.run` command.
-The exporter takes the measured `period_days` and `depth_ppm`, the epoch in
-days relative to the set's shared TDB reference, and `band_light` keyed by
-exact band ID. It checks that photometry, the scene and the light models agree
-before writing a new directory.
+scene and `ObservationSet` for the same `python -m trex.run` command. The
+exporter takes the measured `period_days` and `depth_ppm`, the epoch in days
+relative to the set's shared TDB reference, and `band_light` keyed by exact
+band ID. It checks that photometry, the scene and the light models agree before
+writing a new directory. It does not fold, mask, detrend or re-calibrate the
+observations.
 
-In addition to the three files above, keep every `light-*.npz` asset named
+`python -m trex.run` does not read an AstroImageJ table directly. Read it with
+`trex.app.aij_loader.read_aij_observation` first, add the returned
+`Observation` to an `ObservationSet`, and export that set. The importer is
+described in the [Python API](api.md#astroimagej-photometry).
+
+The joint input contract is:
+
+| Input | Required form |
+|---|---|
+| Time reference | One shared scalar `astropy.time.Time` in TDB, stored as split Julian dates in `observations.reference_jd1` and `reference_jd2`. Every observation is native TDB time relative to it. |
+| Epoch | `epoch_days` is the conjunction in days relative to that same reference, shared by every band. It is not a per-band offset. |
+| Band identity | Each observation's `band_id` is instrument-qualified and exact, such as `Roman/WFI03.F146`; `response_id` names the response/model asset edition. The scene dataset and the `StellarLight` grid must agree on both. |
+| Band light | `band_light` maps every exact band ID to its `StellarLight`; each grid must carry the matching response and the target's own extinction. A missing band model refuses the run. |
+| Exposure | Each observation carries its own `ExposureResponse` (boxcar or stacked live windows). The CLI's `--nsamples` does not replace or rescale that integration. A legacy `exptime_days` or phase-bin width is not accepted as a substitute. |
+| Aperture | Each observation carries `aperture_id` and a `source_shares` map for every scene source. The scene's `datasets` record must declare the same dataset ID, band, aperture ID and shares. `None` means unknown and is refused; zero is a real flat prediction. |
+| Uncertainty | Each observation carries one fixed fractional aperture `sigma`, scalar or per row, with an explicit `uncertainty_source`. It is not re-estimated from the same short curve inside the run. |
+| Lineage | Each row lists the original exposure identities that produced it; overlapping lineages are refused, because the joint likelihood would count the same photons twice. |
+
+In addition to the three common files, keep every `light-*.npz` asset named
 by the manifest. `trex-input.json` identifies version 2, records observations,
 the shared reference and optional baseline, and gives each band's compiled
 grid filename, digest, model/response identifiers and target extinction.
 `arrays.npz` repeats the first observation as proposal photometry with zero
 phase-bin width; the loader checks it against the full observation set. Each
 observation supplies its own exposure integration, so the CLI's `--nsamples`
-does not replace that integration. AstroImageJ files are read first with the
-[Python loader](api.md#astroimagej-photometry), not directly by the command.
+does not replace that integration.
+
+The scene is also a joint-observation scene: it needs `target_source_id` and one
+`datasets` record per observation, with matching band, aperture and per-source
+shares. When the scene declares more than one band and no TESS background cut
+applies, set `background_selection_band` to one dataset band; its own target
+magnitude and depth define the shared background faint limit. The scene's
+resolution limit and contrast curve still bound unresolved companions, and the
+TESS-band-only contrast rule is unchanged.
+
+## Version 3: period measure
+
+A version-3 `trex-input.json` adds a complete `period_measure` to the version-1
+or version-2 payload. The measure is the finite period support, its normalized
+prior masses, the search-term declaration and the observation identity validated
+by `trex.evidence.period_posterior.PeriodMeasure`. `period_days` must equal the
+measure's `reference_period_days`, and the measure's scenario photometry must
+match `arrays.npz`.
+
+The engine evaluates every scenario and resolved host at every period
+hypothesis with the same draw budget and seed, then marginalizes with the G21
+period prior applied once. A successful period run (`status: ok`) writes
+`period-marginalization.json` beside `summary.json`; a non-`ok` period result is
+recorded as `failure.json`, not as that file. It does not produce a fixed-period
+Monte Carlo escalation handoff: a version-3 run cannot resume a version-1/2
+checkpoint. A measure that is self-contradictory is refused before any draw; a
+well-formed but incomplete support is a deferral, not a partial FPP.
 
 ## A minimal synthetic example
 
