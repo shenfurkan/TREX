@@ -511,6 +511,27 @@ def test_targeted_service_failure_formats_an_embedding_diagnostic(tmp_path):
     assert exc.value.network_failure is failure
 
 
+def test_a_broken_embedding_diagnostic_is_not_silently_swallowed(tmp_path):
+    class BrokenFailure:
+        category = "connect_timeout"
+        retryable = True
+
+        def message(self):
+            raise RuntimeError("synthetic diagnostic defect")
+
+    failure = BrokenFailure()
+    service = SimpleNamespace(transport_failures=[])
+
+    def retrieve(_url, _accept):
+        service.transport_failures.append(failure)
+        return None
+
+    service._http_get_bytes = retrieve
+    release, _ = galah_shared_release(tmp_path, service)
+    with pytest.raises(RuntimeError, match="synthetic diagnostic defect"):
+        galah_dr3_rows(release, [], ["456"])
+
+
 def test_targeted_service_failure_carries_its_transport_diagnostic(tmp_path):
     from trex.acquisition.transport import AcquisitionFailure
 
@@ -690,6 +711,29 @@ def test_galah_reader_retains_all_dr2_and_dr3_candidates(tmp_path):
     assert rows[0]["fe_h"] == -0.25 and rows[0]["e_fe_h"] == 0.1
     assert rows[2]["fe_h"] is None and rows[2]["flag_sp"] == 1
     assert galah_dr3_rows(path, ["9999"], []) == []
+
+
+def test_a_mounted_release_index_is_reused_for_later_fields(tmp_path, monkeypatch):
+    from trex.acquisition import galah_dr3
+
+    path = tmp_path / "allstar.fits"
+    _release(path)
+    hits = []
+    build = galah_dr3._release_row_index
+
+    def counted(release, table):
+        hits.append(galah_dr3._release_index_key(release) in galah_dr3._RELEASE_INDEX_CACHE)
+        return build(release, table)
+
+    monkeypatch.setattr(galah_dr3, "_release_row_index", counted)
+    first = galah_dr3_rows(path, ["123"], ["456"])
+    second = galah_dr3_rows(path, ["888", "9999"], ["777"])
+    assert hits == [False, True], f"the second field must reuse the release index, got {hits}"
+    assert [(row["row_index_zero_based"], row["dr3_source_id"]) for row in first] == [
+        (0, "123"), (1, "789"), (2, "123")]
+    assert [(row["row_index_zero_based"], row["dr3_source_id"]) for row in second] == [
+        (2, "123"), (3, "888")]
+    assert second[0]["fe_h"] is None and second[0]["flag_sp"] == 1
 
 
 def test_galah_reader_rejects_float_id_and_truncated_release(tmp_path):

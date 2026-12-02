@@ -78,7 +78,10 @@ def _failure_detail(failure):
         if callable(message):
             try:
                 produced = message()
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError):
+                # An embedding failure object's diagnostic method is external;
+                # its malformed output falls back to the manifest, while an
+                # unexpected defect stays visible.
                 produced = None
             if isinstance(produced, str) and produced:
                 reason = produced
@@ -87,7 +90,10 @@ def _failure_detail(failure):
         if callable(manifest):
             try:
                 produced = manifest().get("message")
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError):
+                # The external failure object's manifest is diagnostic only;
+                # a malformed one falls back to the failure type, while an
+                # unexpected defect stays visible.
                 produced = None
             if isinstance(produced, str) and produced:
                 reason = produced
@@ -496,6 +502,53 @@ def parse_galah_response(body):
     return result
 
 
+# At most two mounted releases stay indexed in one process: a cohort reads the
+# same release for many fields, while a rewritten or replaced file rebuilds.
+_RELEASE_INDEX_LIMIT = 2
+_RELEASE_INDEX_CACHE = {}
+
+
+def _release_index_key(path):
+    """Live identity of the release file, so a replacement or rewrite rebuilds."""
+    stat = Path(path).stat()
+    return (str(Path(path).resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def _release_row_index(path, table):
+    """Sorted DR3/DR2 identity columns and their native row positions.
+
+    One scan per retained release replaces a full-column ``np.isin`` scan for
+    every field. Duplicate identities keep every native row; the caller sorts
+    the union, so row order is the former scan's.
+    """
+    key = _release_index_key(path)
+    cached = _RELEASE_INDEX_CACHE.get(key)
+    if cached is not None:
+        _RELEASE_INDEX_CACHE[key] = _RELEASE_INDEX_CACHE.pop(key)  # most-recently used
+        return cached
+    index = {}
+    for name in ("dr3_source_id", "dr2_source_id"):
+        identities = np.asarray(table[name])
+        order = np.argsort(identities, kind="stable")
+        index[name] = (identities[order], order)
+    _RELEASE_INDEX_CACHE[key] = index
+    while len(_RELEASE_INDEX_CACHE) > _RELEASE_INDEX_LIMIT:
+        _RELEASE_INDEX_CACHE.pop(next(iter(_RELEASE_INDEX_CACHE)))
+    return index
+
+
+def _indexed_rows(index, name, wanted):
+    """Native rows whose identity is in ``wanted``, without a release-length mask."""
+    sorted_ids, order = index[name]
+    rows = []
+    for value in wanted:
+        first = int(np.searchsorted(sorted_ids, value, side="left"))
+        last = int(np.searchsorted(sorted_ids, value, side="right"))
+        if last > first:
+            rows.append(order[first:last])
+    return np.concatenate(rows) if rows else np.empty(0, dtype=np.int64)
+
+
 def galah_dr3_rows(release, dr3_ids: list[str], dr2_ids: list[str]) -> list[dict[str, Any]]:
     """Return rows binding requested DR3 or candidate DR2 identities, retaining ambiguity.
 
@@ -507,6 +560,8 @@ def galah_dr3_rows(release, dr3_ids: list[str], dr2_ids: list[str]) -> list[dict
     ``release.row_space`` distinguishes that from an allstar release index.
     Exact DR3/DR2 identifiers are preserved as decimal
     strings and the selection/quality rules stay in ``galah_dr3_associations``.
+    A mounted release is indexed once per process and reused for later fields;
+    the index is rebound whenever the file's live identity changes.
     """
     if isinstance(release, GalahTargetedRelease):
         return _galah_targeted_rows(release, dr3_ids, dr2_ids)
@@ -535,12 +590,11 @@ def galah_dr3_rows(release, dr3_ids: list[str], dr2_ids: list[str]) -> list[dict
             if any(columns[name].format not in ("E", "D") for name in GALAH_DR3_FIELDS[5:]):
                 raise ValueError("GALAH release abundance or S/N columns are not floating point")
             table = hdu.data
-            wanted = np.zeros(len(table), dtype=bool)
-            if dr3.size:
-                wanted |= np.isin(table["dr3_source_id"], dr3)
-            if dr2.size:
-                wanted |= np.isin(table["dr2_source_id"], dr2)
-            selected = np.flatnonzero(wanted)
+            index = _release_row_index(path, table)
+            selected = np.unique(np.concatenate([
+                _indexed_rows(index, "dr3_source_id", dr3),
+                _indexed_rows(index, "dr2_source_id", dr2),
+            ]))
             result = []
             for index in selected:
                 row = table[index]

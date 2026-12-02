@@ -61,6 +61,17 @@ def test_every_row_is_retained_without_a_tess_magnitude_cut():
     assert rows[1]["tess_mag"] != ""  # derived convenience value, not a cut
 
 
+def test_a_corrupt_population_is_refused_by_the_real_reader(tmp_path):
+    """The record is not a digest receipt; the population reader owns validation."""
+    text = _tap_csv([_row(10.0, -60.0, 16.0, 17.0, 15.5)])
+    csv_text, _ = bulge_field_from_rows(text)
+    path = tmp_path / BULGE_POPULATION_FILE_NAME
+    path.write_text(csv_text.replace("16.0", "not-a-magnitude", 1), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="non-numeric gaia_gmag"):
+        load_bulge_field_population(path)
+
+
 def test_distance_modulus_is_retained_and_inverted_without_parallax(tmp_path):
     text = _tap_csv([_row(10.0, -60.0, 16.0, 17.0, 15.5, mu0=14.0)])
     csv_text, _ = bulge_field_from_rows(text)
@@ -105,7 +116,6 @@ def test_record_requires_selection_and_refuses_a_tess_cut(tmp_path):
         "rows_retained": 1, "resolved_matches": 0, "unresolved_rows": 1,
         "selection": {"gaia_g_limit": 23.0, "tess_limit_applied": None, "note": "Gaia depth only"},
         "completeness": "not modeled", "magnitude_systems": {"gaia": "Gaia DR2"},
-        "population_sha256": "0" * 64,
     }
     path = tmp_path / BULGE_RECORD_FILE_NAME
     path.write_text(json.dumps(record), encoding="utf-8")

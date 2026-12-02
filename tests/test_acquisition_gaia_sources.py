@@ -7,17 +7,18 @@ import numpy as np
 import pytest
 
 from trex.acquisition.gaia_sources import (
-    GAIA_SOURCE_COLUMNS, fetch_gaia_sources, gaia_position_at_epoch, normalize_and_match_gaia,
+    GAIA_DR3_REFERENCE_EPOCH_JYEAR, GAIA_SOURCE_COLUMNS, GaiaReleaseError, fetch_gaia_sources,
+    gaia_position_at_epoch, normalize_and_match_gaia,
 )
 from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
 
 
-def _response(status="OK", source_id="9000000000000000001"):
+def _response(status="OK", source_id="9000000000000000001", ref_epoch="2016.0", ra="1.0"):
     fields = "".join('<FIELD name="{}" datatype="{}"/>'.format(
         name, "long" if name == "source_id" else "int" if name == "non_single_star" else "double")
         for name in GAIA_SOURCE_COLUMNS)
-    values = {"source_id": source_id, "ra": "1.0", "dec": "2.0", "sep_arcsec": "0.2",
-              "ruwe": "1.05", "non_single_star": "3"}
+    values = {"source_id": source_id, "ra": ra, "dec": "2.0", "sep_arcsec": "0.2",
+              "ruwe": "1.05", "non_single_star": "3", "ref_epoch": ref_epoch}
     cells = "".join(f"<TD>{values.get(name, '')}</TD>" for name in GAIA_SOURCE_COLUMNS)
     return (f'<VOTABLE version="1.3" xmlns="http://www.ivoa.net/xml/VOTable/v1.3">'
             f'<RESOURCE type="results"><INFO name="QUERY_STATUS" value="OK"/><TABLE>{fields}'
@@ -36,9 +37,33 @@ def test_cone_retains_exact_source_and_raw_response(tmp_path):
     assert rows[0]["source_id"] == "9000000000000000001"
     assert rows[0]["parallax"] is None and rows[0]["sep_arcsec"] == pytest.approx(0.2)
     assert rows[0]["ruwe"] == pytest.approx(1.05) and rows[0]["non_single_star"] == 3
+    assert rows[0]["ref_epoch"] == GAIA_DR3_REFERENCE_EPOCH_JYEAR
     assert "gs.ruwe" in record["query"] and "gs.non_single_star" in record["query"]
     assert (tmp_path / record["responses"][0]["path"]).read_bytes() == body
     assert record["responses"][0]["retrieved_utc"].endswith("Z")
+
+
+def test_cone_reports_a_non_dr3_reference_epoch_as_a_wrong_release(tmp_path):
+    body = _response(ref_epoch="2015.5")
+    with pytest.raises(AcquisitionError, match="not the admitted DR3 release") as raised:
+        fetch_gaia_sources(1.0, 2.0, 60.0, tmp_path, _transport(lambda *_: body))
+    assert not raised.value.retryable
+    record = json.loads((tmp_path / "gaia_cone_query.json").read_text())
+    assert record["status"] == "unavailable" and "GaiaReleaseError" in record["reason"]
+    assert "2015.5" in record["reason"] and "incomplete astrometric" not in record["reason"]
+    assert len(record["responses"]) == 2
+    for response in record["responses"]:
+        assert (tmp_path / response["path"]).read_bytes() == body
+
+
+def test_cone_reports_an_incomplete_astrometric_row_separately_from_a_wrong_release(tmp_path):
+    body = _response(ra="")
+    with pytest.raises(AcquisitionError, match="incomplete or invalid") as raised:
+        fetch_gaia_sources(1.0, 2.0, 60.0, tmp_path, _transport(lambda *_: body))
+    assert raised.value.retryable
+    record = json.loads((tmp_path / "gaia_cone_query.json").read_text())
+    assert "incomplete astrometric row" in record["reason"]
+    assert "GaiaReleaseError" not in record["reason"]
 
 
 def test_overflow_refuses_the_result_but_retains_response(tmp_path):
@@ -107,6 +132,13 @@ def test_astrometric_context_is_retained_as_measured_values():
     unflagged, _ = normalize_and_match_gaia([{**row, "non_single_star": 0}],
                                             10.0, 0.0, 2016.0, match_radius_arcsec=2.0)
     assert unflagged["non_single_star"] == 0
+
+
+def test_target_match_refuses_a_row_from_another_release():
+    row = {"source_id": "123", "ra": 10.0, "dec": 0.0, "sep_arcsec": 0.1,
+           "pmra": 0.0, "pmdec": 0.0, "ref_epoch": 2015.5}
+    with pytest.raises(GaiaReleaseError, match="only J2016.0 DR3 astrometry"):
+        normalize_and_match_gaia([row], 10.0, 0.0, 2016.0, match_radius_arcsec=2.0)
 
 
 def test_close_matches_resolve_only_by_exact_gaia_dr3_identity():
@@ -187,3 +219,14 @@ def test_two_malformed_bodies_are_a_retryable_provider_failure(tmp_path):
     assert raised.value.retryable
     record = json.loads((tmp_path / "gaia_cone_query.json").read_text())
     assert record["status"] == "unavailable" and len(record["responses"]) == 2
+
+
+def test_an_unexpected_row_parser_defect_is_not_a_retryable_provider_failure(tmp_path, monkeypatch):
+    from trex.acquisition import gaia_sources
+
+    def broken(_body):
+        raise RuntimeError("synthetic parser defect")
+
+    monkeypatch.setattr(gaia_sources, "_complete_rows", broken)
+    with pytest.raises(RuntimeError, match="synthetic parser defect"):
+        fetch_gaia_sources(1.0, 2.0, 60.0, tmp_path, _transport(lambda *_: _response()))

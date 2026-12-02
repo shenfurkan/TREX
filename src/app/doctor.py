@@ -180,21 +180,23 @@ def inspect_inputs(scene, time, flux, sigma, period_days, depth_ppm, exptime_day
         report.update(status="ready", cadences=len(prepared[0]),
                        neighbors=len(prepared[6]), next_action="Inputs are admissible; run TREX to assess evidence and convergence.",
                       wall_seconds=monotonic() - started)
-    except Exception as error:
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        # Engine admission refuses malformed or missing inputs with these;
+        # an unexpected defect must stay visible instead of becoming a report.
         return failed_input_report(error, stage=INPUT_ADMISSION, started=started)
     return _log_input_report(report)
 
 
 def _mast_probe(connection, tic_id, timeout, logging_setup):
     """Use the same MAST application transport as acquisition, without downloading FITS."""
-    try:
-        if logging_setup is not None:
-            initializer, args = logging_setup
-            initializer(*args)
-        from urllib.parse import urlencode
-        from trex.acquisition.transport import AcquisitionTransport, NetworkPolicy
-        from trex.acquisition.tpf import MAST_INVOKE_URI
+    from urllib.parse import urlencode
+    from trex.acquisition.transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
+    from trex.acquisition.tpf import MAST_INVOKE_URI
 
+    if logging_setup is not None:
+        initializer, args = logging_setup
+        initializer(*args)
+    try:
         transport = AcquisitionTransport(NetworkPolicy(True, attempts=1, timeout_seconds=timeout,
                                                        max_response_bytes=1_000_000))
         request = {"service": "Mast.Caom.Filtered", "params": {"columns": "obsid",
@@ -216,7 +218,9 @@ def _mast_probe(connection, tic_id, timeout, logging_setup):
                           if isinstance(reply, dict) else "MAST returned a non-object response"}
             else:
                 result = {"status": "ready", "rows": len(reply["data"])}
-    except Exception as error:
+    except (OSError, ValueError, TypeError, KeyError, AcquisitionError) as error:
+        # The MAST request and its JSON reply are external; a defect outside that
+        # boundary must reach the worker exit rather than become a probe result.
         result = {"status": "deferred", "category": "probe-error",
                   "error_type": type(error).__name__, "reason": str(error)}
     try:
@@ -321,7 +325,9 @@ def main(arguments=None):
         try:
             bound, observed, period, exposure = load_input(args.input)
             reports["inputs"] = bound.doctor(observed["time"], observed["flux"], observed["sigma"], period, exptime=exposure)
-        except Exception as error:
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            # The prepared input files are external; an unexpected reader defect
+            # must propagate instead of becoming an input-health diagnosis.
             reports["inputs"] = {"kind": "trex-input-health", "evidence_draws": 0,
                                  **failure_diagnosis(error, stage="input-loading"),
                                  "wall_seconds": monotonic() - started}

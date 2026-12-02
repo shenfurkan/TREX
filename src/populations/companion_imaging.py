@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
 from trex.photometry.photometric_relations import flux_ratio_to_delta_mag
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.populations._validation import boolean, real_array
@@ -87,6 +88,60 @@ class ContrastCurve:
         return np.interp(query, self.separations, self.contrasts, left=np.nan, right=np.nan)
 
 
+@dataclass(frozen=True)
+class ContrastCompleteness:
+    """Imaging non-detection from a raw contrast curve and measured throughput.
+
+    Follette (2023), arXiv:2308.01354, §7.1: divide the raw flux threshold
+    by recovered/injected flux. Throughput is dimensionless in [0, 1], one
+    row per uniform position-angle sector from 0° to 360° and one column per
+    raw curve separation [arcsec]. The calibration must match the curve's
+    filter and reduction. Position angles are degrees east of north, periodic;
+    with no angle supplied, the fraction of detected sectors assumes isotropy.
+    Each sector uses a step at its throughput-corrected delta-mag threshold.
+    No radial extrapolation or extra recovery-efficiency curve is assumed.
+    """
+
+    raw_curve: ContrastCurve
+    throughput: np.ndarray
+    calibration_source: str
+
+    def __post_init__(self):
+        if not isinstance(self.raw_curve, ContrastCurve) or not self.raw_curve.band_id:
+            raise ValueError("contrast completeness requires a raw curve with a declared native band")
+        if not isinstance(self.calibration_source, str) or not self.calibration_source.strip():
+            raise ValueError("contrast completeness requires the matching calibration source")
+        throughput = real_array(self.throughput, "imaging throughput").copy()
+        if (throughput.ndim != 2 or throughput.shape[0] == 0
+                or throughput.shape[1] != self.raw_curve.separations.size
+                or np.any((throughput < 0.0) | (throughput > 1.0))):
+            raise ValueError("throughput must be [azimuth sector, separation], with entries in [0, 1]")
+        throughput.flags.writeable = False
+        object.__setattr__(self, "throughput", throughput)
+
+    def detection_probability(self, separation_arcsec, delta_mag, *, position_angle_deg=None):
+        """Detection probability for broadcast finite draws; off-curve and zero throughput give 0."""
+        query = real_array(separation_arcsec, "projected separations")
+        contrast = real_array(delta_mag, "companion contrasts")
+        angles = [] if position_angle_deg is None else [real_array(position_angle_deg, "position angles")]
+        query, contrast, *angles = np.broadcast_arrays(query, contrast, *angles)
+        limit = self.raw_curve.at(query)
+        count = len(self.throughput)
+        if angles:
+            sector_edges = np.linspace(0.0, 360.0, count + 1)[1:-1]
+            sectors = np.searchsorted(sector_edges, np.mod(angles[0], 360.0), side="right")
+        else:
+            sectors = None
+        detected = np.zeros(query.shape, dtype=int)
+        for index, row in enumerate(self.throughput):
+            # A direction with no recovered flux cannot exclude any companion.
+            fraction = np.interp(query, self.raw_curve.separations, row, left=0.0, right=0.0)
+            with np.errstate(divide="ignore"):
+                corrected_limit = limit - np.log10(fraction) / POGSON_FLUX_EXPONENT
+            detected += (contrast < corrected_limit) & (True if sectors is None else sectors == index)
+        return detected / (count if sectors is None else 1)
+
+
 @dataclass
 class ImagingConstraint:
     """A sampled source and its measured contrast limit, without an EB mask yet."""
@@ -94,6 +149,9 @@ class ImagingConstraint:
     flux_ratio: np.ndarray
     limit_mag: np.ndarray | None
     require_fainter: bool
+    completeness: ContrastCompleteness | None = field(default=None, kw_only=True)
+    separation_arcsec: np.ndarray | None = field(default=None, kw_only=True)
+    position_angle_deg: np.ndarray | None = field(default=None, kw_only=True)
 
     def apply(self, lnprior, secondary_flux_ratio=0.0, companion_is_host=False, *, secondary_to_host=False):
         """Apply only to finite-prior draws; existing -inf draws remain rejected.
@@ -105,6 +163,8 @@ class ImagingConstraint:
         require_fainter = boolean(self.require_fainter, "require_fainter")
         companion_is_host = boolean(companion_is_host, "companion_is_host")
         secondary_to_host = boolean(secondary_to_host, "secondary_to_host")
+        if self.completeness is not None and (self.limit_mag is None or self.separation_arcsec is None):
+            raise ValueError("contrast completeness requires a measured limit and projected separation")
         raw = [np.asarray(value) for value in (lnprior, self.flux_ratio, secondary_flux_ratio)]
         if any(value.dtype.kind not in "iuf" for value in raw):
             raise ValueError("imaging priors and fluxes must be real, not boolean or text")
@@ -127,8 +187,6 @@ class ImagingConstraint:
         if not np.any(active):
             return prior
         if secondary_to_host:
-            from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
-
             c = real_array(companion[active], "companion flux ratios")
             r = real_array(secondary[active], "secondary-to-host flux ratios")
             if np.any(c <= 0) or np.any(r < 0):
@@ -139,7 +197,16 @@ class ImagingConstraint:
         else:
             ratio = image_source_flux_ratio(companion[active], secondary[active], companion_is_host)
             delta_mag = flux_ratio_to_delta_mag(ratio)
-        retained = np.ones(delta_mag.shape, dtype=bool) if limit is None else ~(delta_mag < limit[active])
+        if self.completeness is not None:
+            separation = np.broadcast_to(self.separation_arcsec, prior.shape)[active]
+            angle = (None if self.position_angle_deg is None
+                     else np.broadcast_to(self.position_angle_deg, prior.shape)[active])
+            probability = self.completeness.detection_probability(separation, delta_mag, position_angle_deg=angle)
+            with np.errstate(divide="ignore"):
+                prior[active] += np.log1p(-probability)
+            retained = np.ones(delta_mag.shape, dtype=bool)
+        else:
+            retained = np.ones(delta_mag.shape, dtype=bool) if limit is None else ~(delta_mag < limit[active])
         if require_fainter:
             retained &= delta_mag >= 0.0
         prior[active] = np.where(retained, prior[active], -np.inf)
@@ -269,33 +336,48 @@ class MeasuredContrastSet:
 
 def imaging_log_prior(
     flux_ratio, separation_arcsec, contrast_separations, contrast_values, lnprior,
-    *, require_fainter=False, deferred=None,
+    *, require_fainter=False, deferred=None, completeness=None, position_angle_deg=None,
 ):
     """Apply imaging now, or append a constraint IN PLACE to deferred for the EB.
 
-    Both curve arrays are required together. No curve and no fainter-source rule
-    is a true no-op; it need not convert unused fluxes to magnitudes.
+    Both curve arrays are required together. Alternatively, supply a
+    ``ContrastCompleteness`` with its own raw curve and optional position angles
+    [deg]. No curve and no fainter-source rule is a true no-op; it need not
+    convert unused fluxes to magnitudes.
     """
     require_fainter = boolean(require_fainter, "require_fainter")
     if (contrast_separations is None) != (contrast_values is None):
         raise ValueError("contrast separations and values must be supplied together")
+    if completeness is not None and (
+        not isinstance(completeness, ContrastCompleteness) or contrast_separations is not None
+    ):
+        raise ValueError("use one ContrastCompleteness or the legacy curve arrays")
+    if completeness is None and position_angle_deg is not None:
+        raise ValueError("position angles require calibrated contrast completeness")
     prior = np.asarray(lnprior)
     if prior.dtype.kind not in "iuf":
         raise ValueError("imaging priors and separations must be real, not boolean or text")
     if np.any(np.isnan(prior) | np.isposinf(prior)):
         raise ValueError("imaging log priors must be finite or negative infinity")
-    if contrast_separations is None:
+    query = None
+    if contrast_separations is None and completeness is None:
         limit = None
     else:
-        curve = ContrastCurve(contrast_separations, contrast_values)
+        curve = (completeness.raw_curve if completeness is not None
+                 else ContrastCurve(contrast_separations, contrast_values))
         query = np.asarray(separation_arcsec)
         if query.dtype.kind not in "iuf":
             raise ValueError("imaging priors and separations must be real, not boolean or text")
-        prior, query, _ = np.broadcast_arrays(prior, query, np.asarray(flux_ratio))
+        angles = [] if position_angle_deg is None else [np.asarray(position_angle_deg)]
+        prior, query, flux_ratio, *angles = np.broadcast_arrays(prior, query, np.asarray(flux_ratio), *angles)
+        position_angle_deg = angles[0] if angles else None
         limit = np.full(prior.shape, np.nan)
         active = np.isfinite(prior)
         limit[active] = curve.at(query[active])
-    constraint = ImagingConstraint(flux_ratio, limit, require_fainter)
+    constraint = ImagingConstraint(
+        flux_ratio, limit, require_fainter,
+        completeness=completeness, separation_arcsec=query, position_angle_deg=position_angle_deg,
+    )
     if deferred is not None:
         if not isinstance(deferred, list):
             raise ValueError("deferred imaging constraints must be a list")

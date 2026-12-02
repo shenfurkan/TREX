@@ -44,7 +44,7 @@ def install(monkeypatch, tmp_path, *, calc=None):
                          digests, strict=True))
     bound = SimpleNamespace(failure_record=None, trex_result=None, FPP=None, NFPP=None,
                             written=[], calls=[])
-    bound._require_scene = lambda: {"input_artifacts": artifacts}
+    bound._require_scene = lambda: {"input_artifacts": artifacts, "measured": {}}
 
     def write_outputs(directory, *, existing_empty=False):
         output = Path(directory)
@@ -211,6 +211,43 @@ def test_input_refusal_keeps_diagnostics_and_nonfinite_values_visible(tmp_path, 
     assert record["diagnostics"]["effective_sample_sizes"]["TP"] == "nan"
     assert record["diagnostics"]["draws"] == 3
     assert "FPP" not in record and "NFPP" not in record
+
+
+@pytest.mark.parametrize("boundary", ["input-loading", "checkpoint", "binding", "handoff"])
+def test_unexpected_defects_outside_the_external_file_boundary_propagate(tmp_path, monkeypatch, boundary):
+    """Only external file errors become refusals; an internal defect stays visible."""
+    output = tmp_path / "result"
+    defect = RuntimeError("synthetic internal defect")
+
+    def fail(*args, **kwargs):
+        raise defect
+
+    if boundary == "input-loading":
+        monkeypatch.setattr(run, "load_input", fail)
+    else:
+        install(monkeypatch, tmp_path)
+    if boundary == "checkpoint":
+        checkpoint = output.with_name(output.name + ".escalation")
+        original_mkdir = Path.mkdir
+
+        def mkdir(path, *args, **kwargs):
+            if path == checkpoint:
+                raise defect
+            return original_mkdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", mkdir)
+    elif boundary == "binding":
+        monkeypatch.setattr(run, "_selected_nested_estimator", fail)
+    elif boundary == "handoff":
+        checkpoint = output.with_name(output.name + ".escalation")
+        checkpoint.mkdir(mode=0o700)
+        (checkpoint / "monte-carlo.json").write_text('{"binding": {}, "state": {}}', encoding="utf-8")
+        monkeypatch.setattr(run.json, "loads", fail)
+
+    with pytest.raises(RuntimeError, match="synthetic internal defect") as caught:
+        run.main(runner_args(tmp_path, output))
+    assert caught.value is defect
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("stop", ["input-refusal", "calculation-refusal", "deferral", "deferral-without-record"])
@@ -778,9 +815,86 @@ def test_handoff_publication_never_replaces_retained_state(tmp_path):
     assert [path.name for path in checkpoint.iterdir()] == ["monte-carlo.json"]
 
 
+def test_cli_resumes_the_initial_monte_carlo_archive_after_a_deadline(tmp_path, monkeypatch, capsys):
+    """Exercise the real CLI/engine admission of a retained initial MC archive, not FPP calibration.
+
+    A zero host deadline expires before the first draw, so the run retains only
+    initial-mc.npz; the identical rerun must resume that attempt instead of
+    refusing the checkpoint directory, and must still pause with no output.
+    """
+    directory, *_ = prepared_inputs(tmp_path)
+    output = tmp_path / "result"
+    checkpoint = tmp_path / "checkpoint"
+    arguments = [str(directory), str(output), "--draws", "32", "--nsamples", "2",
+                 "--escalation-checkpoint-directory", str(checkpoint)]
+    monkeypatch.setenv("TREX_ESCALATION_DEADLINE_MONOTONIC", "0")
+    exit_code = run.main(arguments)
+    assert exit_code == run.EXIT_PAUSED, exit_code
+    assert not output.exists(), f"paused run created an output directory: {output}"
+    assert [path.name for path in checkpoint.iterdir()] == ["initial-mc.npz"]
+    archive = checkpoint / "initial-mc.npz"
+    retained = archive.read_bytes()
+    capsys.readouterr()
+    exit_code = run.main(arguments)
+    assert exit_code == run.EXIT_PAUSED, exit_code
+    captured = capsys.readouterr()
+    assert "resuming initial Monte Carlo attempt" in captured.out, captured.out
+    assert not (checkpoint / "monte-carlo.json").exists()
+    assert archive.read_bytes() == retained, "the resumed run rewrote the retained attempt instead of reading it"
+
+
+@pytest.mark.parametrize("changed", ["arrays", "seed", "contrast"])
+def test_cli_refuses_a_changed_initial_monte_carlo_identity(tmp_path, monkeypatch, capsys, changed):
+    """The CLI routes the retained archive into the engine's own identity check.
+
+    Changed photometry, seed or an external contrast curve must be refused by the
+    real archive reader and leave the archive intact.
+    """
+    directory, time, flux, sigma, _period, binding = prepared_inputs(tmp_path)
+    output = tmp_path / "result"
+    checkpoint = tmp_path / "checkpoint"
+    arguments = [str(directory), str(output), "--draws", "32", "--nsamples", "2",
+                 "--escalation-checkpoint-directory", str(checkpoint)]
+    if changed == "contrast":
+        curve = tmp_path / "measured-contrast.csv"
+        curve.write_text(CONTRAST_CURVE_ROWS, encoding="utf-8")
+        path = directory / "trex-input.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["binding"].update(contrast_curve=str(curve), contrast_band="TESS")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setenv("TREX_ESCALATION_DEADLINE_MONOTONIC", "0")
+    exit_code = run.main(arguments)
+    assert exit_code == run.EXIT_PAUSED, exit_code
+    assert [path.name for path in checkpoint.iterdir()] == ["initial-mc.npz"]
+    archive = checkpoint / "initial-mc.npz"
+    retained = archive.read_bytes()
+    capsys.readouterr()
+    if changed == "arrays":
+        np.savez(directory / "arrays.npz", time=time, flux=flux * 1.5, sigma=sigma,
+                 bin_integration_days=np.asarray(binding["bin_integration_days"]))
+    elif changed == "seed":
+        path = directory / "trex-input.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["binding"]["random_seed"] = binding["random_seed"] + 1
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        curve.write_text(CHANGED_CONTRAST_CURVE_ROWS, encoding="utf-8")
+    changed_output = tmp_path / "changed"
+    exit_code = run.main([str(directory), str(changed_output), "--draws", "32", "--nsamples", "2",
+                          "--escalation-checkpoint-directory", str(checkpoint)])
+    assert exit_code == run.EXIT_REFUSED, exit_code
+    captured = capsys.readouterr()
+    assert "resuming initial Monte Carlo attempt" in captured.out, captured.out
+    record = read_failure(changed_output)
+    assert "initial MC checkpoint cannot be resumed" in record["reason"], record["reason"]
+    assert "different inputs" in record["reason"], record["reason"]
+    assert archive.read_bytes() == retained, "the refused rerun rewrote the retained initial MC archive"
+    assert not (changed_output / "summary.json").exists()
+
+
 @pytest.mark.slow
 def test_real_engine_cli_restores_its_checkpoint_without_repeating_monte_carlo(tmp_path):
-    """Reduced-budget execution parity, not converged evidence or native dynesty restore."""
+    """Reduced-budget diagnostics parity after resuming the initial MC archive, not converged evidence."""
     root = Path(os.environ.get("EXONYM_TEST_RECOVERY_DIR", tmp_path)) / "standalone-real-engine-resume"
     directory, time, flux, _sigma, _period, binding = prepared_inputs(root)
     # A deliberately narrow synthetic likelihood makes the low-draw MC result unresolved.
@@ -800,18 +914,22 @@ def test_real_engine_cli_restores_its_checkpoint_without_repeating_monte_carlo(t
 
     paused = execute(command, {**environment, "TREX_ESCALATION_DEADLINE_MONOTONIC": "0"}, "paused")
     assert paused.returncode == run.EXIT_PAUSED, paused.stderr
-    handoff = root / "resumed.escalation/monte-carlo.json"
-    retained = handoff.read_bytes()
-    state = json.loads(retained)["state"]
-    assert state["n_draws"] == 3000 and state["escalation_required"]
+    checkpoint = root / "resumed.escalation"
+    archive = checkpoint / "initial-mc.npz"
+    assert archive.is_file(), f"paused run did not retain the initial MC archive: {archive}"
+    assert not (checkpoint / "monte-carlo.json").exists()
     assert not output.exists()
+    with np.load(archive, allow_pickle=False) as retained:
+        metadata = json.loads(str(retained["metadata"].item()))
+    assert metadata["scenarios"] == {}, metadata["scenarios"]
+    seconds = metadata["retained_wall_seconds"]
+    assert np.isfinite(seconds) and seconds >= 0.0, seconds
     resumed = execute(command, environment, "resumed")
     assert resumed.returncode == run.EXIT_DEFERRED, resumed.stderr
     events = [json.loads(line) for line in resumed.stderr.splitlines() if line.startswith("{")]
     phases = [row["fields"]["status"] for row in events
               if row.get("event") == "trex.engine.phase" and row["fields"].get("phase") == "monte-carlo"]
-    assert phases == ["restored"]
-    assert handoff.read_bytes() == retained
+    assert phases.count("finished") == 1, phases
     reference_output = root / "reference"
     reference_command = [str(reference_output) if value == str(output) else value for value in command]
     reference = execute(reference_command, environment, "reference")
@@ -819,7 +937,6 @@ def test_real_engine_cli_restores_its_checkpoint_without_repeating_monte_carlo(t
     actual, expected = read_failure(output), read_failure(reference_output)
     for key in ("n_draws", "effective_sample_sizes", "unconverged_scenarios", "unconverged_probability_mass"):
         assert actual["diagnostics"][key] == expected["diagnostics"][key]
-    assert actual["diagnostics"]["phase_wall_seconds"]["monte_carlo"] == state["monte_carlo_seconds"]
     assert not (output / "summary.json").exists()
 
 
@@ -830,7 +947,7 @@ CHANGED_CONTRAST_CURVE_ROWS = "0.10, 1.20\n1.00, 3.20\n2.00, 5.20\n"
 
 @pytest.mark.slow
 def test_changed_external_contrast_curve_refuses_the_retained_handoff(tmp_path):
-    """A curve outside the three-file digest map still binds the restored Monte Carlo state."""
+    """A curve outside the three-file digest map still binds the initial MC archive identity."""
     root = tmp_path / "external-contrast-resume"
     directory, time, flux, _sigma, _period, binding = prepared_inputs(root)
     # The retained real-engine test's narrow likelihood keeps the low-draw Monte Carlo set unresolved.
@@ -857,9 +974,14 @@ def test_changed_external_contrast_curve_refuses_the_retained_handoff(tmp_path):
 
     paused = execute(tmp_path / "paused", {**environment, "TREX_ESCALATION_DEADLINE_MONOTONIC": "0"})
     assert paused.returncode == run.EXIT_PAUSED, paused.stderr
-    handoff = checkpoint / "monte-carlo.json"
-    retained = handoff.read_bytes()
-    assert json.loads(retained)["state"]["input_identity"]
+    assert not (tmp_path / "paused").exists()
+    archive = checkpoint / "initial-mc.npz"
+    assert archive.is_file(), f"paused run did not retain the initial MC archive: {archive}"
+    assert not (checkpoint / "monte-carlo.json").exists()
+    retained = archive.read_bytes()
+    with np.load(archive, allow_pickle=False) as stored:
+        identity = json.loads(str(stored["metadata"].item()))["identity"]
+    assert isinstance(identity, str) and len(identity) == 64, identity
 
     # Only the consumed curve changes; the three prepared files stay byte-identical.
     curve.write_text(CHANGED_CONTRAST_CURVE_ROWS, encoding="utf-8")
@@ -868,24 +990,23 @@ def test_changed_external_contrast_curve_refuses_the_retained_handoff(tmp_path):
     changed_output = tmp_path / "changed"
     changed = execute(changed_output, environment)
     assert changed.returncode == run.EXIT_REFUSED, changed.stderr
-    # The three-file handoff binding matched; the refusal came from the restored-state identity.
-    assert "resuming Monte Carlo handoff" in changed.stdout, changed.stdout + changed.stderr
+    assert "resuming initial Monte Carlo attempt" in changed.stdout, changed.stdout + changed.stderr
     record = read_failure(changed_output)
     assert record["operational_diagnosis"]["category"] == "invalid-input"
-    assert "escalation state" in record["reason"] and "inputs changed" in record["reason"]
+    assert "initial MC checkpoint cannot be resumed" in record["reason"], record["reason"]
+    assert "different inputs" in record["reason"], record["reason"]
     assert not (changed_output / "summary.json").exists()
-    assert handoff.read_bytes() == retained
+    assert archive.read_bytes() == retained
     assert primary == {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
                        for name in run.INPUT_FILES}
 
-    # Restoring the curve restores the retained identity: the same handoff is reused.
+    # Restoring the curve restores the retained identity: the same archive is reused.
     curve.write_text(CONTRAST_CURVE_ROWS, encoding="utf-8")
     resumed_output = tmp_path / "resumed"
     resumed = execute(resumed_output, environment)
     assert resumed.returncode == run.EXIT_DEFERRED, resumed.stderr
-    assert "resuming Monte Carlo handoff" in resumed.stdout, resumed.stdout + resumed.stderr
+    assert "resuming initial Monte Carlo attempt" in resumed.stdout, resumed.stdout + resumed.stderr
     events = [json.loads(line) for line in resumed.stderr.splitlines() if line.startswith("{")]
     phases = [row["fields"]["status"] for row in events
               if row.get("event") == "trex.engine.phase" and row["fields"].get("phase") == "monte-carlo"]
-    assert phases == ["restored"]
-    assert handoff.read_bytes() == retained
+    assert phases.count("finished") == 1, phases

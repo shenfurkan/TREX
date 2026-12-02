@@ -330,11 +330,8 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
         self.host_metallicity = _finite(reference.target_feh, "target_feh")
         self.companion_fluxratio = 0.0
         self.companion_is_host = False
-        # Same inverse CDF as priors.sample_ecc: e = x**(1/power), with MDS17
-        # Eq. 17's density e**eta above the 10-d break, i.e. power 1 + eta.
-        self.eccentricity_power = (priors.MOE2017_ECCENTRICITY_POWERLAW_SHORT
-                                   if self.period_days <= priors.MOE2017_ECCENTRICITY_PERIOD_BREAK_DAYS
-                                   else 1.0 + priors.moe2017_binary_eccentricity_eta(self.period_days))
+        self.eccentricity_limit, self.eccentricity_exponent = (
+            priors.binary_eccentricity_transform_parameters(self.period_days))
         self.q_floor = priors._stellar_mass_ratio_floor(self.host_mass)
         if self.q_floor >= 1.0:
             raise ValueError("Moe mass-ratio prior has no support for this host")

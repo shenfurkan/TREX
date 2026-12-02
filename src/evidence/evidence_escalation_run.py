@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 import numpy as np
-from trex.foundation.errors import NumericalLikelihoodError
+from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
 from trex.foundation._numerics import _normalize_probabilities
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS
@@ -281,10 +281,9 @@ def run_nested_escalation(
         except NestedEvidenceUnavailableError as exc:
             _record_unmet(outcome, name, str(exc))
             continue
-        except Exception as exc:  # dynesty missing or sampler failure
+        except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
+            # An unavailable integrator defers this scenario; checkpoint and write errors must escape.
             _record_numerical_failure(outcome, name, exc)
-            # Keep the traceback: an infrastructure error (e.g. a worker pool that
-            # cannot start) must not be indistinguishable from numerical failure.
             host_logger("trex").warning("TREX nested escalation of %s failed: %s: %s",
                                        name, type(exc).__name__, exc, exc_info=exc,
                                        extra={"event": "trex.nested.failed", "scenario": name})
@@ -394,7 +393,8 @@ def run_nested_escalation(
                 mean_evidence, ensemble_sem = _ensemble_summary(evidence_values)
             except NestedCheckpointPaused:
                 raise
-            except Exception as exc:
+            except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
+                # A failed seed invalidates the ensemble even when its first seed finished.
                 _record_numerical_failure(outcome, name, exc)
                 host_logger("trex").warning(
                     "nested ensemble for %s failed", name, exc_info=exc,
@@ -429,7 +429,9 @@ def run_nested_escalation(
                     )
                 except NestedCheckpointPaused:
                     raise
-                except Exception as exc:
+                except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError,
+                        TrexEvidenceUnavailableError) as exc:
+                    # A failed proposal or likelihood cannot replace the unresolved ensemble.
                     _record_numerical_failure(outcome, name, exc)
                     host_logger("trex").warning(
                         "TREX importance refinement of %s failed: %s: %s",

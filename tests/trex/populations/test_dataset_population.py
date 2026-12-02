@@ -21,9 +21,9 @@ from trex.evidence.nested_population import (
 from trex.populations.background import load_trilegal_population
 
 _TRILEGAL = (
-    "TESS,Mact,logg,logTe,[M/H],Av,m-M0,J,H,Ks\n"
-    "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,11.0\n"
-    "14.0,0.7,4.6,3.65,-0.2,0.05,10.0,13.0,12.5,12.0\n"
+    "TESS,Mact,logg,logTe,[M/H],Av,m-M0,J,H,Ks,resolved_match\n"
+    "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,11.0,0\n"
+    "14.0,0.7,4.6,3.65,-0.2,0.05,10.0,13.0,12.5,12.0,0\n"
     "#TRILEGAL\n"
 )
 
@@ -84,8 +84,8 @@ def test_missing_dataset_band_is_refused_at_construction(tmp_path):
 
 def test_partially_missing_band_cell_marks_the_draw_unsupported(tmp_path):
     body = _TRILEGAL.replace(
-        "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,11.0",
-        "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,",
+        "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,11.0,0",
+        "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,,0",
     )
     population = _population(tmp_path, body)
     block = background_star_population(

@@ -38,6 +38,7 @@ from trex.evidence.nested_controls import (
     _DEFAULT_EVIDENCE_TOLERANCE,
     _HOSTED_N_DIMENSIONS,
     _NATIVE_INNER_STEPS_PER_DIMENSION,
+    _NATIVE_UNIT_LIKELIHOOD_VERSION,
     _native_kernel_policy_identity,
     _selected_importance_proposal,
     _selected_nested_estimator,
@@ -477,6 +478,9 @@ def _nested_call(
     # CPU allocation is operational. A restored sampler retains its proposal
     # queue/RNG; a completed result can be reused on a differently sized host.
     identity_inputs = (dict(plan), {k: v for k, v in common.items() if k != "n_jobs"}, estimator)
+    if importance_posterior is not None or estimator == "blackjax":
+        # A completed likelihood integral belongs to the kernel that evaluated it.
+        identity_inputs += (_NATIVE_UNIT_LIKELIHOOD_VERSION,)
     if importance_posterior is not None:
         proposal = _selected_importance_proposal()
         if proposal != "kernel-mixture":

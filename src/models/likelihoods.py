@@ -49,6 +49,86 @@ class DrawUnsupportedError(NumericalLikelihoodError):
     """
 
 
+class PreparedObservations:
+    """Observation-only arrays and the fixed time quadrature of one integrand.
+
+    ``time``, ``flux`` and ``sigma`` are the validated arrays; ``evaluation_times``
+    is the flattened exposure/phase-bin grid and ``weights`` its reduction
+    weights. A bound scalar integrand builds this once and passes it to every
+    draw's likelihood, which skips revalidating the observations and rebuilding
+    the grid. A likelihood given ``prepared`` requires the very arrays it was
+    built from (identity), so a draw cannot silently use another scene's grid.
+    """
+
+    __slots__ = ("time", "flux", "sigma", "evaluation_times", "weights", "kind", "shape")
+
+    def __init__(self, time, flux, sigma, evaluation_times, weights, kind, shape):
+        self.time = time
+        self.flux = flux
+        self.sigma = sigma
+        self.evaluation_times = evaluation_times
+        self.weights = weights
+        self.kind = kind
+        self.shape = shape
+
+
+def _quadrature(time_values, exptime_days, nsamples, bin_integration_days, exposure_response):
+    """Flattened evaluation times and weights for one validated observation set.
+
+    The three branches keep the exact expressions of the public path: an
+    explicit response supplies its own grid, a per-point phase-bin width its own
+    trapezoid rows, and the legacy exposure box its ``nsamples`` midpoints.
+    """
+    if exposure_response is not None:
+        response_times = exposure_response.evaluation_times(time_values)
+        return response_times.reshape(-1), exposure_response.weights, "response", response_times.shape
+    if isinstance(bin_integration_days, np.ndarray):
+        # One trapezoid rule per bin: broad baseline bins integrate over
+        # their own span, where an EB secondary eclipse can fall.
+        row_offsets, row_weights = _per_bin_two_box_quadrature(bin_integration_days, exptime_days)
+        return (time_values[:, None] + row_offsets).reshape(-1), row_weights, "bin", row_offsets.shape
+    if bin_integration_days > 0.0:
+        offsets, weights = _two_box_convolution_quadrature(bin_integration_days, exptime_days)
+    else:
+        offsets = exptime_days * ((np.arange(nsamples) + 0.5) / nsamples - 0.5)
+        weights = np.full(nsamples, 1.0 / nsamples)
+    return (time_values[:, None] + offsets[None, :]).reshape(-1), weights, "legacy", (time_values.size, offsets.size)
+
+
+def prepare_observations(
+    time: np.ndarray, flux: np.ndarray, sigma,
+    exptime_days: float | None, nsamples: int = 20, bin_integration_days: float = 0.0,
+    *, exposure_response=None,
+) -> PreparedObservations:
+    """Validate one observation set and build its time quadrature once.
+
+    Public likelihood functions keep validating every call; this factory is for
+    a bound integrand whose observations are fixed across draws. It applies the
+    same checks and expressions as :func:`_batman_transit` and
+    :func:`_validated_observations`, so an unprepared call and a prepared one
+    evaluate exactly the same grid and likelihood.
+    """
+    from trex.photometry.exposure import ExposureResponse
+
+    if exposure_response is None:
+        _validate_exptime_days(exptime_days)
+    elif not isinstance(exposure_response, ExposureResponse) or exptime_days is not None:
+        raise ValueError("explicit exposure_response requires ExposureResponse and exptime_days=None")
+    if isinstance(nsamples, (bool, np.bool_)) or not isinstance(nsamples, Integral) or nsamples < 1:
+        raise ValueError("nsamples must be a positive integer")
+    time_values = np.asarray(time)
+    if (time_values.dtype.kind not in "iuf" or time_values.ndim != 1
+            or not time_values.size or not np.all(np.isfinite(time_values))):
+        raise ValueError("time must be a non-empty finite real one-dimensional array")
+    time_values = time_values.astype(float, copy=False)
+    bin_integration_days = phase_bin_widths(bin_integration_days, time_values.size)
+    if exposure_response is not None and (np.ndim(bin_integration_days) or bin_integration_days != 0):
+        raise ValueError("explicit exposure_response cannot also apply phase-bin integration")
+    flux, sigma = _validated_observations(time_values, flux, sigma)
+    evaluation_times, weights, kind, shape = _quadrature(
+        time_values, exptime_days, nsamples, bin_integration_days, exposure_response)
+    return PreparedObservations(time_values, flux, sigma, evaluation_times, weights, kind, shape)
+
 
 def _batman_transit(
     time: np.ndarray,
@@ -64,7 +144,7 @@ def _batman_transit(
     nsamples: int = 20,
     t0_days: float = 0.0,
     bin_integration_days: float = 0.0,
-    *, angular_profile=None, exposure_response=None,
+    *, angular_profile=None, exposure_response=None, prepared=None,
 ) -> np.ndarray:
     """Mandel-Agol flux convolved with exposure and phase-bin boxes.
 
@@ -79,7 +159,9 @@ def _batman_transit(
     in TDB days, including an instantaneous limit or disjoint live windows.
     It requires ``exptime_days=None`` and zero phase-bin width to prevent
     accidentally integrating an exposure twice. ``nsamples`` then belongs to
-    the response producer, not this legacy boxcar path.
+    the response producer, not this legacy boxcar path. ``prepared`` reuses the
+    observation grid a bound integrand built once; the passed ``time`` must be
+    that same array, and the quadrature arguments must describe the same grid.
     """
     from trex.photometry.exposure import ExposureResponse
 
@@ -104,28 +186,18 @@ def _batman_transit(
         raise ValueError("time must be a non-empty finite real one-dimensional array")
     time_values = time_values.astype(float, copy=False)
     bin_integration_days = phase_bin_widths(bin_integration_days, time_values.size)
-    if exposure_response is not None:
-        if np.ndim(bin_integration_days) or bin_integration_days != 0:
-            raise ValueError("explicit exposure_response cannot also apply phase-bin integration")
-        response_times = exposure_response.evaluation_times(time_values)
+    if exposure_response is not None and (np.ndim(bin_integration_days) or bin_integration_days != 0):
+        raise ValueError("explicit exposure_response cannot also apply phase-bin integration")
+    if prepared is not None:
+        if time is not prepared.time:
+            raise ValueError("prepared observations belong to another time array")
+        evaluation_times, weights = prepared.evaluation_times, prepared.weights
+        kind, shape = prepared.kind, prepared.shape
+    else:
+        evaluation_times, weights, kind, shape = _quadrature(
+            time_values, exptime_days, nsamples, bin_integration_days, exposure_response)
 
     try:
-        if exposure_response is not None:
-            evaluation_times = response_times.reshape(-1)
-        elif isinstance(bin_integration_days, np.ndarray):
-            # One trapezoid rule per bin: broad baseline bins integrate over
-            # their own span, where an EB secondary eclipse can fall.
-            row_offsets, row_weights = _per_bin_two_box_quadrature(bin_integration_days, exptime_days)
-            evaluation_times = (time_values[:, None] + row_offsets).reshape(-1)
-        else:
-            if bin_integration_days > 0.0:
-                offsets, weights = _two_box_convolution_quadrature(
-                    bin_integration_days, exptime_days
-                )
-            else:
-                offsets = exptime_days * ((np.arange(nsamples) + 0.5) / nsamples - 0.5)
-                weights = np.full(nsamples, 1.0 / nsamples)
-            evaluation_times = (time_values[:, None] + offsets[None, :]).reshape(-1)
         separation, foreground = kepler_sky_geometry(evaluation_times, period_days, a_rs, inc_deg, ecc, argp_deg, t0_days)
         if angular_profile is None:
             flux = quadratic_limb_dark_flux(np.where(foreground, separation, np.inf), rp_rs, u1, u2)
@@ -135,11 +207,9 @@ def _batman_transit(
             flux[foreground] = disc_flux(separation[foreground], rp_rs, angular_profile)
         if not np.all(np.isfinite(flux)):
             raise DrawUnsupportedError("forward model produced nonfinite flux")
-        if exposure_response is not None:
-            return np.sum(flux.reshape(response_times.shape) * exposure_response.weights, axis=1)
-        if isinstance(bin_integration_days, np.ndarray):
-            return np.sum(flux.reshape(row_offsets.shape) * row_weights, axis=1)
-        return flux.reshape(time_values.size, offsets.size) @ weights
+        if kind in ("response", "bin"):
+            return np.sum(flux.reshape(shape) * weights, axis=1)
+        return flux.reshape(shape) @ weights
     except NumericalLikelihoodError:
         raise
     except (RuntimeError, ArithmeticError) as exc:
@@ -167,7 +237,7 @@ def simulate_TP(
     companion_is_host: bool = False,
     nsamples: int = 20,
     bin_integration_days: float = 0.0,
-    *, angular_profile=None, exposure_response=None,
+    *, angular_profile=None, exposure_response=None, prepared=None,
 ) -> np.ndarray:
     """Simulate a transiting planet light curve.
 
@@ -212,7 +282,7 @@ def simulate_TP(
     flux = _batman_transit(
         time, P_orb, rp_rs, a_rs, inc_deg, u1, u2, exptime_days,
         ecc, argp_deg, nsamples, bin_integration_days=bin_integration_days,
-        angular_profile=angular_profile, exposure_response=exposure_response,
+        angular_profile=angular_profile, exposure_response=exposure_response, prepared=prepared,
     )
 
     if companion_fluxratio > 0.0:
@@ -245,6 +315,7 @@ def simulate_EB(
     angular_profile=None,
     secondary_angular_profile=None,
     exposure_response=None,
+    prepared=None,
 ) -> tuple[np.ndarray, float]:
     """Simulate an eclipsing binary light curve.
 
@@ -308,13 +379,13 @@ def simulate_EB(
     primary_flux = _batman_transit(
         time, P_orb, k, a_rs, inc_deg, u1, u2, exptime_days,
         ecc, argp_deg, nsamples, bin_integration_days=bin_integration_days,
-        angular_profile=angular_profile, exposure_response=exposure_response,
+        angular_profile=angular_profile, exposure_response=exposure_response, prepared=prepared,
     )
     secondary_flux = _batman_transit(
         time, P_orb, 1.0 / k, a_rs / k, inc_deg, u1_EB, u2_EB, exptime_days,
         ecc, argp_deg + 180.0, nsamples, t0_days=secondary_phase * P_orb,
         bin_integration_days=bin_integration_days,
-        angular_profile=secondary_angular_profile, exposure_response=exposure_response,
+        angular_profile=secondary_angular_profile, exposure_response=exposure_response, prepared=prepared,
     )
 
     # Both eclipsed bodies and the constant source share one conserved total light.
@@ -330,6 +401,15 @@ def _validated_observations(time, flux, sigma):
     if np.shape(time) != flux.shape:
         raise ValueError("time and flux must be aligned one-dimensional arrays")
     return flux, sigma
+
+
+def _require_prepared(prepared, time, flux, sigma):
+    """Refuse a prepared grid paired with any other observation arrays."""
+    sigma_same = (sigma is prepared.sigma
+                  or (isinstance(sigma, Real) and isinstance(prepared.sigma, Real)
+                      and float(sigma) == float(prepared.sigma)))
+    if time is not prepared.time or flux is not prepared.flux or not sigma_same:
+        raise ValueError("prepared observations must carry the validated arrays they were built from")
 
 
 def _model_log_likelihood(model, flux, sigma, baseline_likelihood):
@@ -355,7 +435,7 @@ def lnL_TP(
     companion_fluxratio: float = 0.0, companion_is_host: bool = False,
     nsamples: int = 20,
     bin_integration_days: float = 0.0,
-    *, angular_profile=None, baseline_likelihood=None, exposure_response=None,
+    *, angular_profile=None, baseline_likelihood=None, exposure_response=None, prepared=None,
 ) -> float:
     """Log-likelihood for a transiting planet scenario.
 
@@ -372,14 +452,21 @@ def lnL_TP(
     ``sigma`` remain validated host-coordinate inputs, not a second likelihood
     or a replacement for those bound observations.
     ``exposure_response`` follows simulate_TP; it does not change the data's
-    uncertainty model, baseline prior, or density normalization.
+    uncertainty model, baseline prior, or density normalization. ``prepared``
+    is a bound integrand's once-validated observation set and quadrature; it
+    must carry the very ``time``/``flux``/``sigma`` objects passed here, and
+    draw-dependent geometry is still evaluated on every call.
     """
-    flux, sigma = _validated_observations(time, flux, sigma)
+    if prepared is None:
+        flux, sigma = _validated_observations(time, flux, sigma)
+    else:
+        _require_prepared(prepared, time, flux, sigma)
+        flux, sigma = prepared.flux, prepared.sigma
     model = simulate_TP(
         time, R_p_earth, P_orb, inc_deg, a_cm, R_s_solar, u1, u2,
         exptime_days, ecc, argp_deg, companion_fluxratio, companion_is_host,
         nsamples, bin_integration_days,
-        angular_profile=angular_profile, exposure_response=exposure_response,
+        angular_profile=angular_profile, exposure_response=exposure_response, prepared=prepared,
     )
     return _model_log_likelihood(model, flux, sigma, baseline_likelihood)
 
@@ -401,6 +488,7 @@ def lnL_EB(
     secondary_angular_profile=None,
     baseline_likelihood=None,
     exposure_response=None,
+    prepared=None,
 ) -> float:
     """Log-likelihood for an eclipsing binary scenario.
 
@@ -414,9 +502,15 @@ def lnL_EB(
     nonfinite secondary LDC is an input error; no claim eligibility is set.
     ``baseline_likelihood`` selects the same normalized joint density and
     prepared-data ownership as TP; host inputs still require aligned finite
-    photometry and finite positive scalar/per-point errors.
+    photometry and finite positive scalar/per-point errors. ``prepared``
+    carries the once-validated observations and quadrature grid for both
+    eclipses; draw-dependent geometry is still evaluated on every call.
     """
-    flux, sigma = _validated_observations(time, flux, sigma)
+    if prepared is None:
+        flux, sigma = _validated_observations(time, flux, sigma)
+    else:
+        _require_prepared(prepared, time, flux, sigma)
+        flux, sigma = prepared.flux, prepared.sigma
     model, _ = simulate_EB(
         time, R_EB_solar, EB_fluxratio, P_orb, inc_deg, a_cm, R_s_solar,
         u1, u2, exptime_days, ecc, argp_deg, companion_fluxratio,
@@ -426,12 +520,15 @@ def lnL_EB(
         angular_profile=angular_profile,
         secondary_angular_profile=secondary_angular_profile,
         exposure_response=exposure_response,
+        prepared=prepared,
     )
     return _model_log_likelihood(model, flux, sigma, baseline_likelihood)
 
 
 __all__ = [
     "DrawUnsupportedError",
+    "PreparedObservations",
+    "prepare_observations",
     "simulate_TP",
     "simulate_EB",
     "lnL_TP",

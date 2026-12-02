@@ -277,7 +277,7 @@ def test_cli_keeps_safe_reason_and_actual_failure_record_write_note(tmp_path, mo
         def _require_scene(self):
             return {"input_artifacts": {
                 str((tmp_path / "input" / name).absolute()): "a" * 64 for name in run.INPUT_FILES
-            }}
+            }, "measured": {}}
 
         def calc_probs(self, *args, **kwargs):
             raise RuntimeError("no importance draw landed on the likelihood support")

@@ -40,6 +40,15 @@ def test_an_unreadable_certifi_bundle_is_a_retryable_typed_outage(monkeypatch):
     assert raised.value.retryable
 
 
+def test_an_unexpected_certifi_lookup_defect_is_not_silently_replaced(monkeypatch):
+    def broken():
+        raise RuntimeError("synthetic certifi defect")
+
+    monkeypatch.setattr(trilegal_tls.certifi, "where", broken)
+    with pytest.raises(RuntimeError, match="synthetic certifi defect"):
+        trilegal_tls.create_session(NetworkPolicy(True))
+
+
 def _leaf_pem():
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization

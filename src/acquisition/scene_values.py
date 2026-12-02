@@ -445,7 +445,9 @@ def gaia_trilegal_host_measure(neighbor, population_loader):
     if inputs["relation"] == "stassun2019-eq2-no-valid-color":
         # Eq. (2)'s 0.6 mag centre-and-width prefers a solar colour and suppresses red rows; Stassun
         # Sect. 2.3.1 excludes the reddest M dwarfs from it. Admit every T that Eq. (1) gives over
-        # TICv8's colour domain instead, smoothed by the measured G error (2026-11-22).
+        # TICv8's colour domain instead, smoothed by the measured G error (2026-11-22). The 0.6 mag
+        # stays in the conditioning record as a scenario width; it is not a Gaussian or a prior
+        # width here, and the interval is a relation-domain bound rather than a confidence interval.
         g = inputs["g_mag"]
         interval = (g - STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T, g - STASSUN_2019_EQ1_DOMAIN_MIN_G_MINUS_T)
         distribution = trilegal_host_measure(population_loader(), tmag, inputs["g_error"], tess_mag_interval=interval)

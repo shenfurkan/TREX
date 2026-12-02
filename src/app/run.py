@@ -5,6 +5,14 @@ INPUT_DIRECTORY holds the prepared files from a calibrated scene producer:
 flux, sigma, bin integration in days) and `background.csv`. Results or `failure.json` go to the output
 directory; a run TREX refuses exits non-zero, so unattended callers see it.
 
+A version-three `trex-input.json` additionally carries `period_measure`: the
+complete finite period support, its normalized prior masses, the search-term
+declaration and the observation identity described in
+:mod:`trex.evidence.period_posterior`.  The measure is attached to the bound
+target and reaches the engine through the target's measured inputs, so the
+fixed-period API and the two-argument observation binding are unchanged.
+A period run writes `period-marginalization.json` beside `summary.json`.
+
 Exit status distinguishes the lifecycle stages:
 
 * 0: the calculation completed with a reported FPP and NFPP.
@@ -36,6 +44,7 @@ import numpy as np
 
 from trex.app.scene import TargetScene
 from trex.app.target import _json_safe, target
+from trex.evidence.monte_carlo_state import INITIAL_MC_CHECKPOINT
 from trex.evidence.nested_checkpoint import NestedCheckpointPaused
 from trex.evidence.nested_evidence import _selected_nested_estimator
 from trex.evidence.nested_controls import _native_kernel_policy_identity, _selected_importance_proposal
@@ -66,7 +75,7 @@ def load_input(directory):
         if not stat.S_ISREG((directory / name).stat().st_mode):
             raise ValueError("prepared inputs must be regular files in a non-symlink directory")
     payload = json.loads((directory / INPUT_FILES[0]).read_text(encoding="utf-8"))
-    if payload.get("version", 1) not in (1, 2):
+    if payload.get("version", 1) not in (1, 2, 3):
         raise ValueError("unsupported prepared-input version")
     payload["scene"]["trilegal_cache"] = str(directory / INPUT_FILES[2])
     binding = payload["binding"]
@@ -81,7 +90,7 @@ def load_input(directory):
         str(directory / name): hashlib.sha256((directory / name).read_bytes()).hexdigest()
         for name in INPUT_FILES
     }
-    if payload.get("version") == 2:
+    if payload.get("version") in (2, 3) and "observations" in payload:
         from trex.app.observation_io import load_observation_binding
 
         physical, assets = load_observation_binding(directory, payload)
@@ -95,6 +104,28 @@ def load_input(directory):
                     ("flux", first.flux), ("sigma", first.sigma)))):
             raise ValueError("portable proposal arrays differ from the first bound observation")
     bound = target.from_scene(TargetScene.from_dict(payload["scene"]), **binding)
+    measure_payload = payload.get("period_measure")
+    if payload.get("version") == 3:
+        if measure_payload is None:
+            raise ValueError("version-three prepared input is missing period_measure")
+        from trex.evidence.period_posterior import PeriodMeasure, photometry_identity
+
+        measure = PeriodMeasure.from_mapping(measure_payload)
+        if float(measure.reference_period_days) != float(payload["period_days"]):
+            raise ValueError("prepared period_measure reference differs from the prepared period_days")
+        declared_domain = payload.get("photometry_domain")
+        if (declared_domain is not None
+                and declared_domain != measure.observations.get("scenario_photometry_domain")):
+            raise ValueError(
+                "prepared photometry_domain differs from the period measure's "
+                "scenario_photometry_domain")
+        sectors = (None if binding.get("joint_observations") is not None
+                   else sorted(int(sector) for sector in binding["sector_weights"]))
+        measure.validate(scenario_photometry=photometry_identity(
+            observed["time"], observed["flux"], observed["sigma"], sectors=sectors))
+        bound._scene_binding["measured"]["period_posterior"] = measure
+    elif measure_payload is not None:
+        raise ValueError("period_measure requires prepared-input version three")
     return bound, observed, payload["period_days"], binding["exptime_days"]
 
 
@@ -259,7 +290,9 @@ def main(arguments=None):
 
     try:
         bound, observed, period, exposure = load_input(args.input)
-    except Exception as error:
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        # The prepared files and their parsed payload are external; an unexpected
+        # defect must propagate instead of being recorded as an input refusal.
         return refuse(error, stage="input-loading",
                       message=f"input directory {args.input} was not accepted")
 
@@ -271,7 +304,9 @@ def main(arguments=None):
         if checkpoint_stat.st_uid != os.geteuid() or stat.S_IMODE(checkpoint_stat.st_mode) & 0o077:
             raise ValueError(f"checkpoint directory {checkpoint} must be owned by the current user "
                              "and inaccessible to others")
-    except Exception as error:
+    except (OSError, ValueError) as error:
+        # Creating and checking the checkpoint directory is external filesystem
+        # work; an unexpected defect must propagate rather than become a refusal.
         return refuse(error, stage="checkpoint",
                       message=f"checkpoint directory {checkpoint} was not accepted")
 
@@ -280,6 +315,9 @@ def main(arguments=None):
             "inputs": {Path(path).name: digest for path, digest in bound._require_scene()["input_artifacts"].items()},
             "draws": args.draws, "nsamples": args.nsamples, "estimator": _selected_nested_estimator(),
         }
+        period_measure = bound._require_scene()["measured"].get("period_posterior")
+        if period_measure is not None:
+            binding["period_measure"] = period_measure.identity_payload()
         # Only a non-default opt-in changes the handoff identity, so retained
         # default controls stay resumable while a policy change cannot reuse them.
         if binding["estimator"] == "blackjax":
@@ -289,11 +327,15 @@ def main(arguments=None):
         proposal = _selected_importance_proposal()
         if proposal != "kernel-mixture":
             binding["importance_proposal"] = proposal
-    except Exception as error:
+    except (OSError, ValueError) as error:
+        # Bound file identity or an invalid calculation control is a refusal;
+        # an unexpected defect must propagate instead of being relabelled.
         return refuse(error, stage="input-binding",
                       message="bound input identity or calculation controls were not accepted")
 
     state_in = None
+    resume_initial_monte_carlo = False
+    initial_mc_path = checkpoint / INITIAL_MC_CHECKPOINT
     if handoff_path.exists():
         try:
             if handoff_path.is_symlink() or not handoff_path.is_file():
@@ -309,10 +351,21 @@ def main(arguments=None):
                 raise ValueError(f"checkpoint inputs or calculation controls changed "
                                  f"({', '.join(changed)}) at {checkpoint}; use a new checkpoint directory")
             state_in = handoff["state"]
-        except Exception as error:
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            # The retained handoff is an external JSON file; an unexpected defect
+            # must propagate instead of being recorded as a damaged handoff.
             return refuse(error, stage="checkpoint",
                           message=f"retained handoff {handoff_path} was not accepted")
         print(f"resuming Monte Carlo handoff: {handoff_path}", flush=True)
+    elif initial_mc_path.exists():
+        # A deadline can expire during the initial Monte Carlo before any
+        # escalation handoff exists; that archive is the retained attempt.
+        if initial_mc_path.is_symlink() or not initial_mc_path.is_file():
+            return refuse(ValueError("retained initial Monte Carlo checkpoint must be a regular non-symlink file"),
+                          stage="checkpoint",
+                          message=f"retained initial Monte Carlo checkpoint {initial_mc_path} was not accepted")
+        resume_initial_monte_carlo = True
+        print(f"resuming initial Monte Carlo attempt: {initial_mc_path}", flush=True)
     elif any(checkpoint.iterdir()):
         return refuse(ValueError(f"checkpoint directory {checkpoint} has no Monte Carlo handoff; inspect it"),
                       stage="checkpoint", message=f"checkpoint directory {checkpoint} was not accepted")
@@ -329,6 +382,7 @@ def main(arguments=None):
             raise ValueError("host escalation deadline must be a finite monotonic time")
         bound.calc_probs(observed["time"], observed["flux"], observed["sigma"], period,
                          escalation_state_in=state_in, escalation_state_out=state_out,
+                         resume_initial_monte_carlo=resume_initial_monte_carlo,
                          escalation_deadline_monotonic=host_deadline, **options)
         if state_out:
             # A split in this process shares one wall budget; monotonic deadlines are not persisted.
@@ -406,6 +460,9 @@ def main(arguments=None):
                        else f"TREX failure record not written: {problem}")
         raise error
     bound.write_outputs(output, existing_empty=resumable)
+    period_record = getattr(result, "period_marginalization", None)
+    if period_record is not None:
+        write_json(output / "period-marginalization.json", _json_safe(period_record))
     if result.status != "ok":
         print(f"status={result.status}; no complete FPP/NFPP pair was reported; see {output}", flush=True)
         return EXIT_DEFERRED

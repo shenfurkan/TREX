@@ -77,6 +77,11 @@ def test_standalone_trilegal_retains_population_and_request(tmp_path, monkeypatc
     record = json.loads(query.read_text())
     assert record["star_count"] == 1 and record["ra_deg"] == 1.0
     assert record["output_url"].endswith("/tmp/output.dat") and record["retrieved_utc"].endswith("Z")
+    # The standard web response has no per-star positions, so it cannot mask
+    # Gaia-resolved rows; the record defers that population rather than
+    # declaring every row unresolved.
+    assert record["resolved_source_mask"] == "unavailable"
+    assert "no per-star ICRS positions" in record["resolved_source_mask_reason"]
     # The form's extinction is the map value, and the query keeps the map record.
     assert dict(record["submitted_form"])["extinction_infty"] == form_av
     assert record["field_extinction"] == field_extinction
@@ -124,6 +129,80 @@ def test_polling_does_not_sleep_after_the_last_attempt():
     assert waits == [10, 10]
     for reply in replies:
         reply.close.assert_called_once()
+
+
+def _ranged_response(text, status=206):
+    """A verified suffix reply: the last probe window of ``text`` with its Content-Range."""
+    encoded = text.encode("utf-8")
+    tail = encoded[-trilegal._RESULT_TAIL_BYTES:]
+    reply = response(tail.decode("utf-8"), status)
+    reply.headers["Content-Range"] = "bytes {0}-{1}/{2}".format(
+        len(encoded) - len(tail), len(encoded) - 1, len(encoded))
+    return reply
+
+
+def test_poll_reads_only_a_verified_tail_while_the_result_grows():
+    growing = "TESS Mact logg logTe [M/H]\n" + "12 1 4.4 3.76 0.0\n" * 8000
+    assert len(growing.encode("utf-8")) > trilegal._RESULT_TAIL_BYTES
+    replies = [_ranged_response(growing), response(growing), _ranged_response(RAW), response(RAW)]
+    pending = iter(replies)
+    requested = []
+
+    def get(url, **kwargs):
+        requested.append((url, kwargs.get("headers")))
+        return next(pending)
+
+    text = trilegal.poll_result(SimpleNamespace(get=get), trilegal.FORM_URL, timeout=1, attempts=4,
+                                interval=0, sleep=lambda _: None, check_shutdown=lambda: None,
+                                progress_callback=None)
+    assert text == RAW
+    # Three probes asked for the suffix window; the whole-body read was only
+    # requested after the verified tail carried the termination footer.
+    assert [headers for _url, headers in requested] == [{"Range": "bytes=-65536"}] * 3 + [None]
+    assert replies[0].raw.getvalue() == growing.encode("utf-8")[-trilegal._RESULT_TAIL_BYTES:]
+    assert replies[1].raw.getvalue() == growing.encode("utf-8")
+    assert replies[3].raw.getvalue() == RAW.encode("utf-8")
+    for reply in replies:
+        reply.close.assert_called_once()
+
+
+def test_the_absolute_deadline_stops_polling_before_any_request():
+    import time as clock
+
+    def get(*_args, **_kwargs):
+        pytest.fail("no request after the deadline")
+
+    with pytest.raises(trilegal.TrilegalUnavailableError, match="absolute deadline"):
+        trilegal.poll_result(SimpleNamespace(get=get), trilegal.FORM_URL, timeout=1, attempts=3, interval=10,
+                             sleep=lambda _: None, check_shutdown=lambda: None, progress_callback=None,
+                             deadline=clock.monotonic() - 1.0)
+
+
+def test_the_standalone_poller_binds_one_absolute_deadline(tmp_path, monkeypatch):
+    import time as clock
+
+    seen = {}
+
+    def poll(_session, url, **kwargs):
+        seen.update(kwargs)
+        seen["url"] = url
+        return RAW
+
+    class Session:
+        def get(self, url, **kwargs):
+            return response(FORM if url == trilegal.FORM_URL else RAW)
+
+        def post(self, url, **kwargs):
+            return response(SUBMITTED_PAGE)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(trilegal, "poll_result", poll)
+    monkeypatch.setattr(trilegal, "create_session", lambda _policy: Session())
+    trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True))
+    assert seen["attempts"] * seen["interval"] == trilegal.STANDALONE_POLL_DEADLINE_SECONDS
+    assert 0.0 < seen["deadline"] - clock.monotonic() <= trilegal.STANDALONE_POLL_DEADLINE_SECONDS
 
 
 def test_records_refuse_non_finite_json(tmp_path):
@@ -495,6 +574,59 @@ def test_malformed_population_writes_nothing(tmp_path, field_extinction):
         trilegal.retain_trilegal(tmp_path, 1.0, 2.0, [], "https://example.org",
                                  "TESS Mact logg logTe [M/H]\n12 1 4 3 0\n", None, field_extinction=field_extinction)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("interrupted_before", "occurrence"), [
+    ("trilegal_output.dat", 1), ("trilegal_cache.csv", 1),
+    ("trilegal_query.json", 1), ("trilegal_request.json", 2),
+])
+def test_a_finished_result_resumes_the_same_submission_until_the_population_commits(
+        tmp_path, monkeypatch, field_extinction, interrupted_before, occurrence):
+    """A kill before any local write must leave the one remote job recoverable."""
+    from pathlib import Path
+
+    from trex.acquisition.storage import write_bytes
+
+    posts = []
+    writes = {}
+
+    class Session:
+        def get(self, url, **kwargs):
+            return response(FORM if url == trilegal.FORM_URL else RAW)
+
+        def post(self, url, **kwargs):
+            posts.append(url)
+            return response(SUBMITTED_PAGE)
+
+        def close(self):
+            pass
+
+    def writer_before_kill(path, content):
+        name = Path(path).name
+        writes[name] = writes.get(name, 0) + 1
+        if name == interrupted_before and writes[name] == occurrence:
+            raise KeyboardInterrupt("simulated process termination before {0}".format(name))
+        write_bytes(path, content)
+
+    monkeypatch.setattr(trilegal, "create_session", lambda _policy: Session())
+    monkeypatch.setattr(trilegal, "field_extinction_from_map", lambda *_args, **_kwargs:
+                        pytest.fail("a submitted job's field record must be reused"))
+    with pytest.raises(KeyboardInterrupt, match="simulated process termination"):
+        trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True),
+                                  field_extinction=field_extinction, writer=writer_before_kill)
+
+    request = json.loads((tmp_path / trilegal.REQUEST_FILE_NAME).read_text())
+    assert request["status"] == "submitted" and request["output_url"].endswith("/tmp/output.dat")
+    assert len(posts) == 1
+    assert trilegal.is_galactic_field_record(request)
+
+    resumed = Session()
+    monkeypatch.setattr(trilegal, "create_session", lambda _policy: resumed)
+    population, query = trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True))
+    assert len(posts) == 1
+    assert population.read_text() == "TESS,Mact,logg,logTe,[M/H]\n12,1,4.4,3.76,0.0\n"
+    assert json.loads(query.read_text())["field_extinction"] == field_extinction
+    assert json.loads((tmp_path / trilegal.REQUEST_FILE_NAME).read_text())["status"] == "completed"
 
 
 def test_the_field_is_submitted_in_galactic_degrees_not_as_an_hour_angle():

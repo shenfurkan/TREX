@@ -30,7 +30,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from importlib import resources
 from numbers import Integral
@@ -142,6 +142,7 @@ class LimbDarkeningNode:
     boundary_clamped: bool
     source: str = TRICERATOPS_GRID_SOURCE
     interpolated: bool = False
+    sensitivity_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -727,7 +728,10 @@ def summarize_ldc_grid_provenance(events: List[Dict[str, object]]) -> Dict[str, 
     return summary
 
 
-def resolve_host_ldc(band_id: str, teff_k: float, logg_cgs: float, metallicity_dex: float) -> LimbDarkeningNode:
+def resolve_host_ldc(
+    band_id: str, teff_k: float, logg_cgs: float, metallicity_dex: float, *,
+    sing_jwst_sensitivity: bool = False,
+) -> LimbDarkeningNode:
     """Route one host's own atmosphere to the published coefficient table for a band.
 
     Only the canonical TESS response has a packaged coefficient table in this
@@ -735,9 +739,19 @@ def resolve_host_ldc(band_id: str, teff_k: float, logg_cgs: float, metallicity_d
     band raises ``LimbDarkeningUnavailableError`` instead of substituting TESS
     coefficients: the prepared PHOENIX angular profile is the supported route
     for other bands, and it keeps each star's own composition and extinction.
+
+    ``sing_jwst_sensitivity`` applies the mean dimensionless quadratic shifts
+    from Sing et al. (2026), DOI 10.3847/1538-3881/aea21e, Table
+    ``tab:offset_models`` (MPS1, mu_min=0.2), to the selected TESS coefficients.
+    This is a sensitivity test over the observed 4200–6800 K FGK range. The
+    JWST 0.85–2.75 micrometre white-light range and atmosphere models differ
+    from the TESS grid; the shifted pair is neither a TESS calibration nor
+    a marginalization over the paper's star-to-star scatter.
     """
     if not isinstance(band_id, str) or not band_id.strip():
         raise ValueError("a limb-darkening band must be a canonical response id")
+    if not isinstance(sing_jwst_sensitivity, (bool, np.bool_)):
+        raise ValueError("sing_jwst_sensitivity must be boolean")
     if band_id != CANONICAL_TESS_BAND_ID:
         if band_id.startswith("PLATO/"):
             raise LimbDarkeningUnavailableError(
@@ -756,7 +770,44 @@ def resolve_host_ldc(band_id: str, teff_k: float, logg_cgs: float, metallicity_d
             "no published limb-darkening coefficient table for band {0!r}; use the "
             "prepared PHOENIX angular profile for that response".format(band_id)
         )
-    return load_triceratops_tess_grid().select(teff_k, logg_cgs, metallicity_dex)
+    node = load_triceratops_tess_grid().select(teff_k, logg_cgs, metallicity_dex)
+    if not sing_jwst_sensitivity:
+        return node
+    if not 4200.0 <= _finite(teff_k, "teff_k") <= 6800.0 or node.boundary_clamped:
+        raise LimbDarkeningUnavailableError("Sing JWST sensitivity requires a supported 4200–6800 K grid host")
+
+    from trex.stellar_light.passband import quadratic_nonnegative
+
+    # Convert the table's rounded ell and delta means with the paper's LD transformation.
+    delta_ell, delta_curve = 0.034, -0.007
+    u1, u2 = node.u1 - delta_ell - 4 * delta_curve, node.u2 + 4 * delta_curve
+    if not quadratic_nonnegative(np.array([1.0, 1.0, -u1, -u2])):
+        raise LimbDarkeningUnavailableError("Sing JWST sensitivity would give negative limb intensity")
+    return replace(node, u1=u1, u2=u2, sensitivity_model="sing-2026-jwst-mps1-mu02-mean")
+
+
+def magnetic_ld_activity_domain(spectral_type: str, metallicity_dex: float) -> str:
+    """Qualitative TESS magnetic LD sensitivity at the simulated dwarf types.
+
+    Kostogryz et al. (2026), DOI 10.1051/0004-6361/202660518, Tables
+    ``tab:setup`` and ``tab:teff_simulations`` and Fig. ``fig:h1h2_missions``
+    compared field-free and magnetized simulations (imposed vertical fields
+    100–300 G). The spectral type must include luminosity class V; metallicity
+    is the model's [M/H] in dex. No interpolation to unmodeled classes or
+    compositions, magnetic-field estimate, or coefficient correction is made.
+    """
+    if not isinstance(spectral_type, str) or not spectral_type.strip():
+        raise ValueError("spectral_type must be a nonempty string")
+    spectral_type = spectral_type.strip().upper()
+    metallicity = _finite(metallicity_dex, "metallicity_dex")
+    if spectral_type == "G2V" and metallicity in (-1.0, 0.0, 0.5):
+        return "magnetically-sensitive"
+    if metallicity == 0.0:
+        if spectral_type in ("F3V", "K0V", "K4V"):
+            return "magnetically-sensitive"
+        if spectral_type in ("M0V", "M2V", "M4V"):
+            return "small-in-simulations"
+    return "outside-simulated-domain"
 
 
 __all__ = [
@@ -774,6 +825,7 @@ __all__ = [
     "TESS_TEFF_GRID_MIN_K",
     "TriceratopsTessLimbDarkeningGrid",
     "load_triceratops_tess_grid",
+    "magnetic_ld_activity_domain",
     "resolve_host_ldc",
     "summarize_ldc_grid_provenance",
 ]

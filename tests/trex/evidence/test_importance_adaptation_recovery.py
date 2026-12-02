@@ -164,6 +164,35 @@ def test_changed_or_damaged_adaptation_is_refused_before_more_evaluations(adapti
     assert len(EVALUATED) == 8
 
 
+@pytest.mark.parametrize("defect", ["missing", "corrupt"])
+def test_a_missing_or_corrupt_likelihood_block_is_refused(adaptive_stage, monkeypatch, tmp_path, defect):
+    import json
+
+    reference = _run()
+    EVALUATED.clear()
+    threshold = reference.execution_provenance["adaptation_likelihood_calls"] + 8
+    monkeypatch.setattr(nested_importance, "_monotonic", lambda: 2.0 if len(EVALUATED) >= threshold else 0.0)
+    prefix = tmp_path / "linear"
+    with pytest.raises(nested_evidence.NestedCheckpointPaused):
+        with nested_evidence.nested_checkpoint(prefix, deadline=1.0):
+            _run()
+    assert len(EVALUATED) == threshold
+    directory = prefix.with_suffix(".importance-blocks")
+    cursor = json.loads((directory / "cursor.json").read_text(encoding="utf-8"))
+    assert 0 < cursor["count"] < 4096 and cursor["blocks"]
+    block = directory / cursor["blocks"][0]["name"]
+    if defect == "missing":
+        block.unlink()
+    else:
+        block.write_bytes(b"not a likelihood block")
+    evaluated = len(EVALUATED)
+    monkeypatch.setattr(nested_importance, "_monotonic", lambda: 0.0)
+    with pytest.raises(ValueError, match="importance checkpoint is corrupt or incomplete"):
+        with nested_evidence.nested_checkpoint(prefix, deadline=1.0):
+            _run()
+    assert len(EVALUATED) == evaluated
+
+
 def test_zero_support_adaptive_pass_still_records_its_real_cost(adaptive_stage):
     from trex.evidence.nested_importance import _LogLikelihoodBlock, _adapt_proposal
 
@@ -177,6 +206,7 @@ def test_zero_support_adaptive_pass_still_records_its_real_cost(adaptive_stage):
     _, _, passes = _adapt_proposal(
         samples, np.full(len(samples), 1.0 / len(samples)),
         _LogLikelihoodBlock(_identity, zero_likelihood), np.random.default_rng(19),
+        timings={"proposal_density_seconds": 0.0, "likelihood_seconds": 0.0},
     )
     assert len(passes) == 1
     assert passes[0]["likelihood_calls"] == len(evaluated) > 0

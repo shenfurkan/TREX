@@ -371,6 +371,21 @@ def _run_nested_sampler(
             )
         else:
             run_kwargs["resume"] = True
+            if dynesty.__version__ == "3.0.0" and str(sampler.internal_state).endswith(".INBASE"):
+                # Dynesty's outer loop snapshots ncall before live-point
+                # initialization on a fresh run, but includes those calls on
+                # resume. Give its loop the same offset without changing the
+                # sampler's recorded count or TREX's hard likelihood cap.
+                sample_initial = sampler.sample_initial
+                initial_calls = sampler.ncall - sum(sampler.base_run["nc"])
+                sampler.ncall -= initial_calls
+
+                def resume_baseline(*args, **kwargs):
+                    sampler.ncall += initial_calls
+                    del sampler.sample_initial  # Checkpoints must retain the native method.
+                    return sample_initial(*args, **kwargs)
+
+                sampler.sample_initial = resume_baseline
         if recovery is not None:
             run_kwargs.update(print_progress=True, print_func=recovery.progress(
                 sampler, clock=_monotonic, count=_monitored_likelihood_count,

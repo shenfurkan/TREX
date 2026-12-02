@@ -53,7 +53,7 @@ BULGE_FIELD_RECORD_REQUIRED = (
     "status", "model", "provider", "table", "reference", "query_adql",
     "retrieved_utc", "ra_deg", "dec_deg", "cone_radius_deg", "solid_angle_sq_deg",
     "rows_returned", "rows_retained", "resolved_matches", "unresolved_rows",
-    "selection", "completeness", "magnitude_systems", "population_sha256",
+    "selection", "completeness", "magnitude_systems",
 )
 
 
@@ -183,8 +183,9 @@ def read_bulge_field_record(path: Path) -> Dict[str, Any]:
     """Read and validate the acquisition record that accompanies the population.
 
     A successful catalog query is not a calibrated population: the record must
-    state its selection depth, solid angle, completeness limitation and the
-    population digest it describes.
+    state its selection depth, solid angle and completeness limitation. The
+    population itself is refused by :func:`load_bulge_field_population` when its
+    rows are malformed; the record carries no unread digest of those bytes.
     """
     path = Path(path)
     try:

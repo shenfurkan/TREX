@@ -142,6 +142,12 @@ def test_native_joint_eb_matches_the_scalar_joint_density_on_ragged_bands(binary
     parameters = np.asarray([reference.prior_transform(point) for point in points])
     expected = np.asarray([reference.log_likelihood(value) for value in parameters])
     evaluated = models.jax.jit(models.jax.vmap(native.evaluate))(points)
+    np.testing.assert_allclose(
+        np.asarray(models.jax.jit(models.jax.vmap(native.prior_transform))(points)),
+        parameters, rtol=1e-12, atol=1e-14)
+    # Moe & Di Stefano (2017) Eq. 3 bounds the joint EB twin's eccentricity
+    # exactly as the scalar transform bounds it, for EB and EBx2P alike.
+    assert parameters[:, 1].max() <= reference.eccentricity_limit
     assert np.asarray(evaluated.numerically_valid).all()
     actual = np.asarray(evaluated.log_integrand, dtype=float)
     np.testing.assert_array_equal(np.isneginf(actual), np.isneginf(expected))
@@ -358,7 +364,12 @@ def test_native_joint_estimator_admission_is_scoped_to_covered_scenes(tmp_path, 
     # A characterized resolved host has no joint device twin: the scene keeps
     # the scalar dynesty requirement instead of deferring per scenario.
     scene.resolved_neighbors[0]["stellar_parameter_distribution"] = {
-        "teff_k": (5000., 5100.), "mass_solar": (.79, .81), "radius_solar": (.79, .81)}
+        "method": "synthetic-discrete",
+        "teff_k": [5000., 5100.],
+        "mass_solar": [.79, .81],
+        "radius_solar": [.79, .81],
+        "weights": [.5, .5],
+    }
     nearby = scene.neighbor_dicts_for_evidence()
     assert any(neighbor.get("stellar_parameter_distribution") is not None
                for neighbor in nearby)

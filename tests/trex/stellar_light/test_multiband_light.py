@@ -55,6 +55,50 @@ def _anchored_surface_flux(spectrum, band, av_mag):
     return 2.0*np.pi*angular_moment(mu, anchored)
 
 
+def test_bounded_ordered_prefetch_overlaps_cold_nodes_with_one_spectrum_consumer(tmp_path, monkeypatch):
+    import threading
+
+    from trex.stellar_light import preparation
+    from trex.stellar_light.preparation import prepare_atmospheres
+
+    nodes = [(3000.0, 4.5, 0.0), (3100.0, 4.5, 0.0), (3200.0, 4.5, 0.0)]
+    demand = {
+        "release": V3_RELEASE, "av_axis": [0.0],
+        "required_nodes": [list(node) for node in nodes],
+        "rows": [
+            {"index": index, "primary_nodes": [list(node)], "secondary_nodes": [],
+             "primary_out_of_domain": False, "secondary_out_of_domain": [],
+             "secondary_prior_status": "no-stellar-secondary-prior-support"}
+            for index, node in enumerate(nodes)
+        ],
+    }
+    started = []
+    started_lock = threading.Lock()
+    # Only a real lookahead lets both acquisition threads meet this barrier; a
+    # serial consumer would time out instead of prefetching the next node.
+    barrier = threading.Barrier(preparation.PHOENIX_PREFETCH_DEPTH)
+
+    def acquire(teff, logg, mh, directory, *, release, sampling, transport):
+        with started_lock:
+            started.append((teff, logg, mh, sampling))
+            prefetch_started = len(started) <= preparation.PHOENIX_PREFETCH_DEPTH
+        if prefetch_started:
+            barrier.wait(timeout=10)
+        return _spectrum(teff, logg, mh)
+
+    monkeypatch.setattr(preparation, "acquire_phoenix_intensity", acquire)
+    result = prepare_atmospheres(demand, {"SYNTHETIC/A.BAND": BAND_A}, tmp_path)
+    # Worker start order is scheduler-dependent; the contract is that every
+    # cold node is requested and the consumer yields them in demand order.
+    assert sorted(entry[:3] for entry in started) == sorted(nodes)
+    assert all(entry[3] == "50A" for entry in started)
+    grid = result.grids["SYNTHETIC/A.BAND"]
+    assert grid is not None and len(grid.source["spectra"]) == len(nodes)
+    assert [entry["node"][0] for entry in grid.source["quadratic_errors"]] == [
+        node[0] for node in nodes]
+    assert result.node_failures == []
+
+
 def test_multiband_compilation_matches_separate_band_integration_exactly():
     grids = PhotonAtmosphereGrid.from_spectra_multi(
         [_spectrum()], {"SYNTHETIC/A.BAND": BAND_A, "SYNTHETIC/B.BAND": BAND_B}, [0.0])

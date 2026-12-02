@@ -12,7 +12,6 @@ complete outside it.  Target pages use ``TOP`` plus a ``PICname`` keyset so a
 large result is retrieved page by page instead of as one bulk download.
 """
 
-import hashlib
 import math
 from datetime import datetime, timezone
 from pathlib import Path
@@ -461,7 +460,7 @@ def acquire_pic_targets(ra_deg, dec_deg, radius_deg, output_dir, policy, *, page
             raise error
         name = f"pic_targets_raw_{len(raw_files):02d}.xml"
         write_bytes(output / name, body)
-        raw_files.append({"path": name, "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)})
+        raw_files.append({"path": name, "bytes": len(body)})
         page_columns = ()
         try:
             page_columns, page_rows = parse_pic_votable(body)
@@ -547,7 +546,7 @@ def acquire_pic_contaminants(target, output_dir, policy, *, radius_deg=CONTAMINA
         raise error
     name = "pic_contaminants_raw.xml"
     write_bytes(output / name, body)
-    raw_files.append({"path": name, "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)})
+    raw_files.append({"path": name, "bytes": len(body)})
     try:
         columns, rows = parse_pic_votable(body)
         _validate_contaminant_table(columns, rows)

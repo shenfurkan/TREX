@@ -383,7 +383,6 @@ def acquire_bulge_field_population(ra_deg, dec_deg, output_dir, policy, *, resol
         "ra_deg": ra_deg, "dec_deg": dec_deg, "field_submission": FIELD_SUBMISSION,
         "cone_radius_deg": CONE_RADIUS_DEG, **statistics,
         "population_file": (record_prefix / BULGE_POPULATION_FILE_NAME).as_posix(),
-        "population_sha256": hashlib.sha256(population_bytes).hexdigest(),
         "raw_output_file": (record_prefix / BULGE_RAW_FILE_NAME).as_posix(),
     }
     if candidate_id is not None:

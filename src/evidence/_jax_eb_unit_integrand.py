@@ -30,7 +30,7 @@ from trex.stellar_light import passband as bandpass
 from trex.foundation import physical_constants as physical
 from trex.populations import priors
 from trex.populations.mass_ratio_priors import broken_power_law_coefficients
-from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _disc_flux, _photometry_on_device
+from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _disc_flux, _photometry_on_device, _quadratic_flux_delta
 from trex.foundation.constants import G, Msun, Rsun
 from trex.stellar_light import host_limb_darkening as ldc
 
@@ -110,12 +110,8 @@ class FixedHostEclipsingPairUnitIntegrand:
             self.host_av_mag = reference.stellar_light.target_av_mag
         self.companion_fluxratio = 0.0
         self.companion_is_host = False
-        # Same inverse CDF as priors.sample_ecc: e = x**(1/power), with MDS17 Eq. 17's
-        # density e**eta above the 10-d break, i.e. power 1 + eta. Moe & Di Stefano
-        # (2017), ApJS 230, 15, DOI 10.3847/1538-4365/aa6fb6, Eq. 17.
-        self.eccentricity_power = (priors.MOE2017_ECCENTRICITY_POWERLAW_SHORT
-                                  if self.period_days <= priors.MOE2017_ECCENTRICITY_PERIOD_BREAK_DAYS
-                                  else 1.0 + priors.moe2017_binary_eccentricity_eta(self.period_days))
+        self.eccentricity_limit, self.eccentricity_exponent = (
+            priors.binary_eccentricity_transform_parameters(self.period_days))
         # Default component light: the TESS-band blackbody table the scalar and MC paths
         # read through bandpass.tess_surface_brightness_ratio, placed on the device once.
         self.band_table = None
@@ -205,7 +201,7 @@ class FixedHostEclipsingPairUnitIntegrand:
         if point.shape != (4,):
             raise ValueError("the fixed-host EB unit point must have shape (4,)")
         q = self._mass_ratio(point[0])
-        ecc = point[1] ** (1.0 / self.eccentricity_power)
+        ecc = self.eccentricity_limit * point[1] ** self.eccentricity_exponent
         argp = point[2] * priors.FULL_TURN_DEGREES
         radius, _teff = self.secondary_geometry(q)
         # Same transform-only fallback as scalar EB when the secondary leaves
@@ -340,10 +336,15 @@ class FixedHostEclipsingPairUnitIntegrand:
                 # geometry as the Monte Carlo paths; it is not a second orbit.
                 separation, front = _jax_orbits._sky_geometry(
                     self.time, self.period_days, axis, inc, ecc, argp, 0.0)
-                primary_instant = _disc_flux(separation, k, primary_u, front,
-                                             angular_profile=primary_profile)
-                secondary_instant = _disc_flux(separation / k, 1.0 / k, secondary_u, ~front,
-                                               angular_profile=secondary_profile)
+                if primary_profile is None and secondary_profile is None:
+                    primary_delta, secondary_delta = _jax_orbits._quadratic_pair_delta(
+                        separation, k, primary_u, secondary_u, front, disc_kernel=_quadratic_flux_delta)
+                    primary_instant, secondary_instant = 1.0 + primary_delta, 1.0 + secondary_delta
+                else:
+                    primary_instant = _disc_flux(separation, k, primary_u, front,
+                                                  angular_profile=primary_profile)
+                    secondary_instant = _disc_flux(separation / k, 1.0 / k, secondary_u, ~front,
+                                                    angular_profile=secondary_profile)
                 primary = jnp.sum(primary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
                 secondary = jnp.sum(secondary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
                 valid_p = jnp.isfinite(separation).all() & jnp.isfinite(primary_instant).all()

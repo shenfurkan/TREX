@@ -88,6 +88,10 @@ def synthetic_trex_background_integrand_population():
         "radius_solar": np.asarray([0.6, 1.0, 0.3]),
         "teff_k": np.asarray([4000.0, 5750.0, 3500.0]),
         "mh_dex": np.asarray([-1.0, 0.5, 0.0]),
+        # TEST_DESIGN: the synthetic field declares that none of its rows is a
+        # resolved duplicate, so the unresolved-source gate is explicit rather
+        # than inferred from an absent mask.
+        "unresolved_mask": np.ones(3, dtype=bool),
     }
 
 

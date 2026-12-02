@@ -32,6 +32,7 @@ def _equal_star_background_binary():
         "radius_solar": radius,
         "teff_k": teff,
         "mh_dex": np.asarray([0.0]),
+        "unresolved_mask": np.ones(1, dtype=bool),
     }
     period = 2.0
     return {

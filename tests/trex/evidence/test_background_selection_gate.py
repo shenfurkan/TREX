@@ -19,9 +19,9 @@ from trex.evidence.evidence_escalation_calls import _population_blocks
 def _population(tmp_path, *, declared=True):
     path = tmp_path / "trilegal.csv"
     path.write_text(
-        "TESS,Mact,logg,logTe,[M/H],Av,J,H\n"
-        "13.0,0.8,4.5,3.70,0.0,0.03,12.0,11.5\n"
-        "14.0,0.7,4.6,3.65,-0.2,0.05,13.0,12.5\n"
+        "TESS,Mact,logg,logTe,[M/H],Av,J,H,resolved_match\n"
+        "13.0,0.8,4.5,3.70,0.0,0.03,12.0,11.5,0\n"
+        "14.0,0.7,4.6,3.65,-0.2,0.05,13.0,12.5,0\n"
         "#TRILEGAL\n",
         encoding="utf-8",
     )

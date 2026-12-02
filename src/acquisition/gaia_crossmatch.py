@@ -14,6 +14,10 @@ from .votable import parse_votable_bytes
 # Gaia DR3 documentation 1.3, section 16.3: true counterparts fall within ~100 mas,
 # spurious ones dominate at a few hundred; a resolved pair ~1 arcsec apart lists both.
 DR2_COUNTERPART_RADIUS_MAS = 100.0
+# The native join table and its release are bound in every query record so a
+# retained association cannot be relabelled as another release.
+GAIA_DR3_NEIGHBOURHOOD_TABLE = "gaiadr3.dr2_neighbourhood"
+GAIA_DR3_RELEASE = "DR3"
 DR2_NEIGHBOURHOOD_COLUMNS = (
     "dr3_source_id", "dr2_source_id", "angular_distance", "magnitude_difference", "proper_motion_propagation"
 )
@@ -89,7 +93,9 @@ def _parsed_rows(body, field, chunk):
     except Exception as exc:
         raise ValueError(f"Gaia neighbourhood response is incomplete: {exc}") from exc
     if list(parsed["table"].colnames) != list(DR2_NEIGHBOURHOOD_COLUMNS):
-        raise ValueError("Gaia neighbourhood response is incomplete or has unexpected columns")
+        raise ValueError(
+            "Gaia neighbourhood response has unexpected columns for {0} (wrong release or schema)".format(
+                GAIA_DR3_NEIGHBOURHOOD_TABLE))
     for column in DR2_NEIGHBOURHOOD_COLUMNS[:2]:
         dtype = parsed["table"][column].dtype
         if dtype.kind != "i" or dtype.itemsize != 8:
@@ -118,14 +124,15 @@ def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id
         raise ValueError("Gaia neighbourhood queries match dr3_source_id or dr2_source_id")
     output_dir = Path(output_dir)
     source_ids = [_gaia_identifier(value) for value in source_ids]
-    record = {"status": "available" if source_ids else "not-needed", "responses": [], "source_ids": source_ids}
+    record = {"table": GAIA_DR3_NEIGHBOURHOOD_TABLE, "release": GAIA_DR3_RELEASE,
+              "status": "available" if source_ids else "not-needed", "responses": [], "source_ids": source_ids}
     if not source_ids:
         return record, [], None
     rows = []
     for index, start in enumerate(range(0, len(source_ids), GAIA_IDS_PER_QUERY)):
         chunk = source_ids[start:start + GAIA_IDS_PER_QUERY]
-        query = "SELECT {0} FROM gaiadr3.dr2_neighbourhood WHERE {1} IN ({2})".format(
-            ", ".join(DR2_NEIGHBOURHOOD_COLUMNS), field, ", ".join(chunk))
+        query = "SELECT {0} FROM {1} WHERE {2} IN ({3})".format(
+            ", ".join(DR2_NEIGHBOURHOOD_COLUMNS), GAIA_DR3_NEIGHBOURHOOD_TABLE, field, ", ".join(chunk))
         arguments = urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query})
         chunk_rows, failure, reason = None, None, f"Gaia {field} query failed for batch {index}"
         for mirror, backend in enumerate((service.ESA_GAIA_TAP_URL, service.AIP_GAIA_TAP_URL)):

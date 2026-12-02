@@ -28,6 +28,11 @@ FORM_URL = "https://stev.oapd.inaf.it/cgi-bin/trilegal_1.6"
 # waits twice the longest observed non-answer; page reads keep the caller's
 # short socket timeout.
 SUBMISSION_TIMEOUT_SECONDS = 600.0
+# The standalone poller runs under one absolute window, so a slow per-attempt
+# transfer cannot extend its attempt count into an unbounded session.
+STANDALONE_POLL_ATTEMPTS = 90
+STANDALONE_POLL_INTERVAL_SECONDS = 10.0
+STANDALONE_POLL_DEADLINE_SECONDS = STANDALONE_POLL_ATTEMPTS * STANDALONE_POLL_INTERVAL_SECONDS
 REQUEST_FILE_NAME = "trilegal_request.json"
 # A failed attempt is recorded beside, never over, a retained successful query:
 # the stage is explicitly unavailable while the last good population keeps its
@@ -218,37 +223,130 @@ def result_url(form_url, page):
             urljoin(form_url, parser.hrefs[0]), [urljoin(form_url, href) for href in parser.hrefs]))
 
 
+_RESULT_TAIL_BYTES = 65536
+
+
+def _termination_line(text):
+    """The last non-empty line of a candidate result, as termination evidence."""
+    return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+
+
+def _suffix_reply(response, limit, what):
+    """Read one bounded reply; return ``(body, total_bytes)`` for a proven suffix read.
+
+    ``total_bytes`` is None when the provider ignored the requested range and
+    served the whole body. A Content-Range that does not end at a declared total
+    is refused: without that proof the bytes cannot stand in for the result tail.
+    """
+    try:
+        if 300 <= response.status_code < 400:
+            raise TrilegalUnavailableError("TRILEGAL redirects are not permitted")
+        if response.status_code == 206:
+            if (response.headers.get("Content-Encoding") or "identity").lower() != "identity":
+                raise TrilegalUnavailableError("TRILEGAL partial result is content-encoded; its range is unverifiable")
+            content_range = str(response.headers.get("Content-Range") or "").strip()
+            try:
+                unit, _, span = content_range.partition(" ")
+                first, _, last = span.partition("/")
+                start, end = (int(value) for value in first.split("-"))
+                total = int(last)
+            except ValueError as exc:
+                raise TrilegalUnavailableError(
+                    "TRILEGAL partial result has no verifiable Content-Range") from exc
+            if unit != "bytes" or start < 0 or end < start or end != total - 1:
+                raise TrilegalUnavailableError("TRILEGAL partial result has an inconsistent Content-Range")
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as exc:
+            raise _http_unavailable(response, what) from exc
+        payload = bytearray()
+        for block in response.iter_content(65536):
+            if len(payload) + len(block) > limit:
+                raise TrilegalUnavailableError("TRILEGAL response exceeds the network policy size bound")
+            payload.extend(block)
+        if response.status_code != 206:
+            return bytes(payload), None
+        if len(payload) != end - start + 1:
+            raise TrilegalUnavailableError("TRILEGAL partial result length differs from its declared range")
+        return bytes(payload), total
+    finally:
+        response.close()
+
+
 def poll_result(session, url, *, timeout, attempts, interval, sleep, check_shutdown, progress_callback,
-                max_response_bytes=100_000_000):
-    """Poll a result with bounded attempts, reporting progress without inventing completion."""
+                deadline=None, max_response_bytes=100_000_000):
+    """Poll a result with bounded attempts and an optional absolute deadline.
+
+    ``deadline`` is one ``time.monotonic()`` instant; when given, transfer and
+    wait time cannot extend the poll window past it. Each poll first reads only
+    the last :data:`_RESULT_TAIL_BYTES` through a suffix range and asks for the
+    whole body only after that tail shows normal termination. A provider that
+    ignores the range serves the whole body, so the previous transfer cost is
+    the fallback, never a correctness dependency. The admitted text is always a
+    whole body whose last non-empty line is the normal-termination footer; an
+    abnormal footer or data after it never becomes a population.
+    """
     from trex.populations.background import TRILEGAL_FOOTER_MARKER
     from trex.runtime.progress import emit_progress
 
     started = time.monotonic()
     for attempt in range(attempts):
         check_shutdown()
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise TrilegalUnavailableError(
+                "TRILEGAL simulation did not terminate before its absolute deadline ({0:.0f}s elapsed)".format(
+                    time.monotonic() - started), retryable=True)
         emit_progress(progress_callback, step="TRILEGAL simulation", done=attempt, total=attempts,
                       sub_phase="polling", note="attempt {0}/{1}, elapsed {2:.0f}s".format(
                           attempt + 1, attempts, time.monotonic() - started))
-        response = session.get(url, timeout=timeout, stream=True, allow_redirects=False)
-        if response.status_code != 404:
-            text = _response_text(response, max_response_bytes, "result download")
-            last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
-            if last.startswith(TRILEGAL_NORMAL_TERMINATION):
+        response = session.get(url, timeout=timeout, stream=True, allow_redirects=False,
+                               headers={"Range": "bytes=-{0}".format(_RESULT_TAIL_BYTES)})
+        if response.status_code == 404:
+            response.close()
+        else:
+            body, total = _suffix_reply(response, max_response_bytes, "result download")
+            if total is None:
+                # The provider ignored the range and sent the whole body.
+                try:
+                    text = body.decode("utf-8")
+                except UnicodeError as exc:
+                    raise TrilegalUnavailableError("TRILEGAL response has invalid text encoding") from exc
+                last = _termination_line(text)
+            else:
+                # A suffix can begin inside a multi-byte character; only the
+                # final ASCII footer line is read here. The whole body below is
+                # decoded strictly, exactly as a full reply would be.
+                last = _termination_line(body.decode("utf-8", "ignore"))
+                text = None
+                if last.startswith(TRILEGAL_NORMAL_TERMINATION):
+                    # The tail is readiness evidence, not the complete
+                    # population: admit only a whole body that ends with the
+                    # same footer, so a race with further provider output
+                    # cannot enter as a truncated result.
+                    full = session.get(url, timeout=timeout, stream=True, allow_redirects=False)
+                    text = _response_text(full, max_response_bytes, "result download")
+                    last = _termination_line(text)
+                elif last.startswith(TRILEGAL_FOOTER_MARKER):
+                    error = TrilegalUnavailableError("TRILEGAL terminated abnormally: {0}".format(last))
+                    # The provider's job is over, so a rerun must submit anew
+                    # rather than poll this terminated result link.
+                    error.trilegal_job_finished = True
+                    raise error
+            if text is not None and last.startswith(TRILEGAL_NORMAL_TERMINATION):
                 emit_progress(progress_callback, step="TRILEGAL simulation", done=attempts, total=attempts,
                               sub_phase="complete", note="terminated normally after {0:.0f}s".format(
                                   time.monotonic() - started))
                 return text
             if last.startswith(TRILEGAL_FOOTER_MARKER):
                 error = TrilegalUnavailableError("TRILEGAL terminated abnormally: {0}".format(last))
-                # The provider's job is over, so a rerun must submit anew rather
-                # than poll this terminated result link.
                 error.trilegal_job_finished = True
                 raise error
-        else:
-            response.close()
         if attempt + 1 < attempts:
-            sleep(interval)
+            wait = interval
+            if deadline is not None:
+                wait = min(wait, max(0.0, deadline - time.monotonic()))
+            sleep(wait)
     raise TrilegalUnavailableError(
         "TRILEGAL simulation did not terminate within the polling budget of {0} attempts ({1:.0f}s elapsed)".format(
             attempts, time.monotonic() - started), retryable=True)
@@ -381,16 +479,21 @@ def query_trilegal(session, overrides, *, timeout, poll, post_timeout=SUBMISSION
 
 
 def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia, *,
-                    field_extinction, candidate_id=None, record_prefix=Path(), writer=write_bytes):
+                    field_extinction, resolved_sources=(), candidate_id=None,
+                    record_prefix=Path(), writer=write_bytes):
     """Write validated raw data, population and request record at the caller's boundary.
 
     ``field_extinction`` is the dust-map record the submitted
     ``extinction_infty`` came from; a population without it is not retainable
-    because its field extinction would be unknown.
+    because its field extinction would be unknown. ``resolved_sources`` are
+    ``(identity, ra_deg, dec_deg)`` matches the producer can apply to per-star
+    positions; the standard web response has none, so its record says the
+    resolved-source mask is unavailable and the background draw keeps the
+    position-free Giacalone et al. (2021, Sect. 2) treatment.
     """
     if not isinstance(field_extinction, dict) or field_extinction.get("status") != "available":
         raise ValueError("a TRILEGAL population requires its field extinction record")
-    csv, count = trilegal_output_to_csv(raw)
+    csv, count = trilegal_output_to_csv(raw, resolved_sources=resolved_sources)
     output = Path(output_dir)
     raw_bytes, csv_bytes = raw.encode("utf-8"), csv.encode("utf-8")
     record = {"status": "available", "schema_version": 1, "model": "trilegal", "trilegal_version": "1.6", "form_url": FORM_URL,
@@ -407,13 +510,22 @@ def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia
               "population_file": (record_prefix / "trilegal_cache.csv").as_posix(),
               "population_sha256": hashlib.sha256(csv_bytes).hexdigest(),
               "raw_output_file": (record_prefix / "trilegal_output.dat").as_posix(),
-              "raw_output_sha256": hashlib.sha256(raw_bytes).hexdigest(), "star_count": count}
+              "raw_output_sha256": hashlib.sha256(raw_bytes).hexdigest(), "star_count": count,
+              "resolved_source_mask": "applied" if resolved_sources else "unavailable",
+              "resolved_source_mask_reason": None if resolved_sources else (
+                  "the standard TRILEGAL web response reports no per-star ICRS "
+                  "positions; background hosts are drawn inside the unresolved-scene "
+                  "boundary (Giacalone et al. 2021, Sect. 2), so a Gaia neighbour "
+                  "inside that boundary may also be counted as a resolved host")}
     if not is_galactic_field_record(record):
         raise ValueError("the submitted form does not carry the retained field extinction")
     if candidate_id is not None:
         record.update(candidate_id=candidate_id, source="candidate-data")
     if aia is not None:
         record["tls_trust"] = {"ca_source": "certifi+aia-verified-intermediate", "aia_intermediate": aia}
+    # The two data files come first and the query record last: its status and
+    # digests are the group's commit point, so a reader that finds it never
+    # reads a partial population and a crash leaves the old record in force.
     writer(output / "trilegal_output.dat", raw_bytes)
     writer(output / "trilegal_cache.csv", csv_bytes)
     _write_record(output / "trilegal_query.json", writer, record)
@@ -421,7 +533,7 @@ def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia
 
 
 def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, field_extinction=None,
-                     candidate_id=None, record_prefix=Path(), writer=write_bytes):
+                     resolved_sources=(), candidate_id=None, record_prefix=Path(), writer=write_bytes):
     """Retain raw output, CSV and request provenance, or raise on incomplete evidence.
 
     The submitted ``extinction_infty`` comes from the field's dust-map value
@@ -440,11 +552,14 @@ def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, 
     overrides = None
 
     def query(session):
+        poll_deadline = time.monotonic() + STANDALONE_POLL_DEADLINE_SECONDS
         return query_trilegal(
             session, overrides, timeout=policy.timeout_seconds,
             poll=lambda client, url: poll_result(client, url, timeout=policy.timeout_seconds,
-                                                  attempts=90, interval=10, sleep=time.sleep,
-                                                  check_shutdown=lambda: None, progress_callback=None,
+                                                  attempts=STANDALONE_POLL_ATTEMPTS,
+                                                  interval=STANDALONE_POLL_INTERVAL_SECONDS,
+                                                  sleep=time.sleep, check_shutdown=lambda: None,
+                                                  progress_callback=None, deadline=poll_deadline,
                                                   max_response_bytes=policy.max_response_bytes),
             request_path=request_path, writer=writer, coordinates=(ra_deg, dec_deg),
             field_extinction=field_extinction, max_response_bytes=policy.max_response_bytes)
@@ -496,15 +611,27 @@ def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, 
                 getattr(exc, "trilegal_output_url", None), status="completed",
                 field_extinction=field_extinction))
         raise
-    _write_record(request_path, writer, _submission_record(ra_deg, dec_deg, submitted, url, status="completed",
-                                                           field_extinction=field_extinction))
+    # A finished remote result is not local success: keep the pollable
+    # submission until the population has been validated and published, so a
+    # crash between polling and publication resumes this same job.
+    if not request_path.is_file():
+        _write_record(request_path, writer, _submission_record(
+            ra_deg, dec_deg, submitted, url, field_extinction=field_extinction))
     try:
         population, query = retain_trilegal(output_dir, ra_deg, dec_deg, submitted, url, raw, aia,
                                             field_extinction=field_extinction,
+                                            resolved_sources=resolved_sources,
                                             candidate_id=candidate_id, record_prefix=record_prefix, writer=writer)
     except Exception as exc:
         retain_failure(exc, "population", submitted, url)
+        # These bytes failed local validation; the provider's job is over, so
+        # mark it completed to let the next attempt submit anew instead of
+        # polling the same rejected result for ever.
+        _write_record(request_path, writer, _submission_record(
+            ra_deg, dec_deg, submitted, url, status="completed", field_extinction=field_extinction))
         raise
+    _write_record(request_path, writer, _submission_record(
+        ra_deg, dec_deg, submitted, url, status="completed", field_extinction=field_extinction))
     stage_path = output / STAGE_RECORD_FILE_NAME
     if stage_path.is_file():
         stage_path.unlink()

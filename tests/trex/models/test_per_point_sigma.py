@@ -56,6 +56,28 @@ def test_numpy_likelihood_with_an_array_is_the_weighted_residual_sum():
     assert lnL_TP(time, flux, constant, *arguments, nsamples=10) == lnL_TP(time, flux, 1e-3, *arguments, nsamples=10)
 
 
+def test_prepared_observations_keep_the_exact_likelihood_and_refuse_other_arrays():
+    from trex.models.likelihoods import prepare_observations
+
+    time, flux, sigma = _light_curve()
+    exptime = 120.0 / SECONDS_PER_DAY
+    prepared = prepare_observations(time, flux, sigma, exptime, nsamples=10)
+    assert prepared.time is time and prepared.flux is flux and prepared.sigma is sigma
+    np.testing.assert_array_equal(
+        prepared.evaluation_times[:10], time[0] + exptime * ((np.arange(10) + 0.5) / 10 - 0.5))
+
+    tp = (2.5, 3.5, 89.0, 0.05 * au, 1.0, 0.3, 0.2, exptime)
+    assert (lnL_TP(time, flux, sigma, *tp, nsamples=10, prepared=prepared)
+            == lnL_TP(time, flux, sigma, *tp, nsamples=10))
+    eb = (0.1, 0.2, 4.0, 89.0, 0.05 * au, 1.0, 0.3, 0.2, exptime)
+    assert (lnL_EB(time, flux, sigma, *eb, nsamples=10, prepared=prepared, **EB_LDC)
+            == lnL_EB(time, flux, sigma, *eb, nsamples=10, **EB_LDC))
+    with pytest.raises(ValueError, match="another time array"):
+        simulate_TP(time.copy(), *tp, nsamples=10, prepared=prepared)
+    with pytest.raises(ValueError, match="validated arrays"):
+        lnL_TP(time, flux, sigma.copy(), *tp, nsamples=10, prepared=prepared)
+
+
 def test_jax_batch_likelihood_matches_numpy_for_per_point_sigma():
     from trex.accelerators._jax_models import HAS_JAX_TREX, batch_lnL_EB, batch_lnL_TP
 

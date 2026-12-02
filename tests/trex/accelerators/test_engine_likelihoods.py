@@ -796,12 +796,10 @@ def test_every_admitted_eccentricity_is_routed_to_the_device_solver():
 def test_wide_eccentric_eb_scenario_resolves_the_prior_tail():
     """A detached near-unity-eccentricity tail must produce an evidence.
 
-    A 100-day effective period around a solar-mass host puts about two percent
-    of the Moe & Di Stefano (2017) eccentricity prior above e = 0.98; with
-    a/R_s ~ 90, the low-mass companions there remain detached and reach the
-    likelihood. Batman has no finite forward model there; before the router
-    admitted this range the scenario ended as an unresolved numerical failure
-    instead of an evidence.
+    A 2,000-day effective period admits detached orbits above e = 0.98 under
+    Moe & Di Stefano (2017), DOI 10.3847/1538-4365/aa6fb6, Eq. 3. This direct
+    likelihood check bypasses the observed-period scenario weight. Batman has
+    no finite forward model for much of this tail, so the device must solve it.
     """
     from trex.evidence.marginal_likelihoods import _eval_scenario
 
@@ -810,7 +808,7 @@ def test_wide_eccentric_eb_scenario_resolves_the_prior_tail():
     sigma = 1e-3
     fallbacks = []
     lnZ = _eval_scenario(
-        time, flux, sigma, 50.0, 1.0, 1.0, 0.3, 0.2,
+        time, flux, sigma, 1000.0, 1.0, 1.0, 0.3, 0.2,
         n_draws=6000, is_planet=False, is_EB=True, use_2xP=True,
         exptime_days=30.0 / SECONDS_PER_DAY, rng=np.random.default_rng(20261114),
         nsamples=3, target_feh=SYNTHETIC_SOLAR_METALLICITY_DEX, jax_fallback_out=fallbacks,
@@ -819,14 +817,15 @@ def test_wide_eccentric_eb_scenario_resolves_the_prior_tail():
     assert fallbacks == []
 
 
-def test_the_wide_binary_prior_reaches_the_range_batman_cannot_solve():
-    """Why the scenario above is a discriminator, stated independently of it.
-
-    Uses the same prior call the scenario uses (``planet=False``, effective
-    P = 100 d); the draw count is illustrative. The unsolvable tail is a
-    property of the adopted eccentricity law, not an edge case added here.
-    """
+def test_the_wide_binary_prior_reaches_batmans_failure_range_below_the_roche_limit():
+    """The actual scenario has nonzero prior mass in the solver's hard range."""
     from trex.populations.priors import sample_ecc
 
-    ecc = sample_ecc(np.random.default_rng(11).random(200_000), planet=False, P_orb=100.0)
-    assert np.count_nonzero(ecc > 0.98) > 1_000
+    quantiles = (np.arange(4096) + 0.5) / 4096
+    ecc = sample_ecc(quantiles, planet=False, P_orb=2000.0)
+    # MDS17 Eqs. 3 and 17 give e_max = 0.99 and this conditional tail mass.
+    power = 1.6 - 0.7 / (np.log10(2000.0) - 0.5)
+    expected = quantiles.size * (1.0 - (0.98 / 0.99)**power)
+    count = np.count_nonzero(ecc > 0.98)
+    assert np.max(ecc) <= 0.99, np.max(ecc)
+    assert abs(count - expected) <= 0.5, (count, expected)

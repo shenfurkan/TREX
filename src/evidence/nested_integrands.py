@@ -10,11 +10,12 @@ import numpy as np
 from trex.foundation.constants import Msun, Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.foundation.physical_constants import FULL_TURN_DEGREES
-from trex.models.likelihoods import lnL_EB, lnL_TP
+from trex.models.likelihoods import lnL_EB, lnL_TP, prepare_observations
 from trex.models.orbital_mechanics import semi_major_axis_cgs
 from trex.populations._parameters import MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
 from trex.populations.mass_ratio_priors import eb_mass_ratio_support
 from trex.populations.priors import sample_ecc, sample_inc, sample_q_host_mass_ratio, sample_rp, sample_w
+from trex.populations.priors import binary_eccentricity_transform_parameters
 from trex.stellar.stellar_relations import (
     STELLAR_RELATIONS_MASS_MAX_SOLAR,
     STELLAR_RELATIONS_MASS_MIN_SOLAR,
@@ -141,6 +142,12 @@ class _TransitingPlanetIntegrand:
         self.exptime_days = exptime_days
         self.bin_integration_days = bin_integration_days
         self.nsamples = nsamples
+        # One bound integrand owns one observation set: validate it and build
+        # the exposure/phase-bin grid here, not on every draw.
+        self.prepared = prepare_observations(
+            time, flux, sigma, exptime_days, nsamples=nsamples,
+            bin_integration_days=bin_integration_days)
+        self.time, self.flux, self.sigma = self.prepared.time, self.prepared.flux, self.prepared.sigma
         self.use_flat_priors = use_flat_priors
         self.population = population
         self.n_dimensions = n_dimensions
@@ -336,6 +343,7 @@ class _TransitingPlanetIntegrand:
             companion_is_host=companion_is_host,
             nsamples=self.nsamples,
             bin_integration_days=self.bin_integration_days,
+            prepared=self.prepared,
             **({"baseline_likelihood": self.baseline_likelihood} if self.baseline_likelihood is not None else {}),
             **angular_options,
         )
@@ -385,6 +393,7 @@ class _EclipsingPairIntegrand:
         self.flux = flux
         self.sigma = sigma
         self.effective_period = effective_period
+        self.eccentricity_limit, _ = binary_eccentricity_transform_parameters(effective_period)
         self.use_2xP = bool(use_2xP)
         self.host_mass = host_mass
         self.host_radius = host_radius
@@ -393,6 +402,11 @@ class _EclipsingPairIntegrand:
         self.exptime_days = exptime_days
         self.bin_integration_days = bin_integration_days
         self.nsamples = nsamples
+        # Both eclipses share this one validated exposure/phase-bin grid.
+        self.prepared = prepare_observations(
+            time, flux, sigma, exptime_days, nsamples=nsamples,
+            bin_integration_days=bin_integration_days)
+        self.time, self.flux, self.sigma = self.prepared.time, self.prepared.flux, self.prepared.sigma
         self.population = population
         self.n_dimensions = n_dimensions
         self.hosted = bool(hosted)
@@ -515,7 +529,7 @@ class _EclipsingPairIntegrand:
         if not np.all(np.isfinite(values)):
             raise NumericalLikelihoodError("binary integrand received non-finite parameters")
         q, ecc, argp, inc = values[:_HOSTED_N_DIMENSIONS]
-        if not 0.0 < q <= 1.0 or _reject_out_of_prior(ecc, argp, inc):
+        if not 0.0 < q <= 1.0 or ecc > self.eccentricity_limit or _reject_out_of_prior(ecc, argp, inc):
             return float("-inf")
         # G21 Sect. 2.4.4: disjoint EB/twin q support [dimensionless]; keep full prior mass.
         if not eb_mass_ratio_support(q, self.use_2xP):
@@ -643,6 +657,7 @@ class _EclipsingPairIntegrand:
             companion_is_host=companion_is_host,
             nsamples=self.nsamples,
             bin_integration_days=self.bin_integration_days,
+            prepared=self.prepared,
             **({"baseline_likelihood": self.baseline_likelihood} if self.baseline_likelihood is not None else {}),
             u1_EB=float(eb_u1[0]), u2_EB=float(eb_u2[0]),
             secondary_to_host_flux_ratio=flux_ratio,

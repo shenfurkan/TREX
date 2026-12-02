@@ -1,4 +1,4 @@
-"""Independent numerical checks for the opt-in analytic quadratic kernel.
+"""Independent numerical checks for the analytic quadratic kernel.
 
 The reference is not the implementation in disguise: it integrates the
 Mandel & Agol (2002) radiative law
@@ -45,7 +45,7 @@ _QUADRATURE_ORDER = 128
 # any formula-level error (a missing factor or sign moves the flux by >= 1e-3).
 _FLUX_TOLERANCE = 1.0e-10
 
-RADIUS_RATIOS = (0.01, 0.1, 0.5, 0.8, 1.0, 1.4)
+RADIUS_RATIOS = (0.01, 0.1, 0.5, 0.8, 1.0, 1.4, 12.0)
 COEFFICIENT_SETS = ((0.0, 0.0), (0.2, 0.3))
 
 
@@ -230,8 +230,8 @@ def test_cel_reports_undefined_inputs_as_nan(kc, p, a, b):
 def test_quadratic_flux_matches_area_quadrature(u1, u2, radius_ratio, separation):
     """Interior, tangent, mid-limb and grazing rows against the direct integral."""
     delta, valid = quadratic_disc_flux(u1, u2, separation, radius_ratio)
-    assert bool(valid)
-    assert np.isfinite(float(delta))
+    assert bool(valid), f"expected a valid overlap for p={radius_ratio:g}, z={separation:g}, got {delta}"
+    assert np.isfinite(float(delta)), f"expected finite flux for p={radius_ratio:g}, z={separation:g}, got {delta}"
     expected = _reference_delta(u1, u2, separation, radius_ratio)
     assert float(delta) == pytest.approx(expected, abs=_FLUX_TOLERANCE, rel=0)
 
@@ -346,12 +346,7 @@ def test_zero_disc_normalization_is_invalid_not_division_by_zero():
 
 @pytest.mark.parametrize("radius_ratio", (0.1, 0.3, 0.5, 0.7, 0.9))
 def test_one_ulp_around_internal_tangent_stays_finite_and_continuous(radius_ratio):
-    """Within float64 steps of z = 1 - p both elliptic moduli round to zero.
-
-    The branch choice must follow ``(z + p)^2`` so neither NaN branch is
-    selected; the flux is continuous there, so the tangent-row quadrature
-    value bounds every neighbouring float.
-    """
+    """The finite tangent limit must agree with area quadrature on both sides."""
     tangent = 1.0 - radius_ratio
     expected = _reference_delta(0.2, 0.3, tangent, radius_ratio)
     separations = [tangent]
@@ -363,13 +358,8 @@ def test_one_ulp_around_internal_tangent_stays_finite_and_continuous(radius_rati
         separations.append(lower)
     for separation in separations:
         delta, valid = quadratic_disc_flux(0.2, 0.3, separation, radius_ratio)
-        assert bool(valid)
-        assert np.isfinite(float(delta))
-        # The neighbouring closed forms cancel log-divergent terms here, so
-        # their accuracy degrades towards the row (see the kernel docstring);
-        # 1e-6 is still two orders below the best TESS per-point precision
-        # and far below the O(p^2) jump a NaN-masked or dropped point implies.
-        assert float(delta) == pytest.approx(expected, abs=1.0e-6, rel=0)
+        assert bool(valid), f"expected valid flux at z={separation:.17g}, got {delta}"
+        assert float(delta) == pytest.approx(expected, abs=_FLUX_TOLERANCE, rel=0)
 
 
 @pytest.mark.parametrize("radius_ratio", (0.05, 0.5, 0.99, 1.0, 2.5))

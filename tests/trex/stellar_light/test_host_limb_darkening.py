@@ -11,6 +11,45 @@ import numpy as np
 import pytest
 
 
+def test_sing_jwst_mean_shift_is_opt_in_and_moves_the_tess_model_depth():
+    from trex.models.transit_flux import quadratic_limb_dark_flux
+    from trex.stellar_light.host_limb_darkening import CANONICAL_TESS_BAND_ID, resolve_host_ldc
+
+    host = (CANONICAL_TESS_BAND_ID, 5750.0, 4.5, 0.0)
+    nominal = resolve_host_ldc(*host)
+    shifted = resolve_host_ldc(*host, sing_jwst_sensitivity=True)
+    assert (nominal.u1, nominal.u2) == pytest.approx((0.3075, 0.2743), abs=1e-12)
+    assert (shifted.u1, shifted.u2) == pytest.approx((0.3015, 0.2463), abs=1e-12)
+    assert nominal.sensitivity_model is None and shifted.sensitivity_model == "sing-2026-jwst-mps1-mu02-mean"
+    assert shifted.source == nominal.source, "the perturbation must retain the underlying grid source"
+    old, new = (quadratic_limb_dark_flux(np.array([0.0]), 0.03, node.u1, node.u2)[0]
+                for node in (nominal, shifted))
+    assert 0.0 < (new - old) * 1e6 < 14.0, f"central depth should decrease by under 14 ppm: {old=}, {new=}"
+
+
+def test_sing_jwst_mean_shift_refuses_a_host_outside_the_sample():
+    from trex.stellar_light.host_limb_darkening import (
+        CANONICAL_TESS_BAND_ID, LimbDarkeningUnavailableError, resolve_host_ldc,
+    )
+
+    with pytest.raises(LimbDarkeningUnavailableError, match="4200–6800 K"):
+        resolve_host_ldc(CANONICAL_TESS_BAND_ID, 3500.0, 5.0, 0.0, sing_jwst_sensitivity=True)
+
+
+@pytest.mark.parametrize(("spectral_type", "metallicity", "expected"), [
+    ("G2V", 0.5, "magnetically-sensitive"),
+    ("K4V", 0.0, "magnetically-sensitive"),
+    ("M0V", 0.0, "small-in-simulations"),
+    ("M4V", 0.0, "small-in-simulations"),
+    ("M4V", 0.5, "outside-simulated-domain"),
+    ("K4III", 0.0, "outside-simulated-domain"),
+])
+def test_magnetic_ld_flag_respects_simulated_dwarf_types(spectral_type, metallicity, expected):
+    from trex.stellar_light.host_limb_darkening import magnetic_ld_activity_domain
+
+    assert magnetic_ld_activity_domain(spectral_type, metallicity) == expected
+
+
 def test_packaged_grid_selects_published_host_coefficients():
     """Exact published rows, not merely two different finite answers.
 

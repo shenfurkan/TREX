@@ -75,19 +75,21 @@ def _photometry_on_device(reference, device):
     return tuple(models.jax.device_put(value, device) for value in arrays)
 
 
+def _quadratic_flux_delta(u_coeffs, separation, radius_ratio):
+    """Float64 F−1 in occulted-star radii, with NaN for invalid inputs."""
+    from trex.accelerators._analytic_limb_dark import quadratic_disc_flux
+
+    return quadratic_disc_flux(u_coeffs[0], u_coeffs[1], separation, radius_ratio)[0]
+
+
 def _disc_flux(separation, radius_ratio, u_coeffs, front, *, angular_profile=None):
     """Normalized instantaneous disc flux for one occultation member.
 
-    Quadratic limb darkening is evaluated only for the front-side member: the
-    back side is replaced by an infinite separation *before* the quadrature, so
-    the disc kernel cannot return a partial overlap for a geometry that cannot
-    occult. A tabulated angular profile still maps the raw finite separation
-    because its ray quadrature has no infinite-distance branch; callers with a
-    back-side sentinel pass the raw finite geometry and the front mask
-    separately, and the back-side result is discarded by that mask. Exact
-    disjoint/full-disc limits replace finite quadrature values without hiding
-    invalid profiles or geometry. This corrects values; skipping tabulated work
-    needs a compacted active set, which this helper does not provide.
+    The back-side member uses the finite outer-contact limit of the analytic
+    quadratic flux. A tabulated angular profile still maps the raw finite
+    separation; the back-side result is discarded by the front mask. Exact
+    disjoint/full-disc limits replace finite ray quadrature values without
+    hiding invalid profiles or geometry.
 
     ``separation`` is in units of the occulted body's radius and ``front``
     marks the occultor in front of it. The returned flux is 1.0 where the
@@ -96,7 +98,8 @@ def _disc_flux(separation, radius_ratio, u_coeffs, front, *, angular_profile=Non
     """
     jnp = models.jnp
     if angular_profile is None:
-        delta = models.core_limb_dark(u_coeffs, jnp.where(front, separation, jnp.inf), radius_ratio)
+        # The fixed-order quadrature error is visible to importance adaptation.
+        delta = _quadratic_flux_delta(u_coeffs, jnp.where(front, separation, 1.0 + radius_ratio), radius_ratio)
     else:
         from trex.stellar_light.occultation import occulted_fraction
 

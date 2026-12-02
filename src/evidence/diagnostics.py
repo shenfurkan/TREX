@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from trex.evidence.marginal_likelihoods import MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY, MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE, NEIGHBOR_SCENARIO_NAMES, TARGET_SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, _SCENARIO_NAMES, compute_fpp_nfpp, degenerate_evidence_scenarios, scenario_period_log_priors, unconverged_probability_mass
+from trex.evidence.marginal_likelihoods import MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY, MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE, NEIGHBOR_SCENARIO_NAMES, TARGET_SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, SCENARIO_DTP, SCENARIO_PTP, SCENARIO_TP, _SCENARIO_NAMES, compute_fpp_nfpp, degenerate_evidence_scenarios, scenario_period_log_priors, unconverged_probability_mass
 
 PUBLIC_PROBABILITY_COLUMNS: Tuple[str, ...] = (
     "ID",
@@ -105,6 +105,10 @@ class TrexResult:
             applied before normalization, keyed by scenario name.
         supplemental_nested_evidence: Estimator-labelled substitution records
             from nested sampling or MC-pilot importance, with disjoint scenario keys.
+        sampling_uncertainty: Explicit joint FPP/NFPP draw-level sampling
+            record from per-scenario evidence errors. A missing error makes the
+            whole estimate ``unavailable`` rather than zero; population/model
+            spread and missed support are not included.
     """
     fpp: Optional[float] = None
     nfpp: Optional[float] = None
@@ -127,6 +131,10 @@ class TrexResult:
     # carries the Monte Carlo phase's measurement from its checkpoint so the
     # accelerator share of a split run stays measurable.
     phase_wall_seconds: Dict[str, Optional[float]] = field(default_factory=dict)
+    # Joint draw-level sampling uncertainty of the normalized FPP/NFPP. The
+    # record is explicit about missing per-scenario evidence errors and never
+    # substitutes zero; population/model spread is not part of this estimate.
+    sampling_uncertainty: Dict[str, Any] = field(default_factory=dict)
     diagnostics: List[TrexDiagnostic] = field(default_factory=list)
     claim_eligible: bool = False
     claim_block_reason: str = (
@@ -258,6 +266,112 @@ def _default_scenario_label(index: int) -> str:
     return NEIGHBOR_SCENARIO_NAMES[offset]
 
 
+def _scenario_log_evidence_errors(
+    count: int,
+    effective_sample_sizes: Optional[Mapping[int, float]],
+    nested_provenance: Optional[Mapping[str, Mapping[str, Any]]],
+    importance_provenance: Optional[Mapping[str, Mapping[str, Any]]],
+) -> np.ndarray:
+    """Per-scenario 1σ log-evidence error [nats], or NaN where none was reported.
+
+    An unsubstituted scenario's error is ``1/sqrt(ESS)``, the Monte Carlo
+    standard error the escalation policy already uses. A substituted scenario
+    takes its estimator's own reported error; its retained Monte Carlo ESS no
+    longer describes the final evidence, so an absent reported error stays NaN
+    instead of falling back to the replaced estimate.
+    """
+    errors = np.full(count, np.nan, dtype=float)
+    for index, ess in (effective_sample_sizes or {}).items():
+        if isinstance(index, bool) or not isinstance(index, (int, np.integer)):
+            continue
+        index = int(index)
+        if not 0 <= index < count:
+            continue
+        if (isinstance(ess, (int, float)) and not isinstance(ess, bool)
+                and math.isfinite(float(ess)) and float(ess) > 0.0):
+            errors[index] = 1.0 / math.sqrt(float(ess))
+    for records, error_key in (
+        (nested_provenance, "reported_log_evidence_error_nats"),
+        (importance_provenance, "log_evidence_error_nats"),
+    ):
+        for record in (records or {}).values():
+            if not isinstance(record, Mapping):
+                continue
+            index = record.get("index")
+            if isinstance(index, bool) or not isinstance(index, (int, np.integer)):
+                continue
+            index = int(index)
+            if not 0 <= index < count:
+                continue
+            value = record.get(error_key)
+            errors[index] = (
+                float(value)
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(float(value)) and float(value) > 0.0
+                else np.nan
+            )
+    return errors
+
+
+def _fpp_nfpp_sampling_uncertainty(lnZ: np.ndarray, probs: np.ndarray, errors: np.ndarray) -> Dict[str, Any]:
+    """Delta-method joint standard error of normalized FPP/NFPP.
+
+    Scenario evidences are sampled independently, so ``p_i = softmax(z)_i`` has
+    gradient ``p_i (1{i in set} - p_set)`` for each summed set. Propagating each
+    scenario's own evidence error through that gradient gives the FPP and NFPP
+    variances and their covariance without assuming either is independent.
+    Missing errors stay explicit: a scenario carrying normalized probability
+    but no reported error makes the whole joint estimate unavailable rather
+    than a zero-error or partial-sum certificate. This is draw-level sampling
+    uncertainty only; population/model spread is a separate record.
+    """
+    count = len(lnZ)
+    missing = [
+        "{0}[{1}]".format(_default_scenario_label(index), index)
+        for index in range(count)
+        if np.isfinite(lnZ[index]) and probs[index] > 0.0 and not math.isfinite(errors[index])
+    ]
+    base = {
+        "method": "delta-method-independent-scenario-log-evidence-errors",
+        "error_unit": "nats",
+        "population_spread_included": False,
+        "missed_support_included": False,
+        "limitations": (
+            "Draw-level delta-method error only; population/model spread and "
+            "unsampled high-likelihood support are not bounded, and it is not "
+            "a claim calibration."
+        ),
+        "scenarios_without_log_evidence_error": missing,
+    }
+    if missing:
+        return {**base, "status": "unavailable", "reason": "missing-scenario-log-evidence-error"}
+    planet = (SCENARIO_TP, SCENARIO_PTP, SCENARIO_DTP)
+    false_mask = np.ones(count, dtype=bool)
+    false_mask[list(planet)] = False
+    neighbour_mask = np.arange(count) >= N_TARGET_SCENARIOS
+    weighted_probs = probs * np.where(np.isfinite(errors), errors, 0.0)
+    # A set's probability can round to one before its complement rounds to zero.
+    fpp_terms = weighted_probs * np.where(false_mask, probs[~false_mask].sum(), -probs[false_mask].sum())
+    nfpp_terms = weighted_probs * np.where(
+        neighbour_mask, probs[~neighbour_mask].sum(), -probs[neighbour_mask].sum())
+    # The errors and correlation may still be representable when their squared scales underflow.
+    fpp_standard_error = math.hypot(*fpp_terms)
+    nfpp_standard_error = math.hypot(*nfpp_terms)
+    correlation = None
+    covariance = 0.0
+    if fpp_standard_error > 0.0 and nfpp_standard_error > 0.0:
+        correlation = float(np.dot(fpp_terms / fpp_standard_error, nfpp_terms / nfpp_standard_error))
+        covariance = correlation * fpp_standard_error * nfpp_standard_error
+    return {
+        **base,
+        "status": "available",
+        "fpp_standard_error": fpp_standard_error,
+        "nfpp_standard_error": nfpp_standard_error,
+        "fpp_nfpp_covariance": covariance,
+        "fpp_nfpp_correlation": correlation,
+    }
+
+
 def generate_diagnostics(
     lnZ: np.ndarray,
     verbose: bool = False,
@@ -267,6 +381,7 @@ def generate_diagnostics(
     importance_provenance: Optional[Mapping[str, Mapping[str, Any]]] = None,
     *,
     period_days: Optional[float] = None,
+    shared_period_draws: bool = False,
 ) -> TrexResult:
     """Generate diagnostic interpretations from scenario log-evidences.
 
@@ -293,6 +408,9 @@ def generate_diagnostics(
             before its probability is formed and the per-scenario factor is
             retained.  A resumed or escalated call passes the same prior-free
             evidences, so the factor is never applied twice.
+        shared_period_draws: The log-evidences combine multiple period rows
+            that reuse the same random draws. Their ESS values can route
+            convergence, but do not estimate the mixture's sampling error.
 
     Returns:
         TrexResult with diagnostics and FPP/NFPP.
@@ -324,6 +442,37 @@ def generate_diagnostics(
     result.nfpp = nfpp if np.isfinite(nfpp) else None
     result.probs = probs
     result.status = norm_status
+    if probs is not None and norm_status == "ok" and not shared_period_draws:
+        result.sampling_uncertainty = _fpp_nfpp_sampling_uncertainty(
+            np.asarray(lnZ, dtype=float),
+            probs,
+            _scenario_log_evidence_errors(
+                len(lnZ), effective_sample_sizes, nested_provenance, importance_provenance),
+        )
+    else:
+        if norm_status != "ok":
+            reason = "degenerate-evidence-set"
+        elif probs is None:
+            reason = "no-normalized-probabilities"
+        else:
+            reason = "shared-period-draws"
+        result.sampling_uncertainty = {
+            "status": "unavailable",
+            "reason": reason,
+            "method": "delta-method-independent-scenario-log-evidence-errors",
+            "error_unit": "nats",
+            "population_spread_included": False,
+            "missed_support_included": False,
+            "limitations": (
+                "Period rows share random draws and their covariance is not estimated. "
+                "The minimum per-period ESS cannot quantify the mixture's sampling error."
+                if shared_period_draws else
+                "Draw-level delta-method error only; population/model spread and "
+                "unsampled high-likelihood support are not bounded, and it is not "
+                "a claim calibration."
+            ),
+            "scenarios_without_log_evidence_error": [],
+        }
     if log_priors is not None:
         result.period_prior_period_days = float(period_days)
         result.period_log_priors = {
@@ -402,6 +551,40 @@ def generate_diagnostics(
             name="scenario-numerical-failure", status="fail",
             message="Supported likelihood evaluations failed numerically: "
                     + ", ".join(f"{name}={count}" for name, count in numerical.items()),
+        ))
+
+    uncertainty = result.sampling_uncertainty
+    if uncertainty.get("status") == "available":
+        correlation = uncertainty.get("fpp_nfpp_correlation")
+        relation = (
+            "" if correlation is None
+            else ", correlation {0:.3g}".format(correlation)
+        )
+        diags.append(TrexDiagnostic(
+            name="fpp-nfpp-sampling-uncertainty", status="info",
+            message=(
+                "Joint draw-level sampling standard error: SE(FPP) = {0:.3g}, "
+                "SE(NFPP) = {1:.3g}, covariance {2:.3g}{3}. It propagates each "
+                "scenario's own evidence error through the normalized probabilities; "
+                "population/model spread and empirical calibration are not included."
+            ).format(
+                uncertainty["fpp_standard_error"], uncertainty["nfpp_standard_error"],
+                uncertainty["fpp_nfpp_covariance"], relation,
+            ),
+            value=uncertainty["fpp_standard_error"],
+        ))
+    else:
+        missing = uncertainty.get("scenarios_without_log_evidence_error") or []
+        diags.append(TrexDiagnostic(
+            name="fpp-nfpp-sampling-uncertainty", status="info",
+            message=(
+                "Joint FPP/NFPP sampling uncertainty unavailable ({0}){1}. "
+                "No zero error is substituted and the affected probabilities "
+                "carry no sampling-error estimate."
+            ).format(
+                uncertainty.get("reason", "not computed"),
+                "" if not missing else "; missing per-scenario errors: " + ", ".join(missing),
+            ),
         ))
 
     if effective_sample_sizes is not None:

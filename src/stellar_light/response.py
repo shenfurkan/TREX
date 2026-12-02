@@ -27,7 +27,6 @@ different physical responses at different facilities.
 """
 
 from dataclasses import dataclass
-import hashlib
 from typing import Iterable, Tuple
 
 from astropy import constants as const
@@ -176,21 +175,6 @@ class SpectralResponse:
     @property
     def detector_label(self) -> str:
         return _DETECTOR_LABELS[self.detector_type]
-
-    @property
-    def input_id(self) -> str:
-        """Digest of the exact response bytes for cache/wrong-input binding only.
-
-        This detects a substituted curve or corrupted table; it is not a physics
-        or calibration check (a digest identifies bytes).
-        """
-        digest = hashlib.sha256()
-        digest.update(np.ascontiguousarray(self.wavelength_cm, dtype="<f8").tobytes())
-        digest.update(np.ascontiguousarray(self.response, dtype="<f8").tobytes())
-        digest.update(self.response_id.encode("utf-8"))
-        digest.update(self.response_quantity.encode("utf-8"))
-        digest.update(str(self.detector_type).encode("ascii"))
-        return digest.hexdigest()
 
     def provenance(self) -> str:
         """Human-readable identity written into prepared products."""

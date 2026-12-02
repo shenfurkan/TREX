@@ -213,6 +213,7 @@ _IMPORTANCE_ESTIMATOR: str = "nested-importance-sampling"
 _IMPORTANCE_EVALUATION_CHUNK: int = 1000
 _IMPORTANCE_DENSITY_CHUNK: int = 2000
 _IMPORTANCE_CHECKPOINT_SECONDS: float = 60.0
+_NATIVE_UNIT_LIKELIHOOD_VERSION: str = "quadratic-contact-float64-v1"
 
 
 class ImportanceEvidenceResult(NamedTuple):

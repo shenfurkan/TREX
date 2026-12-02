@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 from urllib.error import HTTPError, URLError
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -21,6 +23,12 @@ from .support import release_axes
 from trex.acquisition.storage import write_json
 from trex.acquisition.transport import AcquisitionError
 from trex.runtime.logging import host_logger
+
+# Two nodes may be acquired ahead of the spectrum being integrated. That
+# overlaps one cold download or cache read with the current node's photon work
+# without holding a spectral library in RAM; a caller-supplied transport is
+# serialized because its contract is one thread at a time.
+PHOENIX_PREFETCH_DEPTH = 2
 
 
 class AtmospherePreparation(NamedTuple):
@@ -94,13 +102,14 @@ def _population_coverage(demand, available):
 def prepare_atmospheres(demand, bands, directory, *, transport=None):
     """Acquire only declared positive-weight cells and compile each selected band.
 
-    Use population_atmosphere_demand first. Each raw spectrum is read, integrated
-    through every selected band and released before the next one; no full spectral
-    library is held in RAM. HTTP 404 is distinguished from absent LOCAL cache,
-    transport and malformed inputs. Expected node failures survive in
-    preparation.json and the returned object; unexpected errors are recorded as
-    aborted and re-raised. A node that fails in one band remains usable in the
-    others, and its failure names the band.
+    Use population_atmosphere_demand first. Up to two demanded nodes are
+    acquired ahead of the one being consumed, and each raw spectrum is still
+    read, integrated through every selected band and released before the next
+    is integrated; no full spectral library is held in RAM. HTTP 404 is
+    distinguished from absent LOCAL cache, transport and malformed inputs.
+    Expected node failures survive in preparation.json and the returned object;
+    unexpected errors are recorded as aborted and re-raised. A node that fails
+    in one band remains usable in the others, and its failure names the band.
     Acquired nodes describe retained spectra, not successful photon compilation;
     each receives a separate compiled status per band after grid preparation.
     Grid support is never enlarged by substituting, extrapolating or dropping a
@@ -152,14 +161,31 @@ def prepare_atmospheres(demand, bands, directory, *, transport=None):
         write_json(directory/"preparation.json", report)
 
     def spectra():
-        for node in demand["required_nodes"]:
-            selected_sampling = sampling.get(tuple(node), "50A")
-            _, url = phoenix_intensity_location(*node, release=release, sampling=selected_sampling)
-            path = phoenix_intensity_cache_path(*node, directory, release=release, sampling=selected_sampling)
-            cached = path.is_file() and path.with_suffix(".retrieval.json").is_file()
+        def acquire(node, attempt):
+            attempt["sampling"] = sampling.get(tuple(node), "50A")
+            _, attempt["url"] = phoenix_intensity_location(
+                *node, release=release, sampling=attempt["sampling"])
+            path = phoenix_intensity_cache_path(
+                *node, directory, release=release, sampling=attempt["sampling"])
+            attempt["cached"] = path.is_file() and path.with_suffix(".retrieval.json").is_file()
+            return acquire_phoenix_intensity(*node, directory, release=release,
+                                            sampling=attempt["sampling"], transport=transport)
+
+        def ordered(nodes):
+            depth = PHOENIX_PREFETCH_DEPTH if transport is None else 1
+            with ThreadPoolExecutor(max_workers=depth) as pool:
+                pending = deque()
+                for node in nodes:
+                    attempt = {}
+                    pending.append((node, attempt, pool.submit(acquire, node, attempt)))
+                    if len(pending) >= depth:
+                        yield pending.popleft()
+                while pending:
+                    yield pending.popleft()
+
+        for node, attempt, future in ordered(demand["required_nodes"]):
             try:
-                spectrum = acquire_phoenix_intensity(*node, directory, release=release,
-                                                    sampling=selected_sampling, transport=transport)
+                spectrum = future.result()
             except (HTTPError, URLError, OSError, ValueError, AcquisitionError) as exc:
                 failure = getattr(exc, "failure", None)
                 status = ("official-file-not-found" if (isinstance(exc, HTTPError) and exc.code == 404
@@ -167,8 +193,8 @@ def prepare_atmospheres(demand, bands, directory, *, transport=None):
                           else "transport-failed" if isinstance(exc, (HTTPError, URLError, AcquisitionError))
                           else "local-io-failed" if isinstance(exc, OSError)
                           else "invalid-retained-or-official-node")
-                failures.append(dict(node=list(node), url=url, status=status,
-                    sampling=selected_sampling, local_cache_present=cached,
+                failures.append(dict(node=list(node), url=attempt["url"], status=status,
+                    sampling=attempt["sampling"], local_cache_present=attempt["cached"],
                     attempted_utc=datetime.now(timezone.utc).isoformat(),
                     error=f"{type(exc).__name__}: {exc}",
                     **({"transport_failure": failure.to_manifest()} if failure is not None else {})))
@@ -178,7 +204,8 @@ def prepare_atmospheres(demand, bands, directory, *, transport=None):
                 if status == "local-io-failed":
                     raise
             else:
-                acquired.append(dict(node=list(node), sampling=selected_sampling, local_cache_present=cached, url=url))
+                acquired.append(dict(node=list(node), sampling=attempt["sampling"],
+                                     local_cache_present=attempt["cached"], url=attempt["url"]))
                 yield spectrum
 
     save()

@@ -32,6 +32,11 @@ from trex.photometry.observations import ObservationSet
 from tests.fixtures.joint_observations import REFERENCE, light, observation
 from tests.fixtures.synthetic_observations import synthetic_trex_background_integrand_population
 
+pytestmark = pytest.mark.skipif(
+    os.environ.get("EXONYM_REQUIRE_GPU") != "1",
+    reason="the complete joint population parity matrix runs on an approved GPU host",
+)
+
 JAX = pytest.mark.skipif(not models.HAS_JAX_TREX,
                          reason="native joint likelihood needs JAX/jaxoplanet float64")
 HOST = dict(teff=5700., mass=1., radius=1., feh=0., period=3., epoch=.02)
@@ -181,6 +186,9 @@ def _assert_population_parity(reference, native, points, device):
     placed = models.jax.device_put(points, device)
     transformed = models.jax.jit(models.jax.vmap(native.prior_transform))(placed)
     np.testing.assert_allclose(transformed, parameters, rtol=1e-12, atol=1e-14)
+    if hasattr(reference, "eccentricity_limit"):
+        # Moe & Di Stefano (2017) Eq. 3 binds every joint EB population twin too.
+        assert parameters[:, 1].max() <= reference.eccentricity_limit
     expected = np.asarray([reference.log_likelihood(value) for value in parameters])
     evaluated = models.jax.jit(models.jax.vmap(native.evaluate))(placed)
     models.jax.block_until_ready(evaluated.log_integrand)
@@ -243,6 +251,70 @@ def test_joint_background_population_matches_scalar(
     assert type(native) is JointBackgroundPopulationUnitIntegrand
     points = _orbit_points(reference, kind, 48, 20261119)
     _assert_population_parity(reference, native, points, _device(execution_device))
+
+
+def test_twin_eb_combined_light_matches_independent_half_depth_controls(monkeypatch):
+    """An equal-mass, equal-radius pair eclipses to half its combined light.
+
+    A q = 1 eclipsing pair has identical components, so each eclipse removes one
+    half of the pair's light: at an eclipse center the predicted normalized flux
+    is exactly 0.5. The nested integrand and the Monte Carlo scenario must both
+    reproduce that independent flux. The companion/target split and the
+    identical-component MIST relation are the controls; no free normalization
+    is fitted.
+    """
+    import trex.evidence.mc_occultors as mc_occultors
+    import trex.evidence.mc_scenario as mc_scenario
+    from trex.stellar.stellar_relations import stellar_relations
+
+    radius, teff = (float(values[0]) for values in stellar_relations(np.array([1.0])))
+    period = 3.0
+    time = np.array([0.0])  # primary conjunction is an eclipse center for both paths
+    parameters = np.array([1.0, 0.0, 90.0, 90.0])
+    expected_log_likelihood_difference = 0.5 * (0.5 / 1.0e-3) ** 2
+
+    def nested_log_likelihood(flux):
+        reference = ne._EclipsingPairIntegrand(
+            time=time, flux=np.asarray([flux]), sigma=1.0e-3, effective_period=period,
+            use_2xP=True, host_mass=1.0, host_radius=radius, u1=.2, u2=.3,
+            # One sample at exact conjunction isolates the combined-light weights
+            # from the finite-exposure average of an equal-radius V-shaped eclipse.
+            exptime_days=1.0e-6, bin_integration_days=0., nsamples=1, population=None,
+            n_dimensions=4, hosted=False, target_feh=0.0, host_teff_k=teff)
+        return reference.log_likelihood(parameters)
+
+    assert nested_log_likelihood(0.5) - nested_log_likelihood(1.0) == pytest.approx(
+        expected_log_likelihood_difference, rel=1e-9)
+
+    monkeypatch.setattr(mc_scenario, "HAS_JAX_TREX", False)
+    monkeypatch.setattr(mc_scenario, "sample_inc", lambda draws: np.full(draws.size, 90.0))
+    monkeypatch.setattr(mc_scenario, "sample_ecc", lambda draws, **_: np.zeros(draws.size))
+    monkeypatch.setattr(mc_scenario, "sample_w", lambda draws: np.full(draws.size, 90.0))
+    monkeypatch.setattr(
+        mc_occultors, "sample_q_host_mass_ratio",
+        lambda draws, _host_masses: np.ones(draws.size))
+
+    def monte_carlo(flux):
+        fits = []
+        # EBx2P treats the passed period as the observed one; half of the true
+        # 3-day twin period gives the same effective orbit as the nested case.
+        value = mc_scenario._eval_scenario(
+            time, np.asarray([flux]), 1.0e-3, period / 2.0, 1.0, radius, .2, .3, 64,
+            is_planet=False, is_EB=True, use_2xP=True, exptime_days=1.0e-6,
+            nsamples=1, rng=np.random.default_rng(11), target_feh=0.0,
+            target_teff_k=teff, representative_fit_out=fits)
+        return value, fits[0]
+
+    in_eclipse, fit = monte_carlo(0.5)
+    out_of_eclipse, _fit = monte_carlo(1.0)
+    assert in_eclipse - out_of_eclipse == pytest.approx(
+        expected_log_likelihood_difference, rel=1e-9)
+    draw = fit["representative_draw"]
+    assert draw["M_EB"] == pytest.approx(1.0), draw
+    assert draw["R_EB"] == pytest.approx(radius), draw
+    assert draw["R_s"] == pytest.approx(radius), draw
+    assert draw["secondary_to_host_flux_ratio"] == pytest.approx(1.0), draw
+    assert draw["fluxratio_comp"] == 0.0
 
 
 @JAX

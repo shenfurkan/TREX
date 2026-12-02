@@ -117,7 +117,7 @@ def test_extinction_is_applied_exactly_once_in_the_integrated_band():
     assert reddened / clear == pytest.approx(10.0 ** -0.4, rel=2e-15)
 
 
-def test_response_identity_rejects_bare_band_names_and_tracks_exact_bytes():
+def test_response_identity_rejects_bare_band_names():
     assert is_qualified_response_id("P200/WIRC.J_ori")
     assert not is_qualified_response_id("J")
     with pytest.raises(ValueError, match="instrument-qualified"):
@@ -126,10 +126,6 @@ def test_response_identity_rejects_bare_band_names_and_tracks_exact_bytes():
             "dimensionless_transmission", 0, ("Filter",),
             "Palomar", "WIRC", "J", "e", "context", "vacuum", "source",
         )
-    first = _response([1.0, 2.0])
-    second = _response([1.0, 2.0000001])
-    assert first.input_id != second.input_id
-    assert first.input_id == _response([1.0, 2.0]).input_id
 
 
 def test_zero_point_systems_are_never_mixed_silently():

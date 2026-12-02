@@ -170,6 +170,7 @@ def _population():
         "teff_k": np.array([5400.0, 4200.0, 3400.0]),
         "radius_solar": np.array([0.95, 0.60, 0.30]),
         "mh_dex": np.array([0.0, -0.5, 0.5]),
+        "unresolved_mask": np.ones(3, dtype=bool),
     }
 
 
@@ -390,6 +391,7 @@ def test_background_hosted_eb_skips_hosts_below_the_stellar_relation_domain():
         "teff_k": np.array([5400.0, 2700.0]),
         "radius_solar": np.array([0.95, 0.10]),
         "mh_dex": np.array([0.0, -0.5]),
+        "unresolved_mask": np.ones(2, dtype=bool),
     }
     kwargs = dict(
         time=time, flux=flux, sigma=1e-4, period_days=4.0,

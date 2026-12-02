@@ -110,7 +110,9 @@ def create_session(policy):
     try:
         bundle = Path(certifi.where())
         session.verify = str(bundle) if bundle.is_file() and bundle.stat().st_size else True
-    except Exception:  # A broken certifi installation must retain system verification.
+    except (OSError, TypeError, ValueError):
+        # A broken certifi installation must retain system verification; other
+        # defects in the external bundle lookup stay visible.
         session.verify = True
     session.exonym_ca_source = "certifi" if session.verify is not True else "system-trust-store"
     # POST is not retried: a resent form would start a second TRILEGAL simulation.

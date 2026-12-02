@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from .host_distributions import gaia_ap_entry, shboost_entry, starhorse_entry
-from .identity import gaia_identifier
+from .identity import gaia_identifier, identity_status
 from .storage import write_bytes, write_json
 from .transport import AcquisitionError, request_user_agent
 from .votable import parse_votable_bytes
@@ -45,18 +45,30 @@ STARHORSE_COLUMNS = (
 NEIGHBOR_QUERY_CHUNK_SIZE = 40
 
 
-def _neighbor_rows(body, columns, source_ids):
-    """Rows of one complete VOTable whose ids are unique and all in ``source_ids``; ValueError otherwise."""
+def _neighbor_rows(body, table, columns, source_ids):
+    """Rows of one complete VOTable for ``table``.
+
+    A malformed body is an incomplete retrieval, different columns are a wrong
+    release or schema, and duplicate/unrequested identities are mismatched IDs;
+    each raises a distinct ``ValueError`` for the caller's record.
+    """
     try:
         parsed = parse_votable_bytes(body)
     except Exception as exc:
-        raise ValueError(f"neighbour parameter response failed complete-VOTable validation: {exc}") from exc
+        raise ValueError(f"{table} response failed complete-VOTable validation: {exc}") from exc
     if list(parsed["table"].colnames) != list(columns):
-        raise ValueError("neighbour parameter response has unexpected columns: {0}".format(list(parsed["table"].colnames)))
+        raise ValueError(
+            "{0} response has unexpected columns for the requested release: {1}".format(
+                table, list(parsed["table"].colnames)))
     rows = [dict(zip(columns, row)) for row in parsed["data"]]
-    returned_ids = [gaia_identifier(row["source_id"]) for row in rows]
+    if "missing" in [identity_status(row["source_id"]) for row in rows]:
+        raise ValueError(f"{table} response contains an incomplete row with no source identity")
+    try:
+        returned_ids = [gaia_identifier(row["source_id"]) for row in rows]
+    except ValueError as exc:
+        raise ValueError(f"{table} response contains a malformed source identity: {exc}") from exc
     if len(set(returned_ids)) != len(returned_ids) or not set(returned_ids).issubset(source_ids):
-        raise ValueError("neighbour table returned duplicate or unrequested source identities")
+        raise ValueError(f"{table} response returned duplicate or unrequested source identities")
     return rows
 
 
@@ -73,8 +85,10 @@ def _retained_neighbor_responses(output, query, table, columns, source_ids):
         return [], [], {}, None
     if not isinstance(query, dict):
         raise ValueError("retained neighbour table record is malformed")
-    if query.get("table") != table or query.get("columns") != list(columns):
-        raise ValueError("retained neighbour table release or columns differ from the request")
+    if query.get("table") != table:
+        raise ValueError("retained neighbour table release differs from the request")
+    if query.get("columns") != list(columns):
+        raise ValueError("retained neighbour table columns differ from the request")
     responses = query.get("responses")
     source_queries = query.get("source_queries")
     if not isinstance(responses, list) or not isinstance(source_queries, dict):
@@ -118,7 +132,7 @@ def _retained_neighbor_responses(output, query, table, columns, source_ids):
         retained_responses.append(response)
         retained_source_queries.update({source_id: source_queries[source_id] for source_id in chunk})
         try:
-            parsed_rows = _neighbor_rows(body, columns, bound[name])
+            parsed_rows = _neighbor_rows(body, table, columns, bound[name])
         except (ValueError, KeyError, TypeError, RuntimeError) as exc:
             raise ValueError(f"retained neighbour response {name} is not reusable: {exc}") from exc
         wanted = set(chunk)
@@ -155,6 +169,8 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
     Every received body is written to ``output_dir``; only a body that
     validates is bound in ``responses``/``source_queries`` (a malformed one is
     listed in ``rejected_responses``), so a later retry can reuse the record.
+    A malformed body, unexpected columns (wrong release or schema) and duplicate
+    or unrequested identities produce distinct recorded reasons.
     ``backends`` is a non-empty sequence of ``(name, TAP sync URL)``.
     """
     output_dir = Path(output_dir)
@@ -275,7 +291,7 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
         write_bytes(output_dir / name, body)
         response = {"path": name, "sha256": hashlib.sha256(body).hexdigest()}
         try:
-            rows.extend(_neighbor_rows(body, columns, chunk))
+            rows.extend(_neighbor_rows(body, table, columns, chunk))
         except (ValueError, KeyError, TypeError, RuntimeError) as exc:
             record["status"] = "unavailable"
             record["reason"] = f"{type(exc).__name__}: {exc}"
@@ -312,8 +328,10 @@ def _retained_host_record(output, source_ids):
 
 def _retained_host_rows(output, query, table, columns, source_ids):
     """Reparse the original responses; never trust cached normalized stellar values."""
-    if query["table"] != table or query["columns"] != list(columns):
-        raise ValueError("retained host table release or columns differ from the request")
+    if query["table"] != table:
+        raise ValueError("retained host table release differs from the request")
+    if query["columns"] != list(columns):
+        raise ValueError("retained host table columns differ from the request")
     if set(query["source_queries"]) != set(source_ids):
         raise ValueError("retained host table does not cover the requested source identities")
     rows, seen = [], set()
@@ -331,7 +349,7 @@ def _retained_host_rows(output, query, table, columns, source_ids):
         body = path.read_bytes()
         if hashlib.sha256(body).hexdigest() != response["sha256"]:
             raise ValueError(f"retained host response changed: {name}")
-        rows.extend(_neighbor_rows(body, columns, chunk))
+        rows.extend(_neighbor_rows(body, table, columns, chunk))
     if seen != {q["response"] for q in query["source_queries"].values()}:
         raise ValueError("retained host table is missing a response")
     return rows

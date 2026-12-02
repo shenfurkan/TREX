@@ -237,8 +237,10 @@ def test_host_resume_refuses_changed_or_misbound_retained_evidence(tmp_path, mon
         query["responses"] = []
     record_path.write_text(json.dumps(record))
     service, calls, _ = _host_service(monkeypatch)
-    with pytest.raises(ValueError, match="retained host"):
+    with pytest.raises(ValueError, match="retained host") as raised:
         nt.acquire_host_tables(tmp_path, service, ["123"])
+    if damage == "release":
+        assert "release differs" in str(raised.value)
     assert calls == []
 
 
@@ -453,11 +455,15 @@ def test_neighbor_table_resume_refuses_changed_or_misbound_retained_evidence(tmp
     else:
         path.write_bytes(path.read_bytes() + b"\n")
     service = SimpleNamespace(transport_failures=[], _http_get_bytes=_no_network)
-    with pytest.raises(ValueError, match="retained neighbour"):
+    with pytest.raises(ValueError, match="retained neighbour") as raised:
         fetch_neighbor_table(
             tmp_path, service, table="gaia.table", columns=("source_id", "value"),
             source_ids=["123"], response_name="response.xml",
             backends=(("esa", "https://example.org/tap"),), retained_query=retained)
+    if damage == "release":
+        assert "release differs" in str(raised.value)
+    elif damage == "columns":
+        assert "columns differ" in str(raised.value)
 
 
 def test_neighbor_table_failed_resume_keeps_retained_responses_and_exact_failure(tmp_path):
@@ -553,6 +559,40 @@ def test_a_malformed_new_body_is_retained_but_not_bound(tmp_path):
     rejected = record["rejected_responses"][0]
     assert rejected["source_ids"] == ["123"] and (tmp_path / rejected["path"]).is_file()
     assert record["responses"] == [] and record["source_queries"] == {}
+
+
+def test_neighbor_table_reports_unrequested_ids_separately_from_a_wrong_release(tmp_path):
+    body = _votable_rows(("source_id", "value"), [{"source_id": 999, "value": 0.25}])
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=lambda *_args: body)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table="gaiadr3.astrophysical_parameters", columns=("source_id", "value"),
+        source_ids=["123"], response_name="response.xml", backends=(("esa", "https://example.org/tap"),))
+    assert rows is None and failure is None and record["status"] == "unavailable"
+    assert "unrequested source identities" in record["reason"]
+    assert "unexpected columns" not in record["reason"]
+    rejected = record["rejected_responses"][0]
+    assert (tmp_path / rejected["path"]).read_bytes() == body
+
+
+def test_neighbor_table_reports_a_wrong_release_schema_separately(tmp_path):
+    body = _votable_rows(("source_id",), [{"source_id": 123}])
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=lambda *_args: body)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table="gaiadr3.astrophysical_parameters", columns=("source_id", "value"),
+        source_ids=["123"], response_name="response.xml", backends=(("esa", "https://example.org/tap"),))
+    assert rows is None and failure is None and record["status"] == "unavailable"
+    assert "unexpected columns for the requested release" in record["reason"]
+    assert "unrequested" not in record["reason"]
+
+
+def test_neighbor_table_reports_an_incomplete_identity_row_separately(tmp_path):
+    body = _votable_rows(("source_id", "value"), [{"source_id": "", "value": 0.25}])
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=lambda *_args: body)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table="gaiadr3.astrophysical_parameters", columns=("source_id", "value"),
+        source_ids=["123"], response_name="response.xml", backends=(("esa", "https://example.org/tap"),))
+    assert rows is None and failure is None and record["status"] == "unavailable"
+    assert "incomplete row with no source identity" in record["reason"]
 
 
 @pytest.mark.parametrize("stored_path", [None, "../host_tables_foreign.json"])

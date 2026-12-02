@@ -66,17 +66,17 @@ differences. Do not treat either number as ground truth.
 
 ### Which version is this documentation for?
 
-TREX `1.0.0`, the version declared in `pyproject.toml`. The Git tag
-`v1.0.0` identifies the source for the rebuilt wheel.
+TREX `1.0.1`, the version declared in `pyproject.toml`. The Git tag
+`v1.0.1` identifies the source for the rebuilt wheel.
 
 ### Is TREX on PyPI?
 
-Yes. Use `python -m pip install trex==1.0.0` with Python 3.14. The unrelated
+Yes. Use `python -m pip install trex==1.0.1` with Python 3.12 to 3.14. The unrelated
 pre-1.0 releases on PyPI have been yanked. There is no `trex` console script.
 
 ### What Python and platform do I need?
 
-Python 3.14.x. Linux x86-64 is the primary platform; macOS arm64 has no recorded native run. Native
+Python 3.12-3.14. Linux x86-64 is the primary platform; macOS arm64 has no recorded native run. Native
 Windows is not supported; use WSL. Intel macOS lacks matching wheels for the
 required `jaxlib` release. [Installation](installation.md).
 

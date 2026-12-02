@@ -38,3 +38,17 @@ def test_missing_color_uses_the_solar_color_offset(bp, rp):
 @pytest.mark.parametrize("g", [None, True, False, math.inf, "nan", ""])
 def test_missing_g_gives_no_magnitude(g):
     assert tess_magnitude_from_gaia_photometry(g, 10.0, 9.0) == (None, None)
+
+
+def test_colourless_conditioning_keeps_the_measured_error_and_records_the_scenario_width():
+    """Eq. (2)'s 0.6 mag is a scenario width, not a Gaussian sigma."""
+    from trex.acquisition.photometry import STASSUN_2019_EQ2_CONSERVATIVE_ERROR_MAG, gaia_tess_conditioning
+
+    tmag, error, inputs = gaia_tess_conditioning(
+        {"phot_g_mean_mag": 18.5, "phot_g_mean_mag_error": 0.02})
+
+    assert tmag == pytest.approx(18.5 - 0.430)
+    assert error == pytest.approx(0.02)
+    assert inputs["relation"] == "stassun2019-eq2-no-valid-color"
+    assert inputs["relation_scenario_half_width_mag"] == pytest.approx(
+        STASSUN_2019_EQ2_CONSERVATIVE_ERROR_MAG)

@@ -10,7 +10,9 @@ import numpy as np
 from trex.evidence import evidence_escalation as escalation
 from trex.evidence import nested_controls as controls
 from trex.evidence.evidence_escalation_calls import _neighbor_plan_entry
+from trex.evidence.host_measure import HostMeasure
 from trex.evidence.nested_checkpoint import CheckpointInputMismatch, NestedCheckpointPaused, checkpoint_identity
+from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
 
 
 VERSION = "mc-pilot-defensive-v3"
@@ -64,7 +66,8 @@ def tempering_exponent(log_weights, target_ess):
 
 
 def make_centres(logw, occultor, eccentricity, argument, inclination, band_low,
-                 population_variates, background_population, *, seed, scenario, host_quantile=None):
+                 population_variates, background_population, *, seed, scenario, host_quantile=None,
+                 target_tess_mag=None, datasets=()):
     """Resample complete MC evidence terms into the nested unit-cube coordinates."""
     logw = np.asarray(logw, dtype=float)
     finite = np.flatnonzero(np.isfinite(logw))
@@ -87,39 +90,15 @@ def make_centres(logw, occultor, eccentricity, argument, inclination, band_low,
     if population_variates:
         first, *remaining = population_variates[0]
         if background_population is not None:
-            from trex.populations.background import (
-                declared_background_selection,
-                select_background_population,
-            )
+            from trex.populations.background import select_background_population
 
-            declared = declared_background_selection(background_population)
-            if declared.depth_mag is None and declared.band is None:
-                # Bare legacy TESS table whose loader already applied its cut;
-                # the pilot's raw row indices are ranks in that same table.
-                tess = np.asarray(background_population.get("tess_mag"), dtype=float)
-                if tess.ndim != 1 or not tess.size or not np.isfinite(tess).all():
-                    raise ValueError(
-                        "MC importance pilot requires a finite retained tess_mag for the legacy path")
-                selection = None
-            elif declared.depth_mag is None:
-                raise ValueError(
-                    "MC importance pilot needs the declared background selection depth")
-            else:
-                selection = select_background_population(
-                    background_population, band=declared.band,
-                    depth_mag=declared.depth_mag,
-                    target_tess_mag=declared.depth_mag if declared.legacy_tess else None)
-            if selection is None:
-                order = np.argsort(tess, kind="stable")
-                size = tess.size
-            else:
-                # Same pool and ordering as background_star_population's draw;
-                # using the raw table's TESS order for a native band would
-                # silently mis-map the unit coordinate.
-                order = selection.selected_indices[
-                    np.argsort(selection.magnitudes[selection.selected_indices], kind="stable")]
-                size = selection.magnitudes.size
-            rank = np.full(size, -1, dtype=int)
+            selection = select_background_population(
+                background_population, datasets=datasets, target_tess_mag=target_tess_mag)
+            # The nested CDF ranks only selected rows, including for bare TESS
+            # tables: a resolved row must not shift another star's rank.
+            indices = selection.selected_indices
+            order = indices[np.argsort(selection.magnitudes[indices], kind="stable")]
+            rank = np.full(selection.magnitudes.size, -1, dtype=int)
             rank[order] = np.arange(order.size)
             if np.any(rank[first[selected]] < 0):
                 raise ValueError("MC importance pilot drew a star outside the declared background pool")
@@ -170,15 +149,16 @@ def validate_state(state, input_identity, scenario_count, target_mass=None, *, t
         except (ValueError, TypeError) as exc:
             raise ValueError("MC importance centres are malformed") from exc
         if (str(index) != key or not 0 <= index < scenario_count or points.ndim != 2
-                or points.shape[0] != controls._IMPORTANCE_CENTRES or points.shape[1] not in (4, 5, 6, 7, 8)
+                or points.shape[0] != controls._IMPORTANCE_CENTRES or not 4 <= points.shape[1] <= 10
                 or not np.isfinite(points).all() or np.any(points < 0) or np.any(points > 1)):
             raise ValueError("MC importance centres are outside the scenario unit cube")
         if target_mass is not None and index < escalation.N_TARGET_SCENARIOS:
             plan = escalation._target_plan_entry(
                 index, **({"target_distribution": target_distribution} if target_distribution is not None else {}))
             population = plan["hosted"] or plan["population"]
+            distribution = plan.get("host_distribution")
             expected = (4 + (3 if population == "bound" else 2 if population else 0)
-                        + int("host_distribution" in plan))
+                        + (HostMeasure(distribution, None).n_dimensions if distribution is not None else 0))
             if points.shape[1] != expected:
                 raise ValueError(f"MC importance scenario {index} requires {expected} unit dimensions, got {points.shape[1]}")
     return normalized
@@ -215,7 +195,8 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
             **({"stellar_light": inputs["stellar_light"], "target_feh": inputs["target_feh"]} if inputs.get("stellar_light") is not None else {}),
             **({"joint_observations": inputs["joint_observations"]} if inputs.get("joint_observations") is not None else {}),
         )
-    except Exception as exc:
+    except ValueError as exc:
+        # An invalid population prior blocks refinement without changing the initial MC evidence.
         outcome["attempts"] = {escalation._scenario_name(i): {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"} for i in failures}
         return outcome
     # Descending probability, as the nested router: stop once the rest is outside the margin
@@ -271,9 +252,8 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
             )
         except (NestedCheckpointPaused, CheckpointInputMismatch):
             raise
-        except Exception as exc:
-            from trex.foundation.errors import NumericalLikelihoodError
-
+        except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
+            # An unavailable proposal or likelihood retains MC; a damaged checkpoint must refuse the run.
             outcome["attempts"][name] = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}",
                                           "random_seed": seed, "wall_seconds": time.monotonic() - started,
                                           **({"unresolved_numerical_failures": exc.count}

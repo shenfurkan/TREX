@@ -83,15 +83,16 @@ def test_parity_passing_accelerators_are_used_together_when_their_sum_beats_the_
     cpu = models.jax.devices("cpu")[0]
     gpus = (_Device(platform="gpu", name="gpu:0"), _Device(platform="gpu", name="gpu:1"))
     reference = -np.arange(8.0)
-    # Each GPU alone is slower than the CPU; together they are faster.
-    table = {str(cpu): (reference, 1.0), "gpu:0": (reference + 5e-7, 1.5), "gpu:1": (reference, 1.5)}
+    # Each GPU alone is slower than the CPU; together they are faster. The
+    # leading offset is inside the parity bar, so this case is about throughput.
+    table = {str(cpu): (reference, 1.0), "gpu:0": (reference + 5e-9, 1.5), "gpu:1": (reference, 1.5)}
     chosen, first, result = _choose(monkeypatch, table, gpus)
     assert chosen == gpus
     # The prefix keeps the leading accelerator's own pilot values, not the CPU
     # reference: no block is evaluated twice and no CPU value stands in for an
     # accelerator draw, so a seed's bits do not depend on a cached decision.
     assert first == 8
-    np.testing.assert_array_equal(result, reference + 5e-7)
+    np.testing.assert_array_equal(result, reference + 5e-9)
 
 
 def test_retained_prefix_is_limited_to_what_every_chosen_accelerator_reproduced(monkeypatch):
@@ -235,6 +236,16 @@ def test_nonfinite_pattern_mismatch_fails_parity_even_with_tiny_finite_error():
     reference = np.array([0.0, -np.inf, -1.0])
     assert not models._pilot_parity(reference, np.array([0.0, np.nan, -1.0]))["passed"]
     assert models._pilot_parity(reference, reference.copy())["passed"]
+
+
+@pytest.mark.parametrize(("delta", "admitted"), [(4.2e-9, True), (2e-8, False), (5e-7, False)])
+def test_pilot_rejects_likelihood_drift_large_enough_to_disturb_adaptation(delta, admitted):
+    reference = np.array([0.0, -1.0, -np.inf])
+    perturbed = reference + np.array([delta, -delta, 0.0])
+    parity = models._pilot_parity(reference, perturbed)
+    assert parity["same_nonfinite_pattern"], parity
+    assert parity["max_abs_lnL_difference"] == pytest.approx(delta, abs=1e-15), parity
+    assert parity["passed"] is admitted, f"expected admitted={admitted} at {delta:g} nat, got {parity}"
 
 
 def test_draws_that_underflow_relative_to_the_maximum_do_not_decide_parity():

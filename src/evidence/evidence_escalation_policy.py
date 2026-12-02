@@ -16,7 +16,7 @@ from trex.evidence.evidence_escalation_calls import (
     _scenario_name,
 )
 from trex.evidence.mc_scenario import MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
-from trex.evidence.mc_target import _period_weighted_evidences
+from trex.evidence.mc_target import _period_weighted_evidences, prior_unsupported_scenarios
 from trex.evidence.nested_controls import (
     NestedEvidenceUnavailableError,
     _STOP_REASON_EVIDENCE_TOLERANCE,
@@ -140,7 +140,8 @@ def residual_could_flip_decision(
     """Whether sub-floor scenarios can flip C1/C2; zero sampled mass is unbounded."""
     values = _period_weighted_evidences(lnZ, period_days)
     probs, status = _normalize_probabilities(values)
-    failures = _failing_indices(lnZ, ess)
+    unsupported = set(prior_unsupported_scenarios(period_days, len(lnZ)))
+    failures = [index for index in _failing_indices(lnZ, ess) if index not in unsupported]
     if not failures:
         return False
     if status != "ok":
@@ -169,9 +170,11 @@ def stage_scenarios(
 ) -> list:
     """Sub-floor scenarios close enough to the best evidence for an ESS 1 error to matter."""
     values = _period_weighted_evidences(lnZ, period_days)
+    unsupported = set(prior_unsupported_scenarios(period_days, len(values)))
     finite = values[np.isfinite(values)]
+    failing = [index for index in _failing_indices(values, ess) if index not in unsupported]
     if finite.size == 0:
-        return [index for index in _failing_indices(values, ess) if np.isneginf(values[index])]
+        return [index for index in failing if np.isneginf(values[index])]
     floor = float(np.max(finite)) - _STAGE_MARGIN_NATS
-    return [index for index in _failing_indices(values, ess)
+    return [index for index in failing
             if np.isneginf(values[index]) or values[index] >= floor]

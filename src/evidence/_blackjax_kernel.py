@@ -34,6 +34,7 @@ from trex.evidence._blackjax_types import (
     SLICE_MAX_SHRINKAGE,
     CheckedSliceInfo,
 )
+from trex.evidence.nested_controls import _NATIVE_UNIT_LIKELIHOOD_VERSION
 
 # Historical name imported by the standalone profile/replay tests.
 _SLICE_CALL_BOUND = SLICE_CALL_BOUND
@@ -330,9 +331,8 @@ class NativeNestedKernel:
                 raise ValueError("BlackJAX recovery requires an explicit integrand identity")
             from trex.evidence.nested_checkpoint import checkpoint_identity as bind_identity
 
-            # Opt-in execution policies enter the identity only when they differ
-            # from the defaults, so an all-default checkpoint stays compatible
-            # while a policy change can never resume another policy's state.
+            # Within a likelihood revision, only nondefault execution policies
+            # need to distinguish checkpoints.
             policy = [self.direction_metric] if self.direction_metric != "fixed-isotropic" else []
             if self.batched_initialization:
                 policy.append(("batched-initialization", self.initialization_block))
@@ -342,7 +342,7 @@ class NativeNestedKernel:
                 str(models.jax.random.key_impl(key)), evidence_tolerance, max_likelihood_calls, random_seed,
                 self.shape, self.num_delete, self.num_inner_steps, self.batched,
                 version("blackjax"), version("jax"), version("jaxlib"), self.integrand.device.platform,
-                self.integrand.device.device_kind, *policy))
+                self.integrand.device.device_kind, _NATIVE_UNIT_LIKELIHOOD_VERSION, *policy))
         # Explicit placement, including keys and budget scalars; no host-likelihood fallback.
         with models.jax.default_device(self.integrand.device):
             return _integrate_positions(self, values.copy(), key, float(evidence_tolerance),

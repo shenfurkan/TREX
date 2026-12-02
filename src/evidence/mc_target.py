@@ -10,7 +10,11 @@ from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
 from trex.models.flux_calibration import renorm_flux_to_host
 from trex.populations.companion_priors import companion_population_frequency
-from trex.populations.priors import scenario_period_log_prior
+from trex.populations.priors import (
+    PERIOD_PRIOR_MAX_DAYS,
+    PERIOD_PRIOR_MIN_DAYS,
+    scenario_period_log_prior,
+)
 from trex.runtime.progress import emit_progress
 from trex.stellar.stellar_relations import stellar_relations
 from trex.evidence.joint_observations import require_joint_stellar_light
@@ -83,6 +87,41 @@ def scenario_period_log_priors(period_days: float, count: int) -> np.ndarray:
             categories[key] = scenario_period_log_prior(period_days, planet=is_planet, use_2xP=use_2xP)
         values[index] = categories[key]
     return values
+
+
+def _scenario_prior_category(index: int) -> tuple[bool, bool]:
+    """Return ``(is_planet, use_2xP)`` for one scenario index."""
+    if index < N_TARGET_SCENARIOS:
+        spec = TARGET_SCENARIO_SPECS[index]
+        return bool(spec[0]), bool(spec[2])
+    offset = (index - N_TARGET_SCENARIOS) % N_NEIGHBOR_SCENARIOS
+    return offset == 0, offset == 2
+
+
+def prior_unsupported_scenarios(period_days: Optional[float], count: int) -> Dict[int, str]:
+    """Scenarios whose G21 period prior density is exactly zero, with the reason.
+
+    The G21 Sect. 2.4.1 density is normalized over 0.1-50 d, and a ``2 P_orb``
+    scenario takes the prior at that doubled model period. A model period
+    outside that support therefore has zero prior mass: it is prior-unsupported,
+    not an evaluated scenario whose sampled likelihood happened to be zero.
+    No retained extension covers a longer period, so the support is not padded.
+    """
+    if period_days is None:
+        return {}
+    period_days = _validate_scalar(period_days, "period_days", positive=True)
+    reasons: Dict[int, str] = {}
+    for index in range(count):
+        is_planet, use_2xP = _scenario_prior_category(index)
+        if scenario_period_log_prior(period_days, planet=is_planet, use_2xP=use_2xP) != -math.inf:
+            continue
+        model_period = period_days * (2.0 if use_2xP else 1.0)
+        reasons[index] = (
+            "G21 2021, AJ 161, 24, Sect. 2.4.1 period prior density is zero at "
+            "model period {0:.12g} d (support {1:g}-{2:g} d)".format(
+                model_period, PERIOD_PRIOR_MIN_DAYS, PERIOD_PRIOR_MAX_DAYS)
+        )
+    return reasons
 
 
 def _period_weighted_evidences(lnZ: np.ndarray, period_days: Optional[float]) -> np.ndarray:
@@ -209,9 +248,25 @@ def resolved_neighbor_host(
             "resolved neighbor {0} has an invalid aperture flux fraction".format(index)
         )
     require_joint_stellar_light(joint_observations, stellar_light)
+    fraction_basis = "point"
     if joint_observations is None:
-        if neighbor_fraction == 0.0 or observed_depth_fraction > neighbor_fraction:
+        # A colorless neighbour's point Eq. (2) share can be smaller than its
+        # Eq. (1) colour-domain bright-end share. Excluding it on the point
+        # comparison would make a possible host vanish and can force NFPP=0;
+        # admit it only up to the recorded domain bound, and use that bound as
+        # the conservative host normalization when the point share cannot
+        # supply the observed depth. A host whose bound is also below the
+        # depth stays excluded.
+        capability_fraction = neighbor_fraction
+        upper_raw = neighbor.get("aperture_flux_fraction_upper_95")
+        if (isinstance(upper_raw, (int, float)) and not isinstance(upper_raw, bool)
+                and math.isfinite(float(upper_raw)) and 0.0 <= float(upper_raw) <= 1.0):
+            capability_fraction = max(capability_fraction, float(upper_raw))
+        if capability_fraction == 0.0 or observed_depth_fraction > capability_fraction:
             return None
+        if observed_depth_fraction > neighbor_fraction:
+            neighbor_fraction = capability_fraction
+            fraction_basis = "stassun-eq1-colour-domain-upper-bound"
     else:
         neighbor_fraction = joint_observations.proposal_fraction(neighbor.get("source_id", index))
     composition_context = neighbor_metallicity_context(neighbor, target_feh, physical_light=stellar_light is not None)
@@ -287,7 +342,10 @@ def resolved_neighbor_host(
         "u1": float(host_u1_n[0]),
         "u2": float(host_u2_n[0]),
         "aperture_flux_fraction": neighbor_fraction,
+        "aperture_flux_fraction_basis": fraction_basis,
         "log_prior": float(neighbor_log_prior),
+        **({"aperture_flux_fraction_limitation": neighbor["aperture_flux_fraction_limitation"]}
+           if neighbor.get("aperture_flux_fraction_limitation") else {}),
         "target_feh": neighbor_feh,
         **composition_context,
         # Carried for reporting only: the evidence calculation keeps this
@@ -404,8 +462,11 @@ def calc_target_evidences(
 
     Returns:
         (lnZ, status): lnZ array of shape (n_scenarios,). Status is
-        ``unresolved-numerical`` for supported likelihood failures, or ``ok``
-        for completed sampling; ``ok`` does not certify estimator convergence.
+        ``unresolved-numerical`` for supported likelihood failures,
+        ``prior-unsupported`` when any scenario's G21 period prior has zero
+        density, or ``ok`` for completed sampling; ``ok`` does not certify
+        estimator convergence. The status depends on the evaluated scientific
+        state, not on whether ``representative_fit_out`` was supplied.
         A family retired for a missing input (parallax, population, host
         metallicity) keeps ``-inf`` evidence. With ``representative_fit_out``,
         the per-scenario record identifies the missing input and the report
@@ -484,10 +545,23 @@ def calc_target_evidences(
         n_scenarios += len(nearby_stars) * N_NEIGHBOR_SCENARIOS
     # A missing-input gate must not shift another scenario's random draws.
     scenario_seeds = np.random.SeedSequence(random_seed).spawn(n_scenarios)
+    # A zero period-prior density is structural, not a sampled zero. Deciding it
+    # before any restore/sampling keeps an older checkpoint from reviving it.
+    prior_unsupported = prior_unsupported_scenarios(period_days, n_scenarios)
 
     lnZ = np.full(n_scenarios, -np.inf)
     numerical_failure = False
     unreported_retirement = False
+    # Preparation can overlap the previous scenario. Publish whole groups in
+    # traversal order, including host setup and scenarios read from recovery.
+    ldc_event_groups: list[list] = []
+
+    def scenario_ldc_events():
+        if ldc_provenance is None:
+            return [] if initial_mc_recovery is not None else None
+        events: list = []
+        ldc_event_groups.append(events)
+        return events
 
     def restore(index):
         nonlocal numerical_failure
@@ -504,7 +578,7 @@ def calc_target_evidences(
         if representative_fit_out is not None:
             representative_fit_out[index] = saved["fit"]
         if ldc_provenance is not None:
-            ldc_provenance.extend(saved["ldc"])
+            ldc_event_groups.append(saved["ldc"])
         numerical_failure |= bool(saved["fit"].get("unresolved_numerical_failures"))
         return True
 
@@ -534,8 +608,6 @@ def calc_target_evidences(
                     index, lnZ=float(lnZ[index]), ess=ess, state=state, fallback=fallback, fit=fit_record,
                     centres=centres or [], ldc=events or [],
                 )
-                if ldc_provenance is not None:
-                    ldc_provenance.extend(events or [])
 
     def check_deadline():
         if initial_mc_recovery is not None:
@@ -612,11 +684,20 @@ def calc_target_evidences(
     overlap = mc_scenario._ScenarioOverlap()
     try:
         for idx, (is_pl, is_eb, x2p, cih, cfr, flat, lnp_c, bound, background) in enumerate(TARGET_SCENARIO_SPECS):
+            scenario_name = _SCENARIO_NAMES.get(idx, str(idx))
+            host_is_secondary = bool(cih or bound == "secondary" or background == "background")
+            if idx in prior_unsupported:
+                if representative_fit_out is not None:
+                    representative_fit_out[idx] = _unevaluated_scenario_record(
+                        idx, scenario_name, scenario_name, target_id_str, None,
+                        "prior-unsupported", is_pl, is_eb, x2p, host_is_secondary,
+                        period_days,
+                    )
+                    representative_fit_out[idx]["reason"] = prior_unsupported[idx]
+                continue
             if restore(idx):
                 continue
             check_deadline()
-            scenario_name = _SCENARIO_NAMES.get(idx, str(idx))
-            host_is_secondary = bool(cih or bound == "secondary" or background == "background")
             emit_progress(
                 progress_callback,
                 f"Scenario {scenario_name}",
@@ -669,7 +750,7 @@ def calc_target_evidences(
             scenario_fallback: list = []
             scenario_fit: list = []
             scenario_centres: list = []
-            scenario_events = [] if initial_mc_recovery is not None else ldc_provenance
+            scenario_events = scenario_ldc_events()
             call = partial(
                 mc_scenario._eval_scenario,
                 time, target_flux, target_sigma, period_days, M_s_Msun, R_s_Rsun,
@@ -742,15 +823,21 @@ def calc_target_evidences(
                 base = N_TARGET_SCENARIOS + ni * N_NEIGHBOR_SCENARIOS
                 neighbor_source_id = str(neighbor.get("source_id", ni))
                 host = resolved_neighbor_host(
-                    neighbor, target_feh, ni, observed_depth_fraction, ldc_provenance,
+                    neighbor, target_feh, ni, observed_depth_fraction,
+                    scenario_ldc_events() if ldc_provenance is not None else None,
                     **({"stellar_light": stellar_light} if stellar_light is not None else {}),
                     **({"joint_observations": joint_observations} if joint_observations is not None else {}),
                 )
                 if host is None:
+                    capability_fraction = float(neighbor["aperture_flux_fraction"])
+                    upper_raw = neighbor.get("aperture_flux_fraction_upper_95")
+                    if (isinstance(upper_raw, (int, float)) and not isinstance(upper_raw, bool)
+                            and math.isfinite(float(upper_raw)) and 0.0 <= float(upper_raw) <= 1.0):
+                        capability_fraction = max(capability_fraction, float(upper_raw))
                     missing_metallicity = (
                         stellar_light is None and target_feh is None
-                        and float(neighbor["aperture_flux_fraction"]) > 0.0
-                        and observed_depth_fraction <= float(neighbor["aperture_flux_fraction"])
+                        and capability_fraction > 0.0
+                        and observed_depth_fraction <= capability_fraction
                     )
                     if representative_fit_out is not None:
                         for local in range(N_NEIGHBOR_SCENARIOS):
@@ -778,6 +865,16 @@ def calc_target_evidences(
                     is_eb = not is_pl
                     x2p = (local == 2)
                     si = base + local
+                    if si in prior_unsupported:
+                        if representative_fit_out is not None:
+                            representative_fit_out[si] = _unevaluated_scenario_record(
+                                si, NEIGHBOR_SCENARIO_NAMES[local],
+                                _SCENARIO_NAMES.get(si, "N{0}".format(si)),
+                                neighbor_source_id, ni, "prior-unsupported",
+                                is_pl, is_eb, x2p, False, period_days,
+                            )
+                            representative_fit_out[si]["reason"] = prior_unsupported[si]
+                        continue
                     if restore(si):
                         continue
                     check_deadline()
@@ -789,7 +886,7 @@ def calc_target_evidences(
                     neighbor_fallback: list = []
                     neighbor_fit: list = []
                     neighbor_centres: list = []
-                    neighbor_events = [] if initial_mc_recovery is not None else ldc_provenance
+                    neighbor_events = scenario_ldc_events()
                     neighbor_ldc = (_NeighborLdcEvents(neighbor_events, ni, neighbor_source_id,
                                                       NEIGHBOR_SCENARIO_NAMES[local])
                                     if neighbor_events is not None else None)
@@ -840,6 +937,10 @@ def calc_target_evidences(
                                 source_id=str(host.get("source_id", neighbor_source_id)),
                                 neighbor_index=ni,
                                 aperture_flux_fraction=float(neighbor_fraction),
+                                aperture_flux_fraction_basis=host.get("aperture_flux_fraction_basis"),
+                                **({"aperture_flux_fraction_limitation":
+                                    host["aperture_flux_fraction_limitation"]}
+                                   if host.get("aperture_flux_fraction_limitation") else {}),
                                 neighbor_log_prior=float(neighbor_log_prior),
                                 metallicity_provenance=host["metallicity_provenance"],
                                 metallicity_unavailable_reason=host["metallicity_unavailable_reason"],
@@ -862,6 +963,9 @@ def calc_target_evidences(
             overlap.wait()
         finally:
             overlap.close()
+            if ldc_provenance is not None:
+                for events in ldc_event_groups:
+                    ldc_provenance.extend(events)
 
     # Every scenario index has now been decided, so report the real terminal
     # count: without this the last update would sit one short of the total and
@@ -869,5 +973,10 @@ def calc_target_evidences(
     emit_progress(
         progress_callback, "Scenario evaluation complete", done=n_scenarios, total=n_scenarios
     )
-    status = "unresolved-numerical" if numerical_failure else "unavailable" if unreported_retirement else "ok"
+    status = (
+        "unresolved-numerical" if numerical_failure
+        else "unavailable" if unreported_retirement
+        else "prior-unsupported" if prior_unsupported
+        else "ok"
+    )
     return lnZ, status

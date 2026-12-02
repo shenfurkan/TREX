@@ -36,37 +36,37 @@ def _time_grid():
     return np.linspace(-1.5 * PERIOD_DAYS, 1.5 * PERIOD_DAYS, 3001)
 
 
-def test_pair_separations_split_one_geometry_into_two_frames():
-    from trex.accelerators import _jax_orbits
-    from trex.accelerators._jax_models import jnp
-
-    time = _time_grid()
-    d, front = _jax_orbits._sky_geometry(
-        jnp.asarray(time), PERIOD_DAYS, A_RS, INC, ECC, ARGP, 0.0)
-    primary, secondary = _jax_orbits._pair_occultation_separations(d, front, K)
-
-    front = np.asarray(front)
-    d = np.asarray(d)
-    primary, secondary = np.asarray(primary), np.asarray(secondary)
-    assert front.any() and (~front).any(), "fixture must cross both sides"
-    np.testing.assert_allclose(primary[front], d[front], rtol=0.0, atol=0.0)
-    np.testing.assert_allclose(secondary[~front], d[~front] / K, rtol=0.0, atol=1e-13)
-    assert np.isinf(primary[~front]).all()
-    assert np.isinf(secondary[front]).all()
-    assert np.isfinite(d).all()
-
-
-def test_explicit_companion_frame_orbit_matches_the_pair_separation():
+def test_pair_delta_splits_one_geometry_into_two_discs():
     from trex.accelerators import _jax_orbits
     from trex.accelerators._jax_models import core_limb_dark, jnp
-    from trex.evidence._jax_unit_integrand import _quadratic_disc_flux
 
     time = _time_grid()
     d, front = _jax_orbits._sky_geometry(
         jnp.asarray(time), PERIOD_DAYS, A_RS, INC, ECC, ARGP, 0.0)
-    _primary, secondary = _jax_orbits._pair_occultation_separations(d, front, K)
-    shared = np.asarray(1.0 + core_limb_dark(
-        jnp.asarray(U_COMPANION), secondary, 1.0 / K))
+    primary_u, secondary_u = jnp.asarray(U_HOST), jnp.asarray(U_COMPANION)
+    primary, secondary = _jax_orbits._quadratic_pair_delta(
+        d, K, primary_u, secondary_u, front, disc_kernel=core_limb_dark)
+    expected_primary = core_limb_dark(primary_u, jnp.where(front, d, jnp.inf), K)
+    expected_secondary = core_limb_dark(secondary_u, jnp.where(front, jnp.inf, d / K), 1.0 / K)
+    minima = (float(expected_primary.min()), float(expected_secondary.min()))
+    assert all(delta < 0.0 for delta in minima), f"expected an eclipse of each disc, got minimum deltas {minima}"
+    np.testing.assert_allclose(primary, expected_primary, rtol=0.0, atol=1e-14,
+                               err_msg="primary delta must match a separate host-disc evaluation")
+    np.testing.assert_allclose(secondary, expected_secondary, rtol=0.0, atol=1e-14,
+                               err_msg="secondary delta must match a separate companion-disc evaluation")
+
+
+def test_explicit_companion_frame_orbit_matches_the_pair_delta():
+    from trex.accelerators import _jax_orbits
+    from trex.accelerators._jax_models import jnp
+    from trex.evidence._jax_unit_integrand import _quadratic_disc_flux, _quadratic_flux_delta
+
+    time = _time_grid()
+    d, front = _jax_orbits._sky_geometry(
+        jnp.asarray(time), PERIOD_DAYS, A_RS, INC, ECC, ARGP, 0.0)
+    _, secondary = _jax_orbits._quadratic_pair_delta(
+        d, K, jnp.asarray(U_HOST), jnp.asarray(U_COMPANION), front, disc_kernel=_quadratic_flux_delta)
+    shared = np.asarray(1.0 + secondary)
 
     phase = float(_jax_orbits._jax_secondary_eclipse_phase(
         jnp.asarray(ECC), jnp.asarray(ARGP)))
@@ -81,8 +81,9 @@ def test_explicit_companion_frame_orbit_matches_the_pair_separation():
 
 
 def test_primary_and_secondary_use_their_own_limb_darkening_coefficients():
-    from trex.accelerators._jax_models import core_limb_dark, jnp
+    from trex.accelerators._jax_models import jnp
     from trex.evidence._jax_unit_integrand import _disc_flux
+    from trex.models.transit_flux import quadratic_limb_dark_flux
 
     # Conjunction separations inside contact, with the front/back flags chosen
     # so each member is the occultor in its own frame. The secondary separation
@@ -93,11 +94,10 @@ def test_primary_and_secondary_use_their_own_limb_darkening_coefficients():
     primary = _disc_flux(primary_separation, K, jnp.asarray(U_HOST), True)
     secondary = _disc_flux(secondary_separation, 1.0 / K, jnp.asarray(U_COMPANION), True)
     np.testing.assert_allclose(
-        float(primary), float(1.0 + core_limb_dark(jnp.asarray(U_HOST), primary_separation, K)),
+        float(primary), quadratic_limb_dark_flux(np.asarray(primary_separation), K, *U_HOST),
         rtol=0.0, atol=1e-15)
     np.testing.assert_allclose(
-        float(secondary), float(1.0 + core_limb_dark(
-            jnp.asarray(U_COMPANION), secondary_separation, 1.0 / K)),
+        float(secondary), quadratic_limb_dark_flux(np.asarray(secondary_separation), 1.0 / K, *U_COMPANION),
         rtol=0.0, atol=1e-15)
     # Swapping the coefficient sets changes each partial-overlap deficit, so the
     # per-member assignment above is observable rather than assumed.

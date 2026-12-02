@@ -1,8 +1,4 @@
-"""Opt-in analytic quadratic limb-darkening occultation flux in float64 JAX.
-
-Candidate for the accelerators layer. Nothing in TREX imports it, no
-environment variable selects it and no default changes, so every existing
-result stands until adoption is decided on numerical evidence.
+"""Analytic quadratic limb-darkening occultation flux in float64 JAX.
 
 Conventions
 -----------
@@ -11,8 +7,7 @@ radiative law ``I(mu) = 1 - u1 (1 - mu) - u2 (1 - mu)^2`` with
 ``mu = sqrt(1 - r^2)``. Separations and radii are in units of the occulted
 star's radius. ``quadratic_disc_flux`` returns the flux deficit ``F - 1`` for
 the flux normalized to the unobscured star, so a transit is negative; this is
-the sign contract of ``jaxoplanet.core.limb_dark.light_curve``, the kernel this
-module is a candidate to replace.
+the sign convention used by TREX's occultation kernels.
 
 Sources
 -------
@@ -24,19 +19,14 @@ Sources
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Tuple
 
-import jax
-
-# TREX evaluates every numerical path in float64. The flag must precede the
-# array-API import so nothing is traced in float32 first.
-jax.config.update("jax_enable_x64", True)
-
-import jax.numpy as jnp  # noqa: E402
+from trex.accelerators._jax_runtime import jax, jnp
 
 __all__ = ["cel", "quadratic_disc_flux"]
 
-# Unrolled AGM budget of ``cel``. See its docstring for the a-priori argument:
+# AGM budget of ``cel``. See its docstring for the a-priori argument:
 # nine steps escape the smallest positive float64 complementary modulus, six
 # further quadratic steps take the relative gap below 1e-16, and three extra
 # steps absorb the rounding those inequalities neglect.
@@ -44,13 +34,18 @@ _CEL_STEPS = 18
 _CEL_RELATIVE_GAP = 1.0e-15
 
 
+@partial(jax.jit, static_argnames=("n_steps",))
 def _cel_with_steps(kc, p, a, b, n_steps: int):
     """Bulirsch's ``cel`` with an explicit AGM budget; see :func:`cel`.
 
-    ``n_steps`` is the number of unrolled AGM steps actually taken. The public
-    entry point fixes it at ``_CEL_STEPS``; the tests double it to measure
-    self-convergence. The first step whose relative gap meets
-    ``_CEL_RELATIVE_GAP`` is kept, so extra steps cost arithmetic only.
+    ``n_steps`` caps the number of AGM steps. The public entry point fixes it
+    at ``_CEL_STEPS``; the tests double it to measure self-convergence. The
+    first step whose relative gap meets ``_CEL_RELATIVE_GAP`` is the retained
+    result, and the loop leaves as soon as every element has reached it: the
+    remaining steps cannot change a retained candidate, while a 1e6-draw batch
+    otherwise pays the full budget on elements that converged in the first few
+    steps. ``n_steps`` stays as the termination bound for an input the budget
+    itself cannot resolve.
     """
     dtype = jnp.float64
     kc = jnp.asarray(kc, dtype=dtype)
@@ -66,16 +61,14 @@ def _cel_with_steps(kc, p, a, b, n_steps: int):
         & (kc > 0.0) & (kc <= 1.0) & (p > 0.0)
     )
 
-    scale = jnp.sqrt(jnp.where(p > 0.0, p, 1.0))
-    current = a
-    weight = b / scale
-    arithmetic = jnp.ones_like(kc)
-    product = jnp.where(valid, kc, 1.0)
     modulus = jnp.where(valid, kc, 1.0)
-    result = jnp.full_like(kc, jnp.nan)
-    done = jnp.zeros_like(kc, dtype=bool)
+    scale = jnp.broadcast_to(jnp.sqrt(jnp.where(p > 0.0, p, 1.0)), modulus.shape)
+    initial = (jnp.broadcast_to(a, modulus.shape), b / scale, scale, jnp.ones_like(modulus),
+               modulus, modulus, jnp.full_like(modulus, jnp.nan), jnp.zeros_like(modulus, dtype=bool),
+               jnp.asarray(0, dtype=jnp.int32))
 
-    for _ in range(n_steps):
+    def duplicate(state):
+        current, weight, scale, arithmetic, product, modulus, result, done, steps = state
         previous = current
         current = weight / scale + current
         ratio = product / scale
@@ -91,7 +84,15 @@ def _cel_with_steps(kc, p, a, b, n_steps: int):
         done = done | converged
         modulus = 2.0 * jnp.sqrt(product)
         product = modulus * arithmetic
+        return current, weight, scale, arithmetic, product, modulus, result, done, steps + 1
 
+    def unresolved(state):
+        # An element that already retained its candidate is finished whatever
+        # the remaining steps would compute; the step bound keeps termination.
+        return jnp.logical_not(jnp.all(state[7])) & (state[8] < n_steps)
+
+    # A compact loop keeps the several moments in an inlined scenario kernel compilable.
+    *_, result, _done, _steps = jax.lax.while_loop(unresolved, duplicate, initial)
     return jnp.where(valid, result, jnp.nan)
 
 
@@ -109,8 +110,7 @@ def cel(kc, p, a, b):
     with ``kc`` the complementary modulus and ``p`` the integral's parameter
     (Bulirsch 1969, Numer. Math. 13, 266, DOI 10.1007/BF02165405, Sections 1-2;
     the recurrences below are his published arithmetic-geometric-mean
-    algorithm, transcribed branch-free with ``jnp.where`` and a fixed unrolled
-    step count, no trigonometric function and no ``while_loop``).
+    algorithm with a fixed loop count and no data-dependent exit).
 
     Special cases used by callers: ``cel(kc, 1, 1, 1) = K(k)`` and
     ``cel(kc, 1, 1, kc^2) = E(k)`` with ``k^2 = 1 - kc^2``, and
@@ -128,9 +128,9 @@ def cel(kc, p, a, b):
     integral itself is ~1e161; ``quadratic_disc_flux`` always calls ``cel``
     with ``p >= 1``.
 
-    Cost and accuracy: the AGM is run for at most ``_CEL_STEPS`` = 18
-    unrolled steps, which is fixed rather than data-dependent so the kernel
-    traces and compiles once. Over the whole positive float64 domain the
+    Cost and accuracy: the AGM is run for at most ``_CEL_STEPS`` = 18 steps
+    per lane and leaves as soon as every lane has retained its first converged
+    candidate. Over the whole positive float64 domain the
     complementary modulus obeys ``kc' = 2 sqrt(kc * em) >= 2 sqrt(kc)`` because
     the mean ``em`` starts at 1 and only grows, i.e.
     ``log2 kc' >= 1 + log2 kc / 2``. From the smallest positive float64
@@ -145,6 +145,7 @@ def cel(kc, p, a, b):
     return _cel_with_steps(kc, p, a, b, _CEL_STEPS)
 
 
+@jax.jit
 def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """Quadratic limb-darkened occultation of a star by an opaque disk.
 
@@ -244,7 +245,9 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
     Heaviside term, i.e. under which the flux is continuous across ``z = p``.
     The case XI row ``(lambda, eta) = (1, 1)`` is not used: the exact ``-1.0``
     of full coverage comes from the short circuit, and the closed form itself
-    reaches ``-1.0`` at that boundary with ``eta = 1/2``.
+    reaches ``-1.0`` at that boundary with ``eta = 1/2``. Near contact the
+    factorizations and full-coverage guard mirror the scalar reference in
+    ``trex.models.transit_flux``.
 
     The tangent rows are evaluated in closed form rather than as the limiting
     elliptic expressions: at ``z = 1 - p`` with ``p < 1`` the sum
@@ -253,11 +256,9 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
     vanishes; the ``p > 1/2`` continuation is fixed by continuity at
     ``p = 1/2`` and ``p = 1``), and at ``z = p`` the sum equals ``lambda4``,
     the case VI constant or ``lambda3`` for ``p < 1/2``, ``p == 1/2`` and
-    ``p > 1/2`` respectively, with ``eta2``, ``3/32`` or ``eta1``. Points within
-    one float64 step of those rows are still evaluated by the neighbouring
-    closed form, whose log-divergent terms cancel there: the value stays finite
-    and its accuracy degrades smoothly towards the row value rather than
-    jumping or returning NaN.
+    ``p > 1/2`` respectively, with ``eta2``, ``3/32`` or ``eta1``. The exact
+    limits are also used within the scalar reference's 1e-14 contact guard
+    because the generic formula is singular there after rounding.
 
     No custom JVP is registered: TREX has no gradient use for this kernel.
     """
@@ -276,131 +277,85 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
     z = jnp.abs(separation)
     p = jnp.where(valid, radius_ratio, 1.0)
 
-    a = jnp.square(z - p)
-    b = jnp.square(z + p)
-    q = jnp.square(p) - jnp.square(z)
-    one_minus_a = 1.0 - a
-
+    gap = z - p
+    a, b, p2 = gap**2, (z + p)**2, p**2
+    b_minus_one = (z - (1.0 - p)) * (z + p + 1.0)
+    one_minus_a = ((p + 1.0) - z) * (z - (p - 1.0))
+    q = -gap * (p + z)
     outside = z >= 1.0 + p
-    # ``b <= 1`` with ``p >= 1`` is full coverage within rounding of the
-    # ``z = p - 1`` row (e.g. ``p = 1``, ``z < 1e-16``); there both elliptic
-    # moduli below round to zero and ``cel`` would return NaN.
-    complete = (p >= 1.0) & ((z <= p - 1.0) | (b <= 1.0))
+    # Match the scalar full-coverage limit at float64 conjunction residue.
+    complete = (p >= 1.0) & (z <= p - 1.0 + 1e-12)
     concentric = (z == 0.0) & (p < 1.0)
 
-    # Safe denominators: every quantity below is discarded where these vanish
-    # (z = 0, z = p, z = 1 +- p), but keeping them finite keeps the traced
-    # unselected branches free of inf/NaN.
-    span = jnp.where(b > a, b - a, 1.0)
+    # Factored contact distances retain the small gaps lost in 1 - a or b - 1.
+    span = jnp.where(z * p > 0.0, 4.0 * z * p, 1.0)
     body_radius2 = jnp.where(a > 0.0, a, 1.0)
     one_minus_a_safe = jnp.where(one_minus_a > 0.0, one_minus_a, 1.0)
-    z_safe = jnp.where(z > 0.0, z, 1.0)
-    zp_safe = jnp.where(z * p > 0.0, z * p, 1.0)
-
-    kc_limb = jnp.sqrt(jnp.clip((b - 1.0) / span, 0.0, 1.0))
-    kc_body = jnp.sqrt(jnp.clip((1.0 - b) / one_minus_a_safe, 0.0, 1.0))
-
-    k_limb = cel(kc_limb, 1.0, 1.0, 1.0)
-    e_limb = cel(kc_limb, 1.0, 1.0, kc_limb * kc_limb)
-    pi_limb = cel(kc_limb, 1.0 / body_radius2, 1.0, 1.0)
-
-    k_body = cel(kc_body, 1.0, 1.0, 1.0)
-    e_body = cel(kc_body, 1.0, 1.0, kc_body * kc_body)
-    pi_body = cel(kc_body, b / body_radius2, 1.0, 1.0)
-
-    lambda1 = (
-        ((1.0 - b) * (2.0 * b + a - 3.0) - 3.0 * q * (b - 2.0)) * k_limb
-        + 4.0 * z * p * (jnp.square(z) + 7.0 * jnp.square(p) - 4.0) * e_limb
-        - 3.0 * (q / body_radius2) * pi_limb
-    ) / (9.0 * jnp.pi * jnp.sqrt(zp_safe))
-
+    limb = z > 1.0 - p
+    kc2 = jnp.clip(jnp.where(limb, b_minus_one / span, -b_minus_one / one_minus_a_safe), 0.0, 1.0)
+    kc = jnp.sqrt(kc2)
+    k = cel(kc, 1.0, 1.0, 1.0)
+    moment = cel(kc, 1.0, 1.0, jnp.where(limb, 0.0, kc2))
+    pi = cel(kc, jnp.where(limb, 1.0, b) / body_radius2, 1.0, jnp.where(limb, 0.0, 1.0))
+    gap_safe = jnp.where(gap != 0.0, gap, 1.0)
+    # The scalar rearrangement cancels the divergent K and Pi terms analytically.
+    lambda1 = one_minus_a * (
+        b_minus_one * (2.0 * moment - k)
+        + (3.0 * q - 2.0 * one_minus_a) * moment + 3.0 * (z + p) / gap_safe * pi
+    ) / (9.0 * jnp.pi * jnp.sqrt(span / 4.0))
     lambda2 = 2.0 / (9.0 * jnp.pi * jnp.sqrt(one_minus_a_safe)) * (
-        (1.0 - 5.0 * jnp.square(z) + jnp.square(p) + jnp.square(q)) * k_body
-        + one_minus_a * (jnp.square(z) + 7.0 * jnp.square(p) - 4.0) * e_body
-        - 3.0 * (q / body_radius2) * pi_body
+        (1.0 - 5.0 * z**2 + p2 + q**2) * k
+        + one_minus_a * (z**2 + 7.0 * p2 - 4.0) * moment
+        - 3.0 * (q / body_radius2) * pi
     )
 
-    # Tangent rows: z = p (cases V, VI, VII) and z = 1 - p (case IV).
-    modulus_body = 2.0 * p
-    kc_tangent_body = jnp.sqrt(jnp.clip(1.0 - modulus_body * modulus_body, 0.0, 1.0))
-    lambda4 = 1.0 / 3.0 + 2.0 / (9.0 * jnp.pi) * (
-        4.0 * (2.0 * jnp.square(p) - 1.0)
-        * cel(kc_tangent_body, 1.0, 1.0, kc_tangent_body * kc_tangent_body)
-        + (1.0 - 4.0 * jnp.square(p)) * cel(kc_tangent_body, 1.0, 1.0, 1.0)
-    )
-
-    modulus_limb = 1.0 / (2.0 * p)
-    kc_tangent_limb = jnp.sqrt(jnp.clip(1.0 - modulus_limb * modulus_limb, 0.0, 1.0))
-    lambda3 = (
-        1.0 / 3.0
-        + 16.0 * p / (9.0 * jnp.pi) * (2.0 * jnp.square(p) - 1.0)
-        * cel(kc_tangent_limb, 1.0, 1.0, kc_tangent_limb * kc_tangent_limb)
-        - (1.0 - 4.0 * jnp.square(p)) * (3.0 - 8.0 * jnp.square(p))
-        * cel(kc_tangent_limb, 1.0, 1.0, 1.0) / (9.0 * jnp.pi * p)
-    )
-
+    # The finite contact formula avoids assigning a zero modulus to a CEL call.
+    small = p < 0.5
+    modulus = jnp.where(small, 2.0 * p, 0.5 / p)
+    m = modulus**2
+    tangent = cel(jnp.sqrt((1.0 - modulus) * (1.0 + modulus)), 1.0,
+                  jnp.where(small, m - 3.0, 1.0 - 3.0 * m),
+                  jnp.where(small, (1.0 - m) * (2.0 * m - 3.0), m - 1.0))
+    lambda_tangent = jnp.where(p == 0.5, 1.0 / 3.0 - 4.0 / (9.0 * jnp.pi),
+                               1.0 / 3.0 + jnp.where(small, 2.0, 4.0 * p) * tangent / (9.0 * jnp.pi))
     lambda5 = (
         2.0 / (3.0 * jnp.pi) * jnp.arccos(jnp.clip(1.0 - 2.0 * p, -1.0, 1.0))
         - 4.0 / (9.0 * jnp.pi) * jnp.sqrt(jnp.maximum(p * (1.0 - p), 0.0))
-        * (3.0 + 2.0 * p - 8.0 * jnp.square(p))
+        * (3.0 + 2.0 * p - 8.0 * p2)
     )
-    lambda6 = -(2.0 / 3.0) * jnp.power(jnp.maximum(1.0 - jnp.square(p), 0.0), 1.5)
+    lambda_centre = -(2.0 / 3.0) * jnp.expm1(1.5 * jnp.log1p(-p2))
+    lambda_sum = jnp.where(limb, lambda1, lambda2) + jnp.where(z < p, 2.0 / 3.0, 0.0)
+    lambda_sum = jnp.where(jnp.abs(gap) < 1e-14, lambda_tangent, lambda_sum)
+    lambda_sum = jnp.where(concentric, lambda_centre, lambda_sum)
+    lambda_sum = jnp.where((p < 1.0) & (jnp.abs(z - (1.0 - p)) < 1e-14), lambda5, lambda_sum)
 
-    kappa0 = jnp.arccos(
-        jnp.clip((jnp.square(p) + jnp.square(z) - 1.0) / (2.0 * zp_safe), -1.0, 1.0)
-    )
-    kappa1 = jnp.arccos(
-        jnp.clip((1.0 - jnp.square(p) + jnp.square(z)) / (2.0 * z_safe), -1.0, 1.0)
-    )
-    lambda_e = (
-        jnp.square(p) * kappa0 + kappa1
-        - 0.5 * jnp.sqrt(jnp.maximum(4.0 * jnp.square(z)
-                                     - jnp.square(1.0 + jnp.square(z) - jnp.square(p)), 0.0))
-    ) / jnp.pi
-    # A contained occultor covers exactly pi*p^2; the lens formula loses
-    # precision at internal tangency through cancelling arccos/sqrt terms.
-    lambda_e = jnp.where((p < 1.0) & (z <= 1.0 - p), jnp.square(p), lambda_e)
-    eta2 = 0.5 * jnp.square(p) * (jnp.square(p) + 2.0 * jnp.square(z))
-    eta1 = (
-        kappa1 + 2.0 * eta2 * kappa0
-        - 0.25 * (1.0 + 5.0 * jnp.square(p) + jnp.square(z))
-        * jnp.sqrt(jnp.maximum(one_minus_a * (b - 1.0), 0.0))
-    ) / (2.0 * jnp.pi)
-
-    # Cases II, VIII and the z >= 1 - p part of VII use lambda1/eta1; cases III
-    # and IX use lambda2/eta2. At z = 1 - p the two branches meet at lambda5.
-    # The branch is chosen from ``b`` itself, the quantity inside both elliptic
-    # moduli: ``z > 1 - p`` can hold in float64 while ``(z + p)^2`` rounds to
-    # ``<= 1``, which would select lambda1 with ``kc_limb = 0`` and give NaN.
-    # For ``p >= 1`` every non-complete point has ``b > 1``.
-    limb = b > 1.0
-    lambda_d = jnp.where(limb, lambda1, lambda2)
-    eta_d = jnp.where(limb, eta1, eta2)
-    lambda_sum = lambda_d + jnp.where(z < p, 2.0 / 3.0, 0.0)
-
-    at_body_tangent = z == p
-    lambda_sum = jnp.where(
-        at_body_tangent,
-        jnp.where(p < 0.5, lambda4, jnp.where(p > 0.5, lambda3, lambda5)),
-        lambda_sum,
-    )
-    eta_d = jnp.where(at_body_tangent, jnp.where(p < 0.5, eta2, eta1), eta_d)
-
-    # ``b == 1`` is the same tangent row within rounding; both moduli vanish.
-    at_limb_tangent = (p < 1.0) & ((z == 1.0 - p) | (b == 1.0))
-    lambda_sum = jnp.where(at_limb_tangent, lambda5, lambda_sum)
-    eta_d = jnp.where(at_limb_tangent, eta2, eta_d)
-
-    lambda_sum = jnp.where(concentric, lambda6 + 2.0 / 3.0, lambda_sum)
+    # atan2 retains the contact angle; the large-occultor series avoids subtracting O(p^3) terms.
+    lens = jnp.sqrt(jnp.maximum(0.0, one_minus_a * b_minus_one))
+    d0 = 2.0 * p2 - q - 1.0
+    k0, k1 = jnp.arctan2(lens, d0), jnp.arctan2(lens, 1.0 - q)
+    shape = 1.0 + 5.0 * p2 + z**2
+    eta2 = 0.5 * p2 * (p2 + 2.0 * z**2)
+    large = p >= 8.0
+    x = lens / jnp.where(large, d0, 1.0)
+    series = 0.0
+    for n in range(9, 0, -1):
+        series = (-1)**(n + 1) / (2 * n + 1) + x**2 * series
+    remainder = d0 * x**3 * series
+    area = jnp.where(large, k1 + ((1.0 + q) * k0 - remainder) / 2.0, p2 * k0 + k1 - lens / 2.0)
+    radial = jnp.where(large, k1 + ((4.0 * p2 + 1.0 - q**2) * k0 - shape * remainder) / 4.0,
+                       k1 + 2.0 * eta2 * k0 - shape * lens / 4.0)
+    lambda_e = jnp.where(limb, area / jnp.pi, p2)
+    eta_d = jnp.where(limb, radial / (2.0 * jnp.pi), eta2)
 
     c2 = u1 + 2.0 * u2
     c4 = -u2
-    omega = 1.0 - u1 / 3.0 - u2 / 6.0
+    # Keep exact zero normalization when XLA contracts reciprocals with subtraction.
+    omega = (6.0 - 2.0 * u1 - u2) / 6.0
     # Omega is the unocculted disc flux; Omega == 0 (e.g. u1 = 3, u2 = 0) has
     # no normalized flux at all, so it is invalid rather than a division by 0.
     valid = valid & (omega != 0.0)
     omega_safe = jnp.where(omega != 0.0, omega, 1.0)
-    blocked = ((1.0 - c2) * lambda_e + c2 * lambda_sum - c4 * eta_d) / omega_safe
+    blocked = ((1.0 - c2) * lambda_e + jnp.where(c2 != 0.0, c2 * lambda_sum, 0.0) - c4 * eta_d) / omega_safe
 
     delta_flux = jnp.where(outside, 0.0, jnp.where(complete, -1.0, -blocked))
     # Final guard so no residual non-finite value is ever reported as valid.

@@ -241,6 +241,11 @@ def eb_mass_ratio_support(q, use_2xP):
     Giacalone et al. (2021), AJ 161, 24, §2.4.4,
     DOI 10.3847/1538-3881/abc6af; TRICERATOPS 1.0.20 lnZ_TEB uses >=
     at the measure-zero twin boundary. q and the threshold are dimensionless.
+
+    For the underlying short-period prior, Giacalone et al. Eq. 12 prints
+    ``q**(-5.0)`` for q > 0.3. TREX uses ``q**(-0.5)`` because it follows
+    the original solar-type fit of Moe & Di Stefano (2017), §9.1, Eq. 9,
+    DOI 10.3847/1538-4365/aa6fb6.
     """
     use_2xP = boolean(use_2xP, "use_2xP")
     q = real_array(q, "mass ratios")

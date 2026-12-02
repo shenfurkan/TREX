@@ -2,6 +2,11 @@
   <img src="https://raw.githubusercontent.com/shenfurkan/TREX/main/docs/images/trex-header.svg" alt="TREX" width="640">
 </p>
 
+<p align="center">
+  <a href="https://pypi.org/project/trex/"><img src="https://img.shields.io/pypi/v/trex" alt="PyPI version"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg" alt="Python 3.12-3.14"></a>
+</p>
+
 TREX estimates how likely it is that a transit-like signal in TESS data comes
 from something other than a planet orbiting the target star. For a signal you
 have already found and measured, it reports a **false-positive probability
@@ -64,23 +69,27 @@ steps come before TREX.
 
 ## Install
 
-TREX 1.0.0 needs Python 3.14:
+TREX 1.0.1 needs Python 3.12 to 3.14:
 
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install trex==1.0.0
+python -m pip install trex==1.0.1
+python -m pip check
 ```
 
 The unrelated pre-1.0 releases on PyPI have been yanked. The default install
 runs JAX on the CPU. On Linux with an NVIDIA GPU, the `cuda12` extra adds CUDA
 dependencies. See
-[Installation](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/installation.md)
+[Installation](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/installation.md)
 for supported platforms, optional dependencies and how to verify an install.
+`pip check` verifies that the resolved packages agree; it does not run a
+scientific path.
 
 ## First run
 
 ```bash
+python -m trex.run --help
 python -m trex.example trex-demo
 ```
 
@@ -90,18 +99,38 @@ in minutes and its numbers say nothing about a real star. On success it writes
 `trex-demo/result/summary.json` (FPP, NFPP, status and diagnostics) and
 `trex-demo/result/scenarios.csv` (one row per scenario).
 
+## Python usage
+
+The installed package exposes the same offline demonstration through Python.
+Importing `trex` performs no device or network work:
+
+```python
+from importlib.metadata import version
+
+from trex.example import main
+
+print(version("trex"))
+raise SystemExit(main(["trex-demo"]))
+```
+
+For a measured target, build a `trex.scene.TargetScene` from the fields in
+[Inputs](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/inputs.md) and call
+`trex.target.target.from_scene(scene, ...)`. `target.from_tic` acquires the same
+scene from public archives. The exact signatures, units and errors are in the
+[Python API reference](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/api.md).
+
 ## Running a real target
 
 - **From a TIC ID:** `target.from_tic` acquires the target's stellar scene from
   public archives, including its Gaia DR3 neighbours and a TRILEGAL background
   population. You supply the measured depth, the sectors, the exposure time and
   the noise weights. Start with the
-  [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/tutorial.md),
-  then [From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/from-tic.md).
+  [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/tutorial.md),
+  then [From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/from-tic.md).
 - **From prepared files:** `python -m trex.run` runs a single folded curve or
   joint observations from an input directory, can resume a paused run and
   reports the outcome as an exit code. See
-  [Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/prepared-runs.md).
+  [Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/prepared-runs.md).
 
 With the production budget, the synthetic example takes hours on a few CPU
 cores and tens of minutes on a supported GPU; a real target can take longer.
@@ -113,21 +142,23 @@ A completed run has `status: ok` in `summary.json`. If the evidence is missing,
 insufficient or has not converged, TREX writes `failure.json` with a deferred
 status and no FPP or NFPP instead of reporting a number. A deferral is a
 statement about convergence, not a probability of zero. A small FPP is not a
-detection, a validation or a confirmation.
-[Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/outputs.md)
+detection, a validation or a confirmation. `scenarios.csv` lists each
+scenario's probability; an `unavailable` row carries its reason and contributes
+no weight.
+[Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/outputs.md)
 explains every field.
 
 ## Documentation
 
-- [Overview](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/README.md)
-- [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/tutorial.md)
-- [Concepts: FPP, NFPP, priors, evidence and draws](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/concepts.md)
-- [How TREX works](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/how-trex-works.md)
-- [Scenarios](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/scenarios.md)
-- [Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/outputs.md)
-- [FAQ and troubleshooting](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/faq.md)
-- [Relationship to TRICERATOPS](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/differences-from-triceratops.md)
-- [Full documentation index](https://github.com/shenfurkan/TREX/blob/v1.0.0/docs/index.md)
+- [Overview](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/README.md)
+- [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/tutorial.md)
+- [Concepts: FPP, NFPP, priors, evidence and draws](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/concepts.md)
+- [How TREX works](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/how-trex-works.md)
+- [Scenarios](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/scenarios.md)
+- [Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/outputs.md)
+- [FAQ and troubleshooting](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/faq.md)
+- [Relationship to TRICERATOPS](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/differences-from-triceratops.md)
+- [Full documentation index](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/index.md)
 
 ## Help, credits and licence
 
@@ -139,10 +170,10 @@ runtime.
 TREX uses the TRICERATOPS scenario framework and does not require
 TRICERATOPS to run. Cite the scenario framework as Giacalone et al. (2021),
 *AJ* 161, 24, <https://doi.org/10.3847/1538-3881/abc6af>, and TREX as described
-in [CITATION.cff](https://github.com/shenfurkan/TREX/blob/v1.0.0/CITATION.cff).
+in [CITATION.cff](https://github.com/shenfurkan/TREX/blob/v1.0.1/CITATION.cff).
 
 Thanks to [berrysauce](https://github.com/berrysauce/) for transferring the
 `trex` package name on PyPI.
 
 Copyright (C) 2026 Furkan Şen. Licensed under GPL-3.0-or-later; see
-[LICENSE](https://github.com/shenfurkan/TREX/blob/v1.0.0/LICENSE).
+[LICENSE](https://github.com/shenfurkan/TREX/blob/v1.0.1/LICENSE).

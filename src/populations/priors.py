@@ -5,7 +5,8 @@ Implements the astrophysical priors described in Giacalone et al. (2021):
 * Planet radius: Giacalone et al. (2021) Sect. 2.4.2 broken power law.
 * Orbital inclination: isotropic (uniform in cos i).
 * Eccentricity: Kipping (2013) Beta distribution for planets;
-  Moe & Di Stefano (2017) Eq. 17 for binaries with P > 10 d.
+  Moe & Di Stefano (2017) Eq. 3 bound for detached binaries and
+  Eq. 17's exponent for P > 10 d.
 * Orbital period scenario prior: Giacalone et al. (2021) Sect. 2.4.1
   broken power laws integrated over +/-0.1 d.
 * Mass ratio: Moe & Di Stefano (2017) short-period binary distribution.
@@ -46,6 +47,22 @@ from scipy.special import logit as _logit
 from trex.foundation.physical_constants import FULL_TURN_DEGREES, MILLIARCSECONDS_PER_ARCSECOND as MILLIARCSECONDS_PER_ARCSECOND, SQUARE_ARCSECONDS_PER_SQUARE_DEGREE
 from trex.foundation.constants import au as au, G as G, pi, SECONDS_PER_DAY as SECONDS_PER_DAY
 from trex.populations._validation import boolean, real_array, real_scalar, unit_quantiles
+from trex.populations.period_priors import (
+    EB_PERIOD_PRIOR_BREAK_DAYS as EB_PERIOD_PRIOR_BREAK_DAYS,
+    EB_PERIOD_PRIOR_HIGH_EXPONENT as EB_PERIOD_PRIOR_HIGH_EXPONENT,
+    EB_PERIOD_PRIOR_LOW_EXPONENT as EB_PERIOD_PRIOR_LOW_EXPONENT,
+    G21_FGKM_OCCURRENCE_ODDS_LOW as G21_FGKM_OCCURRENCE_ODDS_LOW,
+    PERIOD_PRIOR_HALF_WIDTH_DAYS as PERIOD_PRIOR_HALF_WIDTH_DAYS,
+    PERIOD_PRIOR_MAX_DAYS as PERIOD_PRIOR_MAX_DAYS,
+    PERIOD_PRIOR_MIN_DAYS as PERIOD_PRIOR_MIN_DAYS,
+    PLANET_PERIOD_PRIOR_BREAK_DAYS as PLANET_PERIOD_PRIOR_BREAK_DAYS,
+    PLANET_PERIOD_PRIOR_HIGH_EXPONENT as PLANET_PERIOD_PRIOR_HIGH_EXPONENT,
+    PLANET_PERIOD_PRIOR_LOW_EXPONENT as PLANET_PERIOD_PRIOR_LOW_EXPONENT,
+    eb_period_prior as eb_period_prior,
+    planet_period_prior as planet_period_prior,
+    scenario_period_log_prior as scenario_period_log_prior,
+    scenario_period_prior as scenario_period_prior,
+)
 from trex.populations.mass_ratio_priors import (
     eb_mass_ratio_support as eb_mass_ratio_support,
     _stellar_mass_ratio_floor as _stellar_mass_ratio_floor,
@@ -356,15 +373,41 @@ def moe2017_binary_eccentricity_eta(period_days: float) -> float:
     )
 
 
+def binary_eccentricity_transform_parameters(period_days: float) -> tuple[float, float]:
+    """Detached-binary eccentricity support ``(e_max, 1/(1+eta))`` for a period.
+
+    ``period_days`` is the applied model period in days and must be finite and
+    positive.  Moe & Di Stefano (2017, ApJS 230, 15, Sec. 2 Eq. 3, DOI
+    ``10.3847/1538-4365/aa6fb6``) give ``e_max = 1 - (P/2 d)**(-2/3)`` for
+    ``P > 2 d`` and circularize everything at or below 2 d, so a draw is
+    ``e = e_max * x**exponent`` with ``x`` uniform on ``[0, 1)``.  The exponent
+    is ``1/(1+eta)`` of the retained ``e**eta`` law (``e**-0.8`` at and below the
+    10 d break, Eq. 17 above it).  Invalid periods raise ValueError.
+    """
+    period = real_scalar(period_days, "orbital period", positive=True)
+    # Eq. 3 also bounds the prior mass: periastron Roche-lobe filling is excluded.
+    circularization_days = 2.0
+    if period <= circularization_days:
+        return 0.0, 1.0
+    log_period_ratio = math.log(period / circularization_days)
+    limit = -math.expm1((-2.0 / 3.0) * log_period_ratio)
+    # Long-period rounding must still leave an elliptic orbit.
+    limit = min(limit, math.nextafter(1.0, 0.0))
+    power = (
+        MOE2017_ECCENTRICITY_POWERLAW_SHORT if period <= MOE2017_ECCENTRICITY_PERIOD_BREAK_DAYS
+        else 1.0 + moe2017_binary_eccentricity_eta(period)
+    )
+    return limit, 1.0 / power
+
+
 def sample_ecc(x: np.ndarray, planet: bool, P_orb: float) -> np.ndarray:
     """Sample orbital eccentricities.
 
     Planets: Kipping (2013) Beta(0.867, 3.030).
-    Binaries, P <= 10 d: Moe & Di Stefano (2017) e^-0.8 (nu=0.2).
-    Binaries, P > 10 d: Moe & Di Stefano (2017) Eq. 17, e^eta(log P).  The
-    inverse CDF ``e = x**(1/(1+eta))`` is the exact inverse of the normalized
-    density, so MC, the Python nested transform and any scalar consumer share
-    the same law.
+    Binaries are circular at P <= 2 d. Above 2 d the existing e^-0.8
+    law (P <= 10 d) or Eq. 17 e^eta(log P) law is normalized on the
+    detached support of Moe & Di Stefano (2017) Eq. 3. Its inverse CDF is
+    ``e = e_max * x**(1/(1+eta))``.
     """
     planet = boolean(planet, "planet")
     P_orb = real_scalar(P_orb, "orbital period", positive=True)
@@ -373,10 +416,8 @@ def sample_ecc(x: np.ndarray, planet: bool, P_orb: float) -> np.ndarray:
         raise ValueError("eccentricity draws must be finite values in [0, 1)")
     if planet:
         return _planet_eccentricity(x)
-    if P_orb <= MOE2017_ECCENTRICITY_PERIOD_BREAK_DAYS:
-        return np.power(x, 1.0 / MOE2017_ECCENTRICITY_POWERLAW_SHORT)
-    eta = moe2017_binary_eccentricity_eta(P_orb)
-    return np.power(x, 1.0 / (1.0 + eta))
+    limit, exponent = binary_eccentricity_transform_parameters(P_orb)
+    return limit * np.power(x, exponent)
 
 
 # Argument of periastron  (uniform)
@@ -384,104 +425,6 @@ def sample_ecc(x: np.ndarray, planet: bool, P_orb: float) -> np.ndarray:
 def sample_w(x: np.ndarray) -> np.ndarray:
     """Finite real [0,1] quantiles -> periastron [0,360] deg (360 equals 0)."""
     return unit_quantiles(x, "periastron quantiles") * FULL_TURN_DEGREES
-
-
-# Orbital-period scenario prior  (Giacalone et al. 2021, Sect. 2.4.1)
-#
-# G21 Sect. 2.4.1: the only scenario prior is the probability that a
-# transiting planet or eclipsing binary has the orbital period applied to the
-# model, integrated over P_orb' +/- 0.1 d.  Both densities are broken power laws
-# over 0.1-50 d, normalized over that complete interval:
-#   planet: P^1.5 for 0.1 <= P <= 10 d, P^0 for 10 < P <= 50 d
-#   EB:     P^5.0 for 0.1 <= P <=  0.3 d, P^0.5 for 0.3 < P <= 50 d
-# The integral keeps the paper's normalization; it is not a per-bin density.
-PERIOD_PRIOR_MIN_DAYS = 0.1
-PERIOD_PRIOR_MAX_DAYS = 50.0
-PERIOD_PRIOR_HALF_WIDTH_DAYS = 0.1
-PLANET_PERIOD_PRIOR_BREAK_DAYS = 10.0
-PLANET_PERIOD_PRIOR_LOW_EXPONENT = 1.5
-PLANET_PERIOD_PRIOR_HIGH_EXPONENT = 0.0
-EB_PERIOD_PRIOR_BREAK_DAYS = 0.3
-EB_PERIOD_PRIOR_LOW_EXPONENT = 5.0
-EB_PERIOD_PRIOR_HIGH_EXPONENT = 0.5
-
-
-@lru_cache(maxsize=2)
-def _period_prior_normalization(break_days, low_exponent, high_exponent):
-    continuity = break_days ** low_exponent / break_days ** high_exponent
-    first = (break_days ** (low_exponent + 1.0) - PERIOD_PRIOR_MIN_DAYS ** (low_exponent + 1.0)) / (low_exponent + 1.0)
-    second = continuity * (
-        PERIOD_PRIOR_MAX_DAYS ** (high_exponent + 1.0) - break_days ** (high_exponent + 1.0)
-    ) / (high_exponent + 1.0)
-    return continuity, 1.0 / (first + second)
-
-
-def _period_prior_interval(
-    period_days: float, break_days: float, low_exponent: float, high_exponent: float
-) -> float:
-    """Normalized integral of one broken power law over ``P +/- 0.1 d``.
-
-    G21 Eq. ``Porb_jnt``.  The lower and upper edges are clamped to the
-    distribution's 0.1-50 d support, which is the only extension needed for a
-    candidate at the support boundary; outside it the prior stays at the edge
-    bin instead of becoming zero for every scenario.
-    """
-    period = real_scalar(period_days, "scenario period", positive=True)
-    half = PERIOD_PRIOR_HALF_WIDTH_DAYS
-    center = min(max(period, PERIOD_PRIOR_MIN_DAYS + half), PERIOD_PRIOR_MAX_DAYS - half)
-    low, high = center - half, center + half
-    continuity, normalization = _period_prior_normalization(break_days, low_exponent, high_exponent)
-    if high <= break_days:
-        integral = (high ** (low_exponent + 1.0) - low ** (low_exponent + 1.0)) / (low_exponent + 1.0)
-    elif low >= break_days:
-        integral = continuity * (
-            high ** (high_exponent + 1.0) - low ** (high_exponent + 1.0)
-        ) / (high_exponent + 1.0)
-    else:
-        integral = (
-            (break_days ** (low_exponent + 1.0) - low ** (low_exponent + 1.0)) / (low_exponent + 1.0)
-            + continuity * (
-                high ** (high_exponent + 1.0) - break_days ** (high_exponent + 1.0)
-            ) / (high_exponent + 1.0)
-        )
-    return normalization * integral
-
-
-def planet_period_prior(period_days: float) -> float:
-    """G21 planet ``+/-0.1 d`` period prior, normalized over 0.1-50 d."""
-    return _period_prior_interval(
-        period_days,
-        PLANET_PERIOD_PRIOR_BREAK_DAYS,
-        PLANET_PERIOD_PRIOR_LOW_EXPONENT,
-        PLANET_PERIOD_PRIOR_HIGH_EXPONENT,
-    )
-
-
-def eb_period_prior(period_days: float) -> float:
-    """G21 eclipsing-binary ``+/-0.1 d`` period prior, normalized over 0.1-50 d."""
-    return _period_prior_interval(
-        period_days,
-        EB_PERIOD_PRIOR_BREAK_DAYS,
-        EB_PERIOD_PRIOR_LOW_EXPONENT,
-        EB_PERIOD_PRIOR_HIGH_EXPONENT,
-    )
-
-
-def scenario_period_prior(period_days: float, planet: bool, use_2xP: bool = False) -> float:
-    """Period prior for one scenario's applied model period.
-
-    ``use_2xP`` scenarios apply ``2 P_orb`` to the model, so the paper's prior
-    is evaluated at that physical period rather than doubled again.
-    """
-    planet = boolean(planet, "planet")
-    use_2xP = boolean(use_2xP, "use_2xP")
-    effective = real_scalar(period_days, "scenario period", positive=True) * (2.0 if use_2xP else 1.0)
-    return planet_period_prior(effective) if planet else eb_period_prior(effective)
-
-
-def scenario_period_log_prior(period_days: float, planet: bool, use_2xP: bool = False) -> float:
-    """Natural log of :func:`scenario_period_prior` (dimensionless)."""
-    return math.log(scenario_period_prior(period_days, planet=planet, use_2xP=use_2xP))
 
 
 # Mass-ratio prior for short-period binaries  (Moe & Di Stefano 2017)
@@ -622,11 +565,13 @@ __all__ = [
     "sample_inc",
     "sample_ecc",
     "moe2017_binary_eccentricity_eta",
+    "binary_eccentricity_transform_parameters",
     "sample_w",
     "planet_period_prior",
     "eb_period_prior",
     "scenario_period_prior",
     "scenario_period_log_prior",
+    "G21_FGKM_OCCURRENCE_ODDS_LOW",
     "sample_q",
     "sample_q_host_mass_ratio",
     "eb_mass_ratio_support",

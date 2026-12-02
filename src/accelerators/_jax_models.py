@@ -245,9 +245,14 @@ JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE: str = "TREX_JAX_BATCH_MEMORY_BYTES"
 # draws. Cached decisions retain placement only, never a previous run's values.
 DEVICE_PILOT_DRAWS = 1 << 14
 # A uniform per-draw ln-likelihood offset d changes a scenario evidence by the
-# factor exp(d), i.e. by relative |d| ~ 1e-6, three orders of magnitude below
-# the 1/sqrt(N) = 1e-3 Monte Carlo scale of the N = 10^6 production budget.
-DEVICE_PILOT_LNL_TOLERANCE = 1e-6
+# factor exp(d); the pilot must not admit a drift the adaptive proposal then
+# amplifies. Measured on the real TP/EB/hosted-EB kernels, one GPU reproduced
+# the CPU reference within 5.7e-12 nat where the weights can carry (4.2e-9 over
+# every finite draw), while a +/-5e-7 nat per-point drift moved a reduced
+# importance lnZ by 0.0126 nat through adaptation. This bar sits 50x below that
+# drift and above every measured difference; an accelerator that cannot meet it
+# is refused and recorded rather than silently used.
+DEVICE_PILOT_LNL_TOLERANCE = 1e-8
 # Draws more than this far below the pilot maximum underflow exp() relative to
 # it in float64 (smallest subnormal ~ exp(-745)) and cannot move an evidence.
 _FLOAT64_LOG_UNDERFLOW = 745.0

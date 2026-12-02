@@ -29,7 +29,8 @@ def test_mc_preparation_keeps_target_temperature_but_not_for_unrelated_host(monk
 
     monkeypatch.setattr(mc_scenario, "HAS_JAX_TREX", False)
     population = dict(tess_mag=np.array([12.]), mass_solar=np.array([1.]),
-        radius_solar=np.array([1.]), teff_k=np.array([6000.]), mh_dex=np.array([0.]))
+        radius_solar=np.array([1.]), teff_k=np.array([6000.]), mh_dex=np.array([0.]),
+        unresolved_mask=np.ones(1, dtype=bool))
     for hosted in (False, True):
         stages = _scenario_stages(time=np.array([0.]), flux=np.ones(1), sigma=.001,
             period_days=3., M_s_Msun=1., R_s_Rsun=1., u1=.3, u2=.2,
@@ -71,7 +72,8 @@ def test_scalar_native_eb_keep_supplied_target_temperature(population_kind, host
     if population_kind == "background":
         population = ne.background_star_population(dict(tess_mag=np.array([12.]),
             mass_solar=np.array([1.]), radius_solar=np.array([1.]), teff_k=np.array([6000.]),
-            mh_dex=np.array([0.])), .1, 10., resolution_limit_arcsec=1.)
+            mh_dex=np.array([0.]), unresolved_mask=np.ones(1, dtype=bool)),
+            .1, 10., resolution_limit_arcsec=1.)
     time = np.linspace(-.06, .06, 7)
     reference = ne._EclipsingPairIntegrand(time=time, flux=np.ones(7), sigma=.01,
         effective_period=3., host_mass=1., host_radius=1., host_teff_k=4500.,

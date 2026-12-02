@@ -253,6 +253,65 @@ def test_neighbor_selection_retains_unavailable_faint_source_without_inventing_m
     assert reason is None and evaluations == []
 
 
+def test_colourless_m_dwarf_passes_the_capability_gate_on_the_eq1_domain_bound():
+    """The Eq. (2) point share would exclude a red neighbour the domain bound admits.
+
+    A Gaia-only M4V neighbour (no BP/RP) has a true T from the Eq. (1) cubic at its
+    measured colour. The Eq. (2) solar-colour point underestimates its flux, so the
+    bright end of the TICv8 colour domain is the bound the capability gate must use.
+    The downstream StarHorse values are synthetic; the gate is the calculation here.
+    """
+    import numpy as np
+
+    from trex.acquisition.aperture import catalog_source_contributions
+    from trex.acquisition.photometry import STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T
+    from trex.acquisition.photometry import tess_magnitude_from_gaia_photometry
+
+    g_mag = 21.585
+    target_t, target_relation = tess_magnitude_from_gaia_photometry(16.0, 16.4, 15.6)
+    neighbour_t, relation = tess_magnitude_from_gaia_photometry(g_mag, None, None)
+    assert relation == "stassun2019-eq2-no-valid-color"
+    # Independent band evidence for the red neighbour: G - T = 1.45 mag, the audit
+    # case that the Eq. (2) solar-colour point underestimates by ~2.5x. It is
+    # brighter than the Eq. (2) point and still inside the Eq. (1) colour domain.
+    true_m4v_t = g_mag - 1.45
+    assert neighbour_t - STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T < true_m4v_t < neighbour_t
+
+    aperture = np.zeros((7, 7), dtype=bool)
+    aperture[3, 2:5] = True
+    positions = [
+        {"source_id": "target", "is_target": True, "x_pixel": 2.5, "y_pixel": 3.0},
+        {"source_id": "m4v", "is_target": False, "x_pixel": 3.5, "y_pixel": 3.0},
+    ]
+    ratio = 10.0 ** (-0.4 * (neighbour_t - target_t))
+    contributions, _total = catalog_source_contributions(
+        aperture, positions, [(target_t, target_relation), (neighbour_t, relation)], [1.0, ratio], 1)
+    point_fraction = contributions[1]["aperture_flux_fraction"]
+    upper_fraction = contributions[1]["aperture_flux_fraction_upper_95"]
+    true_ratio = 10.0 ** (-0.4 * (true_m4v_t - target_t))
+    true_fraction = true_ratio / (1.0 + true_ratio)
+    observed_depth = 0.012
+    threshold = 0.9 * observed_depth
+
+    assert point_fraction < threshold < true_fraction <= upper_fraction
+
+    starhorse = {"mass_solar": 0.25, "radius_solar": 0.25, "astrometric_fidelity": 0.9,
+                 "sh_outflag": "0000", "sh_photoflag": "GBPRP"}
+    record = {"neighbors": {"m4v": {"starhorse_edr3": starhorse}},
+              "queries": {"starhorse": {"table": "synthetic", "uri": "https://example.org/"}},
+              "retrieved_utc": "2026-01-01T00:00:00Z"}
+    neighbour = {"phot_g_mean_mag": g_mag, "phot_bp_mean_mag": None, "phot_rp_mean_mag": None}
+    admitted, reason, _evaluations = select_neighbor_properties(
+        {**neighbour, "aperture_flux_fractions_by_sector": [upper_fraction]},
+        "m4v", gaia_record=record, minimum_capable_fraction=threshold)
+    excluded, _reason, evaluations = select_neighbor_properties(
+        {**neighbour, "aperture_flux_fractions_by_sector": [point_fraction]},
+        "m4v", gaia_record=record, minimum_capable_fraction=threshold)
+    assert reason is None and admitted["stellar_parameter_source"] == "starhorse-edr3"
+    assert excluded["stellar_parameter_source"] == "unavailable"
+    assert evaluations == []
+
+
 def test_flame_without_evolutionary_stage_is_admitted_by_its_documented_flags():
     # Gaia DR3: flags_flame "00" = nothing to report, parallax used; evolstage_flame may be null
     # (live TOI-181 b neighbour 6552346104699487872, 2026-11-08: mass 1.016, radius 1.629, age 10.4 Gyr).

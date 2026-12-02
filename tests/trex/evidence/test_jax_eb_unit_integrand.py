@@ -25,6 +25,26 @@ def _pair(mass, period, boxed, *, use_2xP=False, device=None):
     return scalar, factory(device=models.jax.devices("cpu")[0] if device is None else device)
 
 
+def test_short_period_roche_support_matches_scalar_and_native_float64():
+    scalar, native = _pair(1.0, 3.0, False)
+    quantiles = (np.arange(16, dtype=np.float64) + 0.5) / 16
+    points = np.column_stack((np.full(16, 0.4), quantiles, np.full(16, 0.25), np.full(16, 0.5)))
+    cpu = np.array([scalar.prior_transform(point) for point in points])
+    jax = models.jax
+    device = jax.device_put(points, jax.devices("cpu")[0])
+    native_values = np.asarray(jax.jit(jax.vmap(native.prior_transform))(device))
+    expected = (1.0 - (2.0 / 3.0) ** (2 / 3)) * quantiles**5
+    assert cpu.dtype == native_values.dtype == np.float64
+    print("16 draws max |CPU-JAX| eccentricity:", np.max(np.abs(cpu[:, 1] - native_values[:, 1])))
+    np.testing.assert_allclose(cpu[:, 1], expected, rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(native_values[:, 1], expected, rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(native_values, cpu, rtol=1e-12, atol=1e-14)
+    inside = np.array([cpu[0, 0], 0.23, 90.0, 90.0])
+    outside = np.array([cpu[0, 0], 0.24, 90.0, 90.0])
+    assert np.isfinite(scalar.log_likelihood(inside)), inside
+    assert scalar.log_likelihood(outside) == -np.inf, outside
+
+
 @pytest.mark.parametrize("mass", [0.12, 0.3, 0.63, 1.0, 3.0])
 @pytest.mark.parametrize("period,boxed", [(2.0, False), (20.0, True)])
 def test_complete_eb_integrand_matches_scalar_reference(mass, period, boxed):

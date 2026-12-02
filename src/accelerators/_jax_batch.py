@@ -172,7 +172,9 @@ class OrderedBlockPipeline:
                 continue
             try:
                 read(*output)
-            except Exception as drain_error:
+            except (MemoryError, RuntimeError) as drain_error:
+                # Only a device/readback failure (allocation or XLA runtime) can
+                # outrank the launch error; a broken callback must not be relabelled.
                 if not is_memory_exhaustion(drain_error):
                     integrity_error = drain_error
         return integrity_error

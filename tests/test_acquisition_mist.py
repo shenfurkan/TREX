@@ -7,10 +7,11 @@ import tarfile
 import numpy as np
 import pytest
 from astropy import constants as const
+from scipy.special import logsumexp
 
 from trex.acquisition.mist import (
     MIST_COLUMN_NAMES, MIST_COLUMNS, _gaia_edr3_k_g, mist_g_distribution, parallax_zero_point_mas,
-    read_mist_grid,
+    read_mist_grid, smooth_layer_extinction,
 )
 
 
@@ -69,15 +70,94 @@ def test_nonzero_extinction_uses_the_node_g_band_coefficient_not_a_v():
     """At A_V=0.9 the 5040 K node has A_G=0.9*0.8144319826039989 mag, so
     G=5+5+A_G places it at 100 pc; the equal-gravity 3500 K node has a
     different k_G and must receive less weight. A_V subtraction would give
-    both nodes the same attenuation and equal weights."""
+    both nodes the same attenuation and equal weights. This is the explicit
+    uniform-envelope mode, retained for comparison with the layer."""
     grid = _two_temperature_grid()
     neighbor = {"phot_g_mean_mag": 10.732988784343599, "phot_g_mean_mag_error": 0.001,
                 "parallax_mas": 10.0, "parallax_error_mas": 0.02}
-    measure = mist_g_distribution(neighbor, grid, 0.9, zero_point_fn=lambda _: 0.0)
+    measure = mist_g_distribution(neighbor, grid, 0.9, zero_point_fn=lambda _: 0.0,
+                                  extinction_model="uniform-envelope")
     weights = np.asarray(measure["weights"])
     assert measure["teff_k"][int(np.argmax(weights))] == pytest.approx(5040.0)
     assert weights[0] > 0.75
     assert "Gaia (E)DR3" in measure["limitations"] and "3500-10000 K" in measure["limitations"]
+
+
+def test_smooth_layer_extinction_grows_linearly_then_caps_at_the_field_total():
+    """Retained low/high-extinction controls for the adopted local layer."""
+    from trex.acquisition.mist import LOCAL_DUST_AV_PER_KPC
+
+    assert LOCAL_DUST_AV_PER_KPC == pytest.approx(0.75)
+    assert smooth_layer_extinction(0.0, 0.4) == pytest.approx(0.0)
+    assert smooth_layer_extinction(100.0, 0.4) == pytest.approx(0.075)
+    assert smooth_layer_extinction(1000.0, 0.4) == pytest.approx(0.4)
+    assert smooth_layer_extinction(5000.0, 0.4) == pytest.approx(0.4)
+    assert smooth_layer_extinction(200.0, 0.0) == pytest.approx(0.0)
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        smooth_layer_extinction(100.0, -0.1)
+
+
+@pytest.mark.parametrize("field_av", [0.05, 0.3, 0.9])
+def test_distance_conditioned_weights_match_a_direct_distance_quadrature(field_av):
+    """The analytic observed-G solve equals an independent quadrature over d.
+
+    The reference integrates the full model p(d) L_G(d) L_plx(d) over a fine
+    log-distance grid with the same adopted layer; it shares no root solve with
+    the production path. Production uses the documented first-order Laplace
+    marginal in parallax, so the comparison is at that 2% accuracy; the solve
+    itself is checked to 1e-10 by the independent root test below. The three
+    field totals cover the low-extinction continuation, the adopted regime and
+    a high-extinction sightline.
+    """
+    grid = np.array([
+        [9.6, 1.0, 1.0, math.log10(5040.0), 4.4, 0.0, 5.0, 1.0],
+        [9.6, 1.0, 1.0, math.log10(3500.0), 4.4, 0.0, 5.0, 1.0],
+    ])
+    g_mag, g_error, parallax, parallax_error = 12.52, 1.0e-3, 3.4, 0.1
+    neighbor = {"phot_g_mean_mag": g_mag, "phot_g_mean_mag_error": g_error,
+                "parallax_mas": parallax, "parallax_error_mas": parallax_error}
+    measured = np.asarray(mist_g_distribution(
+        neighbor, grid, field_av, zero_point_fn=lambda _: 0.0)["weights"])
+
+    log_distance = np.linspace(0.0, 3.0, 200001)
+    distance = 10.0 ** log_distance
+    a_v = smooth_layer_extinction(distance, field_av)
+    log_normalization = -0.5 * (math.log(2 * math.pi * g_error**2)
+                                + math.log(2 * math.pi * parallax_error**2))
+    reference = []
+    for row in grid:
+        a_g = a_v * _gaia_edr3_k_g(10.0 ** row[3], row[4], a_v)
+        predicted_g = row[6] + 5.0 * np.log10(distance) - 5.0 + a_g
+        log_likelihood = (
+            -0.5 * ((g_mag - predicted_g) / g_error) ** 2
+            -0.5 * ((parallax - 1000.0 / distance) / parallax_error) ** 2
+            + 2.0 * np.log(distance) - distance / 1000.0 + log_normalization)
+        # The log-grid integral over distance carries d ln(10) dx.
+        reference.append(logsumexp(log_likelihood + np.log(distance)
+                                   + math.log(10.0) + math.log(log_distance[1] - log_distance[0])))
+    reference = np.exp(np.asarray(reference) - logsumexp(reference))
+    np.testing.assert_allclose(measured, reference, rtol=2e-2, atol=1e-12)
+
+
+def test_smooth_layer_distance_matches_an_independent_root_solver():
+    """The vectorized bisection reproduces an independent root of the same equation."""
+    from scipy.optimize import brentq
+
+    from trex.acquisition.mist import _smooth_layer_distance
+
+    field_av = 0.3
+    teff_k = np.array([5040.0, 3500.0])
+    log_g = np.array([4.4, 4.4])
+    absolute_g = np.array([5.0, 5.0])
+    for g_mag in (10.0, 12.52, 16.0):
+        solved = _smooth_layer_distance(absolute_g, teff_k, log_g, g_mag, field_av)
+        for index in range(2):
+            def residual(distance, index=index, g_mag=g_mag):
+                a_v = smooth_layer_extinction(distance, field_av)
+                a_g = a_v * _gaia_edr3_k_g(teff_k[index], log_g[index], a_v)
+                return absolute_g[index] + 5.0 * math.log10(distance) - 5.0 + a_g - g_mag
+            expected = brentq(residual, 1.0e-3, 1.0e7)
+            assert solved[index] == pytest.approx(expected, rel=1e-10)
 
 
 def test_zero_extinction_leaves_equal_node_weights_regardless_of_teff():

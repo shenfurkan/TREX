@@ -1,11 +1,14 @@
 """Bounded production-vector controls for coupled flux/atmosphere routing."""
 
+import json
+
 import numpy as np
 import pytest
 
 from trex.accelerators import _jax_models as jm
 from trex.stellar import stellar_relations as trex_stellar
 from trex.evidence import nested_evidence as ne
+from trex.evidence import nested_sampling
 from trex.evidence.mc_population import _draw_bound_companion
 from trex.evidence.mc_scenario import _scenario_stages
 from trex.stellar_light import PhotonAtmosphereGrid, StellarLight, UnsupportedAtmosphereError
@@ -46,7 +49,8 @@ def test_hosted_mc_preparation_keeps_the_scenario_where_the_quadratic_is_negativ
         light.atmosphere(4000., .5, .5, -.2, 0.)
     population = dict(tess_mag=np.array([13., 14.]), mass_solar=np.array([.5, .8]),
         radius_solar=np.array([.5, .8]), teff_k=np.array([4000., 5000.]),
-        mh_dex=np.array([-3.27, .1]), av_mag=np.array([0., 0.]))
+        mh_dex=np.array([-3.27, .1]), av_mag=np.array([0., 0.]),
+        unresolved_mask=np.ones(2, dtype=bool))
     stages = _scenario_stages(np.array([0.]), np.ones(1), .01, 3., .5, .5, .1, .1, 8, True, False, False,
         .001, target_teff_k=4000., target_feh=-.2, stellar_light=light, rng=np.random.default_rng(7),
         background_star="background", background_population=population, background_area_sq_deg=.1,
@@ -179,7 +183,7 @@ def test_population_scalar_native_consume_source_atmosphere(family, hosted, plan
         block = ne.background_star_population(dict(tess_mag=np.array([13., 14.]),
             mass_solar=np.array([.5, .8]), radius_solar=np.array([.5, .8]),
             teff_k=np.array([4000., 5000.]), mh_dex=np.array([-3.27, .1]),
-            av_mag=np.array([0., 0.])), 1., 12., resolution_limit_arcsec=100.)
+            av_mag=np.array([0., 0.]), unresolved_mask=np.ones(2, dtype=bool)), 1., 12., resolution_limit_arcsec=100.)
     cls = ne._TransitingPlanetIntegrand if planet else ne._EclipsingPairIntegrand
     extra = dict(period_days=3., use_flat_priors=False) if planet else dict(effective_period=3.)
     reference = cls(time=np.array([-.04, 0., .04]), flux=np.ones(3), sigma=.01,
@@ -241,33 +245,63 @@ def test_bound_missing_light_does_not_change_structural_binary_branch_support():
 
 @pytest.mark.slow
 def test_real_nested_run_on_negative_quadratic_rays_resumes_exactly(tmp_path, monkeypatch):
-    """Actual dynesty over authentic-style rays; a pause cannot change the numbers."""
+    """Actual dynesty over authentic-style rays; a real pause cannot change the numbers.
+
+    The deadline must move ``nested_sampling``'s clock: the ``nested_evidence``
+    re-export only guards the BlackJAX entry, so patching it leaves the dynesty
+    pre-sampling check reading real monotonic time and pausing before sampling.
+    """
+    monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "dynesty")
     light = _light(angular=True, steep=True)
     block = ne.background_star_population(dict(tess_mag=np.array([13., 14.]), mass_solar=np.array([.5, .8]),
         radius_solar=np.array([.5, .8]), teff_k=np.array([4000., 5000.]), mh_dex=np.array([-3.27, .1]),
-        av_mag=np.array([0., 0.])), .1, 12., resolution_limit_arcsec=21.)
+        av_mag=np.array([0., 0.]), unresolved_mask=np.ones(2, dtype=bool)), .1, 12., resolution_limit_arcsec=21.)
     time = np.linspace(-.05, .05, 9)
     call = dict(time=time, flux=np.ones(9), sigma=.01, period_days=3., M_s_Msun=.5, R_s_Rsun=.5, u1=.1, u2=.1,
         exptime_days=.001, target_aperture_flux_fraction=1., hosted_population=block, target_feh=-.2,
         host_teff_k=4000., stellar_light=light, nsamples=3, n_live_points=20, evidence_tolerance=10.,
         random_seed=7, max_likelihood_calls=30_000, n_jobs=1)
-    monkeypatch.setattr(ne, "_monotonic", lambda: 0.)
+    # The dynesty path reads nested_sampling._monotonic for its pre-sampling
+    # deadline check and its checkpoint progress callback.  The
+    # nested_evidence re-export belongs to the separate BlackJAX path.
+    monkeypatch.setattr(nested_sampling, "_monotonic", lambda: 0.)
     with ne.nested_checkpoint(tmp_path/"complete", deadline=50.):
         complete = ne.tp_scenario_nested_evidence(**call)
 
-    clock = iter([0.]*12+[100.]*100_000)
-    monkeypatch.setattr(ne, "_monotonic", lambda: next(clock))
-    with pytest.raises(ne.NestedCheckpointPaused):
+    # Two reads precede sampling (deadline check, progress setup); the first
+    # safe INBASE progress read then crosses the deadline and retains state.
+    clock = iter([0., 0.]+[100.]*100_000)
+    monkeypatch.setattr(nested_sampling, "_monotonic", lambda: next(clock))
+    with pytest.raises(ne.NestedCheckpointPaused, match="sampler checkpoint retained"):
         with ne.nested_checkpoint(tmp_path/"resumed", deadline=50.):
             ne.tp_scenario_nested_evidence(**call)
-    monkeypatch.setattr(ne, "_monotonic", lambda: 0.)
+    checkpoint = tmp_path/"resumed.dynesty"
+    with np.load(checkpoint, allow_pickle=False) as stored:
+        paused_calls = json.loads(str(stored["metadata"].item()))["monitored_calls"]
+    assert 0 < paused_calls < complete.monitored_likelihood_calls, (
+        paused_calls, complete.monitored_likelihood_calls)
+
+    # The restored sampler must continue from the retained count, not zero.
+    starts = []
+    original_call = nested_sampling._MonitoredLikelihood.__call__
+
+    def observe(self, points):
+        if not starts:
+            starts.append(nested_sampling._monitored_likelihood_count())
+        return original_call(self, points)
+
+    monkeypatch.setattr(nested_sampling._MonitoredLikelihood, "__call__", observe)
+    monkeypatch.setattr(nested_sampling, "_monotonic", lambda: 0.)
     with ne.nested_checkpoint(tmp_path/"resumed", deadline=50.):
         resumed = ne.tp_scenario_nested_evidence(**call)
 
+    assert starts == [paused_calls], (starts, paused_calls)
     assert np.isfinite(complete.log_evidence)
     assert resumed.log_evidence == complete.log_evidence
     np.testing.assert_array_equal(resumed.posterior_unit_samples, complete.posterior_unit_samples)
     np.testing.assert_array_equal(resumed.posterior_weights, complete.posterior_weights)
+    assert resumed.n_likelihood_calls == complete.n_likelihood_calls
+    assert resumed.monitored_likelihood_calls == complete.monitored_likelihood_calls
 
 
 @pytest.mark.slow

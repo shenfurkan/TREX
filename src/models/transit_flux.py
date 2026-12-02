@@ -80,7 +80,9 @@ def quadratic_limb_dark_flux(separation: np.ndarray, rp_rs: float, u1: float, u2
     Distances and radius ratio are relative to the source radius; separation
     uses its magnitude. A zero ratio or infinite separation leaves unit flux.
     A negative ratio reflects the flux about unity. NaN separations and invalid
-    normalization return NaN.
+    normalization return NaN. Complete coverage is exact within a 1e-12
+    stellar-radius inner-contact guard (at most ~1.3e-12 of uncovered flux),
+    so a float64 conjunction residue still returns zero.
     """
     z = np.abs(np.asarray(separation, dtype=np.float64))
     p = abs(rp_rs)
@@ -91,7 +93,13 @@ def quadratic_limb_dark_flux(separation: np.ndarray, rp_rs: float, u1: float, u2
     flux[np.isnan(z)] = np.nan
     if p == 0:
         return flux
-    complete = (p >= 1) & (z <= p - 1)
+    # Exact conjunction is a float64 residue: a/R_s = 13.7 at i = 90 deg
+    # leaves z ~ 8.4e-16 > p - 1 = 0. Within this inner-contact guard an
+    # equal-radius occultor uncovers at most 2*1e-12/pi ~ 6.4e-13 of the
+    # uniform flux (<= 1.3e-12 for the faintest allowed normalization, 1/2),
+    # and a p > 1 sliver scales as the guard^(3/2), so no genuine partial
+    # eclipse is swallowed.
+    complete = (p >= 1) & (z <= p - 1 + 1e-12)
     flux[complete] = 0
     active = (z < 1 + p) & ~complete
     if not np.any(active):

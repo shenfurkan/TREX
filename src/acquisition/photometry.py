@@ -5,7 +5,8 @@ Eq. (1) T = G + c3 x^3 + c2 x^2 + c1 x + c0 with x = G_BP - G_RP is valid for
 -0.2 < x < 3.5, and TICv8 extrapolates the same polynomial to -1.0 < x < 6.0
 with 0.1 mag added to its error. Without a color in that domain, Eq. (2)
 T = G - 0.430 (a solar-color star, x = 0.82) applies with a conservative
-0.6 mag error, "valid for all but the reddest M dwarfs".
+0.6 mag scenario width, "valid for all but the reddest M dwarfs"; that width
+is not a Gaussian sigma and does not replace the Eq. (1) colour-domain bound.
 
 Provenance boundary: Eq. (1) was fitted to PHOENIX synthetic colors in the
 Gaia DR2 passbands for unreddened stars. Applying it to Gaia DR3 photometry
@@ -85,11 +86,15 @@ def tess_magnitude_from_gaia_photometry(g_mag: object, bp_mag: object, rp_mag: o
 
 
 def gaia_tess_conditioning(row):
-    """Apparent TESS magnitude and 1σ error [mag] from Gaia photometry.
+    """Apparent TESS magnitude and 1σ measurement error [mag] from Gaia photometry.
 
-    Stassun et al. (2019), AJ 158, 138, §2.3.1, Eqs. (1)–(2): combine
-    the 0.006 mag formal scatter with the paper's 0.1 mag extrapolation
-    allowance when applicable, or use its 0.6 mag colorless error.
+    Stassun et al. (2019), AJ 158, 138, §2.3.1, Eqs. (1)–(2): inside the
+    relation domain combine the 0.006 mag formal scatter with the paper's
+    0.1 mag extrapolation allowance when applicable. For a colorless source the
+    returned 1σ error is the measured G uncertainty only; Eq. (2)'s 0.6 mag is
+    a conservative scenario half-width for all but the reddest M dwarfs
+    (``relation_scenario_half_width_mag`` below), not a Gaussian sigma and not a
+    substitute for the Eq. (1) colour-domain bound.
     """
     g, bp, rp = (_finite_float(row.get(f"phot_{band}_mean_mag")) for band in ("g", "bp", "rp"))
     tmag, relation = tess_magnitude_from_gaia_photometry(g, bp, rp)
@@ -98,21 +103,20 @@ def gaia_tess_conditioning(row):
         raise ValueError("Gaia host conditioning needs a measured G and positive G uncertainty")
     inputs = {"relation": relation, "g_mag": g, "g_error": g_error}
     if relation == "stassun2019-eq2-no-valid-color":
-        scatter = 0.6
-        measurement_error = g_error
-    else:
-        bp_error, rp_error = (
-            _finite_float(row.get(f"phot_{band}_mean_mag_error")) for band in ("bp", "rp")
-        )
-        if bp is None or rp is None or bp_error is None or bp_error <= 0 or rp_error is None or rp_error <= 0:
-            raise ValueError("Gaia color host conditioning needs measured BP and RP uncertainties")
-        color = bp - rp
-        c = STASSUN_2019_G_TO_T_COEFFS
-        slope = (3 * c.c3 * color + 2 * c.c2) * color + c.c1
-        # The catalog does not provide inter-band covariances.
-        measurement_error = math.hypot(g_error, slope * bp_error, slope * rp_error)
-        scatter = math.hypot(0.006, 0.1) if relation == "stassun2019-eq1-tic-extrapolated" else 0.006
-        inputs.update(bp_mag=bp, rp_mag=rp, bp_error=bp_error, rp_error=rp_error)
+        inputs["relation_scenario_half_width_mag"] = STASSUN_2019_EQ2_CONSERVATIVE_ERROR_MAG
+        return tmag, g_error, inputs
+    bp_error, rp_error = (
+        _finite_float(row.get(f"phot_{band}_mean_mag_error")) for band in ("bp", "rp")
+    )
+    if bp is None or rp is None or bp_error is None or bp_error <= 0 or rp_error is None or rp_error <= 0:
+        raise ValueError("Gaia color host conditioning needs measured BP and RP uncertainties")
+    color = bp - rp
+    c = STASSUN_2019_G_TO_T_COEFFS
+    slope = (3 * c.c3 * color + 2 * c.c2) * color + c.c1
+    # The catalog does not provide inter-band covariances.
+    measurement_error = math.hypot(g_error, slope * bp_error, slope * rp_error)
+    scatter = math.hypot(0.006, 0.1) if relation == "stassun2019-eq1-tic-extrapolated" else 0.006
+    inputs.update(bp_mag=bp, rp_mag=rp, bp_error=bp_error, rp_error=rp_error)
     return tmag, math.hypot(measurement_error, scatter), {**inputs, "relation_scatter_mag": scatter}
 
 

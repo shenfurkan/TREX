@@ -92,7 +92,8 @@ def _retry_jax_batch(batch, *args, _prepared=None, **kwargs):
     kwargs["_chunk_plan"] = kwargs.get("_chunk_plan") or {}
     try:
         return batch(*args, **kwargs)
-    except Exception as exc:
+    except (MemoryError, OSError, RuntimeError) as exc:
+        # A smaller working set can recover a device failure, but not invalid inputs.
         host_logger("trex").warning(
             "JAX batch failed, retrying with halved chunks: %s: %s", type(exc).__name__, exc,
             extra={"event": "trex.batch.retry"})
@@ -475,8 +476,8 @@ def _scenario_stages(
 
     # Orbital shape is drawn from its prior: the observed single transit does
     # not pin eccentricity or the argument of periastron the way it pins the
-    # occultor radius and the inclination, so re-proposing them would buy no
-    # concentration.
+    # occultor radius and the inclination. The binary prior already normalizes
+    # on the detached support, so the pilot retains its original unit quantile.
     x_ecc = rng.random(n_draws)
     x_w = rng.random(n_draws)
     ecc = sample_ecc(x_ecc, planet=is_planet, P_orb=eff_period)
@@ -741,7 +742,7 @@ def _scenario_stages(
                 try:
                     prepared = batch_call(_prepare_only=True)
                     prepared.prepare(_previous_scenario)
-                except Exception as exc:
+                except (MemoryError, OSError, RuntimeError) as exc:
                     # Speculative setup cannot bypass the normal retry/fallback.
                     host_logger("trex").warning(
                         "TREX %s: overlapped setup failed; retrying through the batch path (%s)",
@@ -779,17 +780,28 @@ def _scenario_stages(
                 values = jax_call()
                 if not screening:
                     record_numerical_failure(idx_fast, values, "jax")
-                if screening:
+                else:
                     def full_grid(draws):
                         call = likelihood_call(slice(None), idx_fast[draws])
                         full = _retry_jax_batch(batch, *call.args, **call.keywords)
                         record_numerical_failure(idx_fast[draws], full, "jax-full-grid")
                         return full
 
-                    values = _screened_lnL(values, log_weight[idx_fast], full_grid)
+                    fast_log_weight = log_weight[idx_fast]
+                    values = _screened_lnL(values, fast_log_weight, full_grid)
+                    if capture_pilot and ess_out is not None and not np.any(numerical_failures[idx_fast]):
+                        skipped = np.flatnonzero(np.isneginf(values))
+                        # The evidence cutoff bounds weights at power one only; pilot
+                        # tempering can restore their influence. A scalar tail can
+                        # lower ESS, so complete the grid before testing combined ESS.
+                        if skipped.size and (idx_reference.size
+                                             or _log_weight_ess(values + fast_log_weight)
+                                             < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE):
+                            values[skipped] = full_grid(skipped)
                 lnL[idx_fast] = values
                 evaluated = True
-            except Exception as exc:
+            except (MemoryError, OSError, RuntimeError) as exc:
+                # Re-evaluate the original draws when the device fails during either grid.
                 kind = "EB" if is_EB else "TP"
                 _warn_jax_batch_fallback(kind, exc)
                 _record_jax_batch_fallback(jax_fallback_out, kind, idx_fast.size, exc)
@@ -968,6 +980,7 @@ def _scenario_stages(
             logw, occultor_quantile[0], x_ecc, x_w, x_inc, band_low,
             population_variates, background_population if background_star is not None else None,
             seed=pilot_seed.get(), scenario=(ldc_scenario, is_planet, use_2xP),
+            target_tess_mag=target_tess_mag, datasets=resolution_options.get("datasets", ()),
             **({"host_quantile": host_quantile} if host_quantile is not None else {}),
         )
         if centres is not None:

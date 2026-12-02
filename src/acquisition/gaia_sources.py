@@ -23,6 +23,10 @@ from .tpf import BTJD_REFERENCE_BJD
 # RUWE and the non_single_star bitmask as measured multiplicity context.
 # A missing value stays null rather than being given a numerical default.
 GAIA_CONE_QUERY_FILE = "gaia_cone_query.json"
+GAIA_DR3_SOURCE_TABLE = "gaiadr3.gaia_source"
+# Gaia DR3 astrometry refers to J2016.0 while DR2 rows carry J2015.5, so a
+# different reference epoch means the response belongs to another release.
+GAIA_DR3_REFERENCE_EPOCH_JYEAR = 2016.0
 GAIA_SOURCE_COLUMNS = (
     "source_id", "ra", "dec", "phot_g_mean_mag", "phot_bp_mean_mag", "phot_rp_mean_mag",
     "ruwe", "non_single_star", "pmra", "pmdec", "ref_epoch", "sep_arcsec", "phot_g_mean_flux",
@@ -32,6 +36,10 @@ GAIA_SOURCE_COLUMNS = (
     "ra_error", "dec_error", "pmra_error", "pmdec_error", "parallax_over_error",
     "phot_g_mean_flux_over_error", "phot_bp_mean_flux_over_error", "phot_rp_mean_flux_over_error",
 )
+
+
+class GaiaReleaseError(ValueError):
+    """A complete Gaia response whose rows belong to another data release."""
 
 
 def _finite_float(value):
@@ -141,6 +149,9 @@ def normalize_and_match_gaia(rows, ra_deg, dec_deg, epoch_jyear, *, match_radius
     uses its catalogue separation, because its Gaia-epoch position is then the
     only position the catalogue gives. Rows are validated here as well as in
     ``fetch_gaia_sources``: this function also accepts rows from other callers.
+    A row that declares a reference epoch other than J2016.0 is refused as
+    another release; a missing epoch is retained only where no propagation is
+    possible.
 
     ``expected_source_id`` is an optional caller-known Gaia DR3 identifier
     (for example from an exact-identity cross-match; TIC v8 ``GAIA`` values are
@@ -194,6 +205,11 @@ def normalize_and_match_gaia(rows, ra_deg, dec_deg, epoch_jyear, *, match_radius
         # mark astrometric/spectroscopic/eclipsing non-single-star processing.
         nss = source["non_single_star"]
         source["non_single_star"] = int(nss) if nss is not None and nss.is_integer() else None
+        if (source["reference_epoch_jyear"] is not None
+                and source["reference_epoch_jyear"] != GAIA_DR3_REFERENCE_EPOCH_JYEAR):
+            raise GaiaReleaseError(
+                "Gaia row {0} has reference epoch {1!r}; only J2016.0 DR3 astrometry is admitted".format(
+                    source_id, source["reference_epoch_jyear"]))
         if (source["ra_deg"] is None or source["dec_deg"] is None or source["separation_arcsec"] is None
                 or not 0 <= source["ra_deg"] < 360 or not -90 <= source["dec_deg"] <= 90
                 or source["separation_arcsec"] < 0):
@@ -241,6 +257,9 @@ def fetch_gaia_sources(ra_deg, dec_deg, radius_arcsec, output_dir, transport):
 
     A complete TAP response is not yet a target association: matching requires
     a declared coordinate epoch and proper-motion propagation by the caller.
+    Only J2016.0 DR3 astrometry is admitted; a response from another release is
+    retained and refused as a wrong release, separately from an incomplete or
+    malformed one.
     """
     values = (ra_deg, dec_deg, radius_arcsec)
     if (any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
@@ -250,15 +269,16 @@ def fetch_gaia_sources(ra_deg, dec_deg, radius_arcsec, output_dir, transport):
     columns.insert(GAIA_SOURCE_COLUMNS.index("sep_arcsec"),
                    "DISTANCE(POINT('ICRS', gs.ra, gs.dec), "
                    f"POINT('ICRS', {ra_deg}, {dec_deg}))*3600 AS sep_arcsec")
-    query = (f"SELECT {', '.join(columns)} FROM gaiadr3.gaia_source AS gs "
+    query = (f"SELECT {', '.join(columns)} FROM {GAIA_DR3_SOURCE_TABLE} AS gs "
              f"WHERE 1=CONTAINS(POINT('ICRS', gs.ra, gs.dec), "
              f"CIRCLE('ICRS', {ra_deg}, {dec_deg}, {radius_arcsec / 3600.0})) ORDER BY sep_arcsec ASC")
     arguments = urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query})
     output = Path(output_dir)
     retrieval_id = uuid4().hex
-    record = {"table": "gaiadr3.gaia_source", "query": query, "radius_arcsec": radius_arcsec,
+    record = {"table": GAIA_DR3_SOURCE_TABLE, "query": query, "radius_arcsec": radius_arcsec,
               "responses": [], "failures": []}
     parse_error = None
+    wrong_release = None
     for backend in (transport.ESA_GAIA_TAP_URL, transport.AIP_GAIA_TAP_URL):
         url = backend + "?" + arguments
         before = len(transport.transport_failures)
@@ -278,14 +298,25 @@ def fetch_gaia_sources(ra_deg, dec_deg, radius_arcsec, output_dir, transport):
         record["responses"].append(response)
         try:
             rows = _complete_rows(body)
-        except Exception as exc:
+        except GaiaReleaseError as exc:
+            wrong_release = exc
+            response["reason"] = f"{type(exc).__name__}: {exc}"
+            continue
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
             # An HTTP 200 with a truncated or malformed table: the other mirror may answer completely.
+            # These are the archive parser's and row admission's malformed-input
+            # exceptions; an unexpected defect must not become a retryable outage.
             parse_error = exc
             response["reason"] = f"{type(exc).__name__}: {exc}"
             continue
         record.update(status="available", row_count=len(rows))
         write_json(output / GAIA_CONE_QUERY_FILE, record)
         return rows, record
+    if wrong_release is not None and not any(not item["retryable"] for item in record["failures"]):
+        record.update(status="unavailable", reason=f"{type(wrong_release).__name__}: {wrong_release}")
+        write_json(output / GAIA_CONE_QUERY_FILE, record)
+        raise AcquisitionError(
+            f"Gaia cone response is not the admitted DR3 release: {wrong_release}", retryable=False) from wrong_release
     if parse_error is not None and not any(not item["retryable"] for item in record["failures"]):
         record.update(status="unavailable", reason=f"{type(parse_error).__name__}: {parse_error}")
         write_json(output / GAIA_CONE_QUERY_FILE, record)
@@ -299,24 +330,35 @@ def fetch_gaia_sources(ra_deg, dec_deg, radius_arcsec, output_dir, transport):
 
 
 def _complete_rows(body):
-    """Rows of a complete cone VOTable with canonical source IDs; raises when incomplete."""
+    """Rows of a complete Gaia DR3 cone VOTable; raises when incomplete or another release."""
     parsed = parse_votable_bytes(body)
     table = parsed["table"]
     if list(table.colnames) != list(GAIA_SOURCE_COLUMNS):
-        raise ValueError("Gaia response has unexpected columns")
+        raise ValueError(f"Gaia response has unexpected columns for {GAIA_DR3_SOURCE_TABLE}")
     dtype = table["source_id"].dtype
     if dtype.kind != "i" or dtype.itemsize != 8:
         raise ValueError("Gaia source identifiers must be signed 64-bit integers")
     rows = [dict(zip(GAIA_SOURCE_COLUMNS, row)) for row in parsed["data"]]
-    identities = [gaia_identifier(row["source_id"]) for row in rows]
+    identities = []
+    for row in rows:
+        try:
+            identities.append(gaia_identifier(row["source_id"]))
+        except ValueError as exc:
+            raise ValueError(f"Gaia response contains an incomplete or malformed source row: {exc}") from exc
     if len(identities) != len(set(identities)):
         raise ValueError("Gaia response contains duplicate source identities")
     for row, source_id in zip(rows, identities):
         row["source_id"] = source_id
-        for key in ("ra", "dec", "sep_arcsec"):
+        for key in ("ra", "dec", "sep_arcsec", "ref_epoch"):
             if (isinstance(row[key], bool) or not isinstance(row[key], (int, float))
                     or not math.isfinite(row[key])):
                 raise ValueError("Gaia response contains an incomplete astrometric row")
         if not 0 <= row["ra"] < 360 or not -90 <= row["dec"] <= 90 or row["sep_arcsec"] < 0:
             raise ValueError("Gaia response contains an invalid astrometric row")
+        # shortcut: release identity is inferred from the J2016.0 epoch, not the
+        # VOTable INFO/PARAM metadata; upgrade when the shared parser exposes it.
+        if row["ref_epoch"] != GAIA_DR3_REFERENCE_EPOCH_JYEAR:
+            raise GaiaReleaseError(
+                "Gaia response contains a source at reference epoch {0!r}; only J2016.0 DR3 astrometry is "
+                "admitted".format(row["ref_epoch"]))
     return rows

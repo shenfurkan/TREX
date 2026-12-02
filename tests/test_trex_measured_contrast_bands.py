@@ -13,8 +13,10 @@ import numpy as np
 import pytest
 
 from trex.populations.companion_imaging import (
+    ContrastCompleteness,
     ContrastCurve,
     MeasuredContrastSet,
+    binary_imaging_log_prior,
     imaging_log_prior,
 )
 
@@ -184,3 +186,45 @@ def test_curve_support_is_not_extrapolated_past_its_outer_edge():
     assert np.isnan(float(curve.at(1.5 + 1e-9)))
     assert np.isnan(float(curves.at("TESS", 1.5 + 1e-9)))
     assert np.isnan(curves.at("TESS", np.array([1.5 + 1e-9, 4.0]))).all()
+
+
+def test_unit_throughput_preserves_the_original_step_and_coverage():
+    curve = _curve([0.5, 1.5], [0.0, 0.0])
+    calibration = ContrastCompleteness(curve, np.ones((4, 2)), "synthetic injections")
+    separation = np.array([1.0, 1.0, 1.6, 1.0, 1.0])
+    flux = _flux_ratio(np.array([-1.0, 1.0, -1.0, 0.0, 1.0]))
+    prior = np.array([0.0, -0.5, 0.0, 0.0, -np.inf])
+    expected = imaging_log_prior(flux, separation, curve.separations, curve.contrasts, prior)
+    actual = imaging_log_prior(flux, separation, None, None, prior, completeness=calibration)
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_throughput_and_azimuth_condition_a_deferred_binary_prior():
+    curve = _curve([0.5, 1.5], [5.0, 5.0])
+    calibration = ContrastCompleteness(curve, [[1.0, 1.0], [0.5, 0.5], [0.0, 0.0]], "synthetic injections")
+    # At 4.5 mag the companion is detectable only in the first sector:
+    # the second sector's corrected threshold is 5 + 2.5 log10(0.5).
+    flux = _flux_ratio(4.5)
+    priors = imaging_log_prior(flux, np.ones(3), None, None, np.zeros(3), completeness=calibration,
+                               position_angle_deg=[30.0, 150.0, 270.0])
+    np.testing.assert_array_equal(priors, [-np.inf, 0.0, 0.0])
+    np.testing.assert_array_equal(calibration.detection_probability(1.0, [6.0, 4.5, 1.0]), [0, 1/3, 2/3])
+    assert calibration.detection_probability(2.0, 1.0) == 0.0, "off curve, imaging provides no constraint"
+
+    deferred = []
+    prior = np.array([-0.2, -np.inf])
+    unchanged = imaging_log_prior(flux, [1.0, 1.0], None, None, prior,
+                                  completeness=calibration, deferred=deferred)
+    np.testing.assert_array_equal(unchanged, prior)
+    # Light from the secondary on this host doubles the flux, passing both
+    # nonzero thresholds while the zero-throughput sector still cannot exclude it.
+    actual = binary_imaging_log_prior(prior, deferred, flux, True)
+    np.testing.assert_allclose(actual, [-0.2 + np.log(1/3), -np.inf], rtol=0.0, atol=1e-15)
+
+
+def test_throughput_rejects_unknown_values_and_wrong_radial_grid():
+    curve = _curve([0.5, 1.5], [2.0, 3.0])
+    with pytest.raises(ValueError, match="throughput"):
+        ContrastCompleteness(curve, [[1.0, np.nan]], "synthetic injections")
+    with pytest.raises(ValueError, match="throughput"):
+        ContrastCompleteness(curve, [[1.0]], "synthetic injections")

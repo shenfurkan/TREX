@@ -270,10 +270,8 @@ class JointBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
         self.use_2xP = bool(getattr(reference, "use_2xP", False))
         self.use_flat_priors = bool(getattr(reference, "use_flat_priors", False))
         if not planet:
-            self.eccentricity_power = (
-                priors.MOE2017_ECCENTRICITY_POWERLAW_SHORT
-                if self.period_days <= priors.MOE2017_ECCENTRICITY_PERIOD_BREAK_DAYS
-                else 1.0 + priors.moe2017_binary_eccentricity_eta(self.period_days))
+            self.eccentricity_limit, self.eccentricity_exponent = (
+                priors.binary_eccentricity_transform_parameters(self.period_days))
         # The scalar per-dataset pair ratio and the hosted joint atmosphere
         # both use the population light's A_V in every band
         # (nested_population._band_pair_ratio, ScenarioObservations.evaluate
@@ -364,7 +362,7 @@ class JointBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
                 coefficients = self.fixed_q_coefficients
             floor, steep_lower, a1, a2, i1, i2, i3 = coefficients
             q = _mass_ratio_inverse(point[0], floor, steep_lower, a1, a2, i1, i2, i3)
-            ecc = point[1] ** (1.0 / self.eccentricity_power)
+            ecc = self.eccentricity_limit * point[1] ** self.eccentricity_exponent
             argp = point[2] * physical.FULL_TURN_DEGREES
             support = support & (
                 (q >= priors.MOE2017_Q_TWIN_THRESHOLD) if self.use_2xP
@@ -493,10 +491,8 @@ class JointBackgroundPopulationUnitIntegrand:
         self.use_2xP = bool(getattr(reference, "use_2xP", False))
         self.use_flat_priors = bool(getattr(reference, "use_flat_priors", False))
         if not planet:
-            self.eccentricity_power = (
-                priors.MOE2017_ECCENTRICITY_POWERLAW_SHORT
-                if self.period_days <= priors.MOE2017_ECCENTRICITY_PERIOD_BREAK_DAYS
-                else 1.0 + priors.moe2017_binary_eccentricity_eta(self.period_days))
+            self.eccentricity_limit, self.eccentricity_exponent = (
+                priors.binary_eccentricity_transform_parameters(self.period_days))
         self.log_occurrence_weight = float(population.log_occurrence_weight)
         self.field_radius_arcsec = float(population.field_radius_arcsec)
         selection = np.asarray(population.selection_mag, dtype=np.float64)
@@ -612,7 +608,7 @@ class JointBackgroundPopulationUnitIntegrand:
             support = support & domain[index]
             q = _mass_ratio_inverse(point[0], q_floor[index], steep_lower[index],
                                     a1[index], a2[index], i1[index], i2[index], i3[index])
-            ecc = point[1] ** (1.0 / self.eccentricity_power)
+            ecc = self.eccentricity_limit * point[1] ** self.eccentricity_exponent
             argp = point[2] * physical.FULL_TURN_DEGREES
             support = support & (
                 (q >= priors.MOE2017_Q_TWIN_THRESHOLD) if self.use_2xP

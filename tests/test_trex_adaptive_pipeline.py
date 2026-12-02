@@ -46,15 +46,29 @@ def _case():
 
 def test_real_native_draws_scale_pipeline_without_changing_shape_order_or_values(device, monkeypatch):
     reference, points = _case()
-    # TEST_DESIGN: actual compiler memory counters remain authoritative. Only the
-    # hardware headroom is explicit; no numerical evaluation or prior is mocked.
-    monkeypatch.setattr(models, "_jax_batch_memory_budget_bytes", lambda device=None: 1 << 30)
     evaluator = NativeUnitCubeBatch(reference, points)
+    required = evaluator._compiled_bytes(device, evaluator.block)
+    assert required is not None, (
+        f"this backend reported no compiled working set for the {evaluator.block}-draw block; "
+        "the capacity-adaptive check needs a measured counter")
+    # TEST_DESIGN: actual compiler memory counters remain authoritative; the
+    # hardware headroom is the measured two-block working set, not a device class.
+    # No numerical evaluation or prior is mocked.
+    monkeypatch.setattr(
+        models, "_jax_batch_memory_budget_bytes",
+        lambda device=None: 2 * required + evaluator.block * np.dtype(np.float64).itemsize)
     values = evaluator(slice(0, len(points)))
     provenance = evaluator.provenance()
     assert "adaptive_pipeline" in provenance, "native callback lacks capacity-adaptive execution metadata"
     plans = provenance["adaptive_pipeline"]
-    assert plans and any(wave["in_flight_blocks"] >= 2 for plan in plans for wave in plan["waves"])
+    waves = [wave for plan in plans for wave in plan["waves"]]
+    concurrent = [wave for wave in waves if wave["in_flight_blocks"] >= 2]
+    assert concurrent, ("pipeline never reached two in-flight blocks: observed widths "
+                        f"{[wave['in_flight_blocks'] for wave in waves]}")
+    recorded = [wave["compiled_block_bytes"] for wave in concurrent]
+    assert recorded == [required] * len(concurrent), (
+        f"waves at two or more in-flight blocks recorded compiled_block_bytes={recorded}, "
+        f"expected the measured {required}")
     assert evaluator.block == 1024
     assert provenance["logical_likelihood_calls"] == len(points)
     assert any(np.isfinite(values))
@@ -289,6 +303,26 @@ def test_allocation_ceiling_survives_capacity_recovery(monkeypatch):
     assert recovered == [0, 1]
     assert launched == [0, 1]
     assert all(row["in_flight_blocks"] == 1 for row in pipeline.provenance()["waves"])
+
+
+def test_drain_propagates_a_broken_read_callback_without_reclassifying_it():
+    pipeline = OrderedBlockPipeline(max_depth=2)
+    pipeline.depth = 2
+    defect = TypeError("invalid read callback")
+
+    def launch(start, size):
+        return start, size
+
+    def read(start, size):
+        if start == 0:
+            raise MemoryError("device allocation failed")
+        raise defect
+
+    with pytest.raises(TypeError, match="invalid read callback") as caught:
+        pipeline.run([0, 1], launch, read, lambda: {"capacity_blocks": 2}, device="cpu", block=1)
+    assert caught.value is defect and caught.value.__cause__ is None, (
+        f"unexpected allocation-failure classification: {caught.value.__cause__!r}"
+    )
 
 
 def test_adaptive_wave_measurement_carries_counters_and_bounds_provenance(monkeypatch):

@@ -16,6 +16,7 @@ from trex.evidence import evidence_escalation_calls as escalation_calls
 from trex.evidence import evidence_escalation_run as escalation_run
 from trex.evidence import nested_evidence as nested
 from trex.evidence import nested_importance, nested_sampling
+from trex.evidence.nested_checkpoint import CheckpointInputMismatch
 from tests.trex.evidence.escalation_support import _base_kwargs, _binding_evidence, _result
 
 
@@ -25,6 +26,37 @@ def _prior(x):
 
 def _likelihood(x):
     return -20.0 * float(np.sum((x - 0.5) ** 2))
+
+
+def _nearly_flat_likelihood(x):
+    return -0.2 * float(np.sum((x - 0.5) ** 2))
+
+
+def test_dynesty_resumes_first_baseline_iteration_before_dynamic_batches(tmp_path, monkeypatch):
+    controls = nested._SamplerControls(20, 10.0, 30_000, 7, 1)
+    args = (_prior, _nearly_flat_likelihood, controls, "analytic-nearly-flat", 5)
+    monkeypatch.setattr(nested_sampling, "_monotonic", lambda: 0.0)
+    with nested.nested_checkpoint(tmp_path / "complete", deadline=50.0):
+        complete = nested._run_nested_sampler(*args)
+
+    prefix = tmp_path / "split"
+    clock = iter([0.0, 0.0, 100.0])
+    monkeypatch.setattr(nested_sampling, "_monotonic", lambda: next(clock, 100.0))
+    with nested.nested_checkpoint(prefix, deadline=50.0), pytest.raises(
+        nested.NestedCheckpointPaused, match="sampler checkpoint retained",
+    ):
+        nested._run_nested_sampler(*args)
+
+    monkeypatch.setattr(nested_sampling, "_monotonic", lambda: 0.0)
+    with nested.nested_checkpoint(prefix, deadline=50.0):
+        resumed = nested._run_nested_sampler(*args)
+
+    assert resumed.log_evidence == complete.log_evidence, (complete.log_evidence, resumed.log_evidence)
+    np.testing.assert_array_equal(resumed.posterior_unit_samples, complete.posterior_unit_samples)
+    np.testing.assert_array_equal(resumed.posterior_weights, complete.posterior_weights)
+    assert resumed.monitored_likelihood_calls == complete.monitored_likelihood_calls, (
+        complete.monitored_likelihood_calls, resumed.monitored_likelihood_calls,
+    )
 
 
 def _process_run(mode, directory, n_jobs, pause_stage="base"):
@@ -226,25 +258,59 @@ def test_importance_refinement_keeps_partial_values_without_repeating_likelihood
     posterior = [(rng.uniform(size=(200, 2)), np.full(200, 1 / 200))]
     monkeypatch.setattr(nested_importance, "_IMPORTANCE_EVALUATION_CHUNK", 32)
     kwargs = dict(n_dimensions=2, random_seed=123, n_jobs=1, n_draws=128)
-    expected = nested._run_importance_sampler(_prior, _likelihood, posterior, **kwargs)
     calls = []
     original = nested._LogLikelihoodBlock.__call__
+
     def observe(self, points):
         calls.extend(points.copy())
         return original(self, points)
+
     monkeypatch.setattr(nested._LogLikelihoodBlock, "__call__", observe)
+    expected = nested._run_importance_sampler(_prior, _likelihood, posterior, **kwargs)
+    expected_points = np.array(calls)
+    calls.clear()
+    prefix = tmp_path / "importance"
     clock = iter([0.0] * 3 + [100.0] * 1000)
     monkeypatch.setattr(nested_importance, "_monotonic", lambda: next(clock))
-    with pytest.raises(nested.NestedCheckpointPaused):
-        with nested.nested_checkpoint(tmp_path / "importance", deadline=50.0):
+    with pytest.raises(nested.NestedCheckpointPaused, match="during importance refinement"):
+        with nested.nested_checkpoint(prefix, deadline=50.0):
             nested._run_importance_sampler(_prior, _likelihood, posterior, **kwargs)
-    assert 0 < len(calls) < expected.n_likelihood_calls
+    retained = len(calls)
+    assert 0 < retained < expected.n_likelihood_calls, (retained, expected.n_likelihood_calls)
+
     monkeypatch.setattr(nested_importance, "_monotonic", lambda: 0.0)
-    with nested.nested_checkpoint(tmp_path / "importance", deadline=50.0):
+    with pytest.raises(CheckpointInputMismatch, match="importance checkpoint inputs do not match"):
+        with nested.nested_checkpoint(prefix, deadline=50.0):
+            nested._run_importance_sampler(_prior, _likelihood, posterior, **{**kwargs, "random_seed": 124})
+    assert len(calls) == retained, f"changed seed: expected {retained} calls, got {len(calls)}"
+
+    default_rng = np.random.default_rng
+
+    def advanced_rng(seed):
+        generator = default_rng(seed)
+        generator.random()
+        return generator
+
+    with monkeypatch.context() as rng_patch:
+        rng_patch.setattr(np.random, "default_rng", advanced_rng)
+        with pytest.raises(CheckpointInputMismatch, match="importance checkpoint inputs do not match"):
+            with nested.nested_checkpoint(prefix, deadline=50.0):
+                nested._run_importance_sampler(_prior, _likelihood, posterior, **kwargs)
+    assert len(calls) == retained, f"changed RNG state: expected {retained} calls, got {len(calls)}"
+
+    with nested.nested_checkpoint(prefix, deadline=50.0):
         actual = nested._run_importance_sampler(_prior, _likelihood, posterior, **kwargs)
-    assert actual == expected
-    assert len(calls) == expected.n_likelihood_calls
-    assert len(np.unique(np.asarray(calls), axis=0)) == len(calls)
+    # Timers observe this call only; a resumed call legitimately reports its own
+    # portion, so every other provenance field must still match exactly.
+    def untimed(provenance):
+        return {key: value for key, value in provenance.items()
+                if key not in {"proposal_density_seconds", "likelihood_seconds"}}
+
+    assert actual._replace(execution_provenance=None) == expected._replace(execution_provenance=None)
+    assert untimed(actual.execution_provenance) == untimed(expected.execution_provenance)
+    np.testing.assert_array_equal(
+        calls, expected_points, err_msg="resumed evaluations must match the uninterrupted draw order without repeats",
+    )
 
 
 @pytest.mark.parametrize("change", ["inputs", "payload", "missing-digest", "payload-shape", "payload-dtype"])

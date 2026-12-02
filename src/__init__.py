@@ -6,3 +6,10 @@ acquisition, probability-table and representative-fit compatibility. This is
 not numerical equivalence to the official TRICERATOPS population model or planet
 validation. Importing this namespace performs no device/network work.
 """
+
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("trex")
+except PackageNotFoundError:  # a source tree imported without installed metadata
+    __version__ = "0+unknown"

@@ -83,6 +83,7 @@ from trex.evidence.mc_target import N_TARGET_SCENARIOS as N_TARGET_SCENARIOS
 from trex.evidence.mc_target import NEIGHBOR_SCENARIO_NAMES as NEIGHBOR_SCENARIO_NAMES
 from trex.evidence.mc_target import TARGET_SCENARIO_SPECS as TARGET_SCENARIO_SPECS
 from trex.evidence.mc_target import _period_weighted_evidences as _period_weighted_evidences
+from trex.evidence.mc_target import prior_unsupported_scenarios as prior_unsupported_scenarios
 from trex.evidence.mc_target import scenario_period_log_priors as scenario_period_log_priors
 from trex.evidence.mc_target import resolved_neighbor_host as resolved_neighbor_host
 from trex.evidence.mc_target import calc_target_evidences as calc_target_evidences
@@ -200,6 +201,12 @@ def compute_fpp_nfpp(
     if len(values) < N_TARGET_SCENARIOS:
         raise ValueError(f"scenario vector must contain at least {N_TARGET_SCENARIOS} target scenarios")
     probs, norm_status = _normalize_probabilities(values)
+    # A zero period-prior density is a structural exclusion, not zero sampled
+    # evidence. The remaining scenarios cannot normalize into an FPP for the
+    # full scenario set, so the caller receives no number.
+    prior_unsupported = prior_unsupported_scenarios(period_days, len(values))
+    if prior_unsupported:
+        return float("nan"), float("nan"), probs, "prior-unsupported"
 
     zero_sampled = bool(effective_sample_sizes is not None and any(
         0 <= index < len(values) and np.isneginf(values[index])
@@ -241,6 +248,75 @@ def compute_fpp_nfpp(
     return fpp, nfpp, probs, norm_status
 
 
+def compare_contrast_curve_fpp(
+    contrast_curve, *, n_draws: int, random_seed: int, resolution_limit_arcsec: float, **evidence_inputs,
+) -> dict:
+    """Run paired Monte Carlo FPP/NFPP diagnostics using reference TESS light.
+
+    Collier et al. (2026), DOI 10.3847/1538-3881/aea4aa, Methods, Dual-Contrast
+    Mode: evaluate the same seed with and without the measured curve. Pass the
+    scientific inputs of ``calc_target_evidences``; the independent unresolved
+    separation limit [arcsec] must be fixed in both arms. The curve must use
+    native TESS contrasts [mag], as must the background population. Unavailable
+    or degenerate arms keep their evidence and status but have no FPP/NFPP or
+    paired difference.
+    """
+    from trex.populations.background import declared_background_selection
+    from trex.populations.companion_imaging import ContrastCurve
+    from trex.stellar_light.host_limb_darkening import CANONICAL_TESS_BAND_ID
+
+    if (not isinstance(contrast_curve, ContrastCurve)
+            or contrast_curve.band_id not in ("TESS", CANONICAL_TESS_BAND_ID)
+            or not contrast_curve.source):
+        raise ValueError("contrast comparison requires a curve with a declared TESS band and source")
+    if (isinstance(random_seed, (bool, np.bool_)) or not isinstance(random_seed, (int, np.integer))
+            or random_seed < 0):
+        raise ValueError("contrast comparison requires a nonnegative integer seed")
+    if resolution_limit_arcsec is None:
+        raise ValueError("contrast comparison requires an independent unresolved separation limit")
+    if (evidence_inputs.get("stellar_light") is not None
+            or evidence_inputs.get("joint_observations") is not None):
+        raise ValueError("contrast comparison requires the reference TESS light model")
+    population = evidence_inputs.get("background_population")
+    if population is not None:
+        # The background prior computes its contrasts in the selection band.
+        selection = declared_background_selection(
+            population, target_tess_mag=evidence_inputs.get("target_tess_mag"),
+        )
+        if not selection.legacy_tess:
+            raise ValueError("contrast comparison requires TESS-band background contrasts")
+    if evidence_inputs.keys() & {
+        "contrast_separations", "contrast_values", "initial_mc_recovery",
+        "ess_out", "ldc_provenance", "support_state_out", "jax_fallback_out",
+        "representative_fit_out", "importance_centres_out",
+    }:
+        raise ValueError("contrast comparison owns its curve, evidence outputs and checkpoint handling")
+
+    arms = {}
+    for label, curve in (("with_contrast", contrast_curve), ("without_contrast", None)):
+        ess, fits = {}, {}
+        lnz, status = calc_target_evidences(
+            **evidence_inputs, n_draws=n_draws, random_seed=random_seed, ess_out=ess,
+            representative_fit_out=fits,
+            resolution_limit_arcsec=resolution_limit_arcsec,
+            contrast_separations=None if curve is None else curve.separations,
+            contrast_values=None if curve is None else curve.contrasts,
+        )
+        fpp = nfpp = None
+        if status == "ok" and any(row.get("status") == "unavailable" for row in fits.values()):
+            status = "unavailable"
+        if status == "ok":
+            fpp, nfpp, _, status = compute_fpp_nfpp(lnz, ess, period_days=evidence_inputs["period_days"])
+        arms[label] = dict(status=status, lnZ=lnz, effective_sample_sizes=ess, scenario_fits=fits,
+                           fpp=fpp if status == "ok" else None, nfpp=nfpp if status == "ok" else None)
+    with_curve, without_curve = arms["with_contrast"], arms["without_contrast"]
+    return dict(
+        **arms, n_draws=int(n_draws), random_seed=int(random_seed), contrast_source=contrast_curve.source,
+        delta_fpp=(with_curve["fpp"] - without_curve["fpp"]
+                   if with_curve["status"] == without_curve["status"] == "ok" else None),
+    )
+
+
 __all__ = [
     "SCENARIO_TP",
     "SCENARIO_EB",
@@ -264,7 +340,9 @@ __all__ = [
     "MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE",
     "MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY",
     "calc_target_evidences",
+    "compare_contrast_curve_fpp",
     "compute_fpp_nfpp",
+    "prior_unsupported_scenarios",
     "scenario_period_log_priors",
     "degenerate_evidence_scenarios",
     "unconverged_probability_mass",

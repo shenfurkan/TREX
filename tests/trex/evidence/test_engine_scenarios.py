@@ -18,6 +18,7 @@ from trex.models.likelihoods import simulate_EB
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.evidence.marginal_likelihoods import N_TARGET_SCENARIOS
 from trex.evidence.marginal_likelihoods import SCENARIO_DTP
+from trex.evidence.marginal_likelihoods import SCENARIO_EB
 from trex.evidence.marginal_likelihoods import SCENARIO_PTP
 from trex.evidence.marginal_likelihoods import SCENARIO_TP
 from trex.evidence.marginal_likelihoods import compute_fpp_nfpp
@@ -485,6 +486,133 @@ def test_generate_diagnostics_retains_effective_sample_sizes_when_converged():
     assert result.effective_sample_sizes["TP"] == pytest.approx(4000.0)
 
 
+def test_joint_fpp_nfpp_sampling_uncertainty_matches_repeated_seed_spread():
+    """The delta-method joint error is checked against an independent ensemble.
+
+    Scenario evidences are independent draws, so the analytic gradient
+    ``p_i (1{set} - p_set)`` propagates each reported evidence error into FPP
+    and NFPP. Three independent repeated-seed ensembles must reproduce the
+    reported standard errors and covariance; this is a sampling check, not a
+    population-spread or calibration claim.
+    """
+    from trex.evidence.diagnostics import generate_diagnostics
+
+    lnZ = np.full(N_TARGET_SCENARIOS + 1, -100.0)
+    lnZ[SCENARIO_TP] = 0.0
+    lnZ[SCENARIO_EB] = -1.0
+    lnZ[N_TARGET_SCENARIOS] = -2.0  # first NTP neighbor scenario
+    errors = {index: 1.0 / math.sqrt(10_000.0) for index in range(N_TARGET_SCENARIOS + 1)}
+    result = generate_diagnostics(
+        lnZ, effective_sample_sizes={index: 10_000.0 for index in errors})
+    record = result.sampling_uncertainty
+
+    assert record["status"] == "available"
+    assert record["population_spread_included"] is False
+    probabilities = result.probs
+    planet = (SCENARIO_TP, SCENARIO_PTP, SCENARIO_DTP)
+    false_mask = np.ones(probabilities.size, dtype=bool)
+    false_mask[list(planet)] = False
+    near_mask = np.arange(probabilities.size) >= N_TARGET_SCENARIOS
+    fpp = float(np.sum(probabilities[false_mask]))
+    nfpp = float(np.sum(probabilities[near_mask]))
+    sigma = np.array([errors[index] for index in range(probabilities.size)])
+    fpp_gradient = (false_mask.astype(float) - fpp) * probabilities
+    nfpp_gradient = (near_mask.astype(float) - nfpp) * probabilities
+    expected_variance_fpp = float(np.sum(fpp_gradient**2 * sigma**2))
+    expected_variance_nfpp = float(np.sum(nfpp_gradient**2 * sigma**2))
+    expected_covariance = float(np.sum(fpp_gradient * nfpp_gradient * sigma**2))
+
+    assert record["fpp_standard_error"] == pytest.approx(
+        math.sqrt(expected_variance_fpp), rel=1e-12)
+    assert record["nfpp_standard_error"] == pytest.approx(
+        math.sqrt(expected_variance_nfpp), rel=1e-12)
+    assert record["fpp_nfpp_covariance"] == pytest.approx(expected_covariance, rel=1e-12)
+    assert record["fpp_nfpp_correlation"] == pytest.approx(
+        expected_covariance / math.sqrt(expected_variance_fpp * expected_variance_nfpp), rel=1e-12)
+
+    for seed in (3, 17, 29):
+        rng = np.random.default_rng(seed)
+        ensemble = lnZ[None, :] + rng.standard_normal((20_000, lnZ.size)) * sigma
+        exponent = ensemble - ensemble.max(axis=1, keepdims=True)
+        weights = np.exp(exponent)
+        probabilities_draw = weights / weights.sum(axis=1, keepdims=True)
+        fpp_draw = probabilities_draw[:, false_mask].sum(axis=1)
+        nfpp_draw = probabilities_draw[:, near_mask].sum(axis=1)
+        assert np.std(fpp_draw, ddof=1) == pytest.approx(
+            record["fpp_standard_error"], rel=0.03), f"seed {seed}"
+        assert np.std(nfpp_draw, ddof=1) == pytest.approx(
+            record["nfpp_standard_error"], rel=0.03), f"seed {seed}"
+        assert np.cov(fpp_draw, nfpp_draw, ddof=1)[0, 1] == pytest.approx(
+            record["fpp_nfpp_covariance"], rel=0.03), f"seed {seed}"
+
+
+def test_joint_sampling_uncertainty_names_a_missing_scenario_error():
+    """A normalized scenario without a reported error makes the joint estimate unavailable."""
+    from trex.evidence.diagnostics import generate_diagnostics
+
+    lnZ = np.full(N_TARGET_SCENARIOS + 1, -100.0)
+    lnZ[SCENARIO_TP] = 0.0
+    lnZ[N_TARGET_SCENARIOS] = -1.0
+    result = generate_diagnostics(
+        lnZ, effective_sample_sizes={SCENARIO_TP: 10_000.0})
+    record = result.sampling_uncertainty
+
+    assert result.fpp is not None and result.nfpp is not None
+    assert record["status"] == "unavailable"
+    assert record["reason"] == "missing-scenario-log-evidence-error"
+    assert "fpp_standard_error" not in record
+    assert any(name.startswith("NTP[") for name in record["scenarios_without_log_evidence_error"])
+
+
+def test_joint_sampling_uncertainty_uses_a_substituted_estimator_error():
+    """A refined scenario's own error replaces the Monte Carlo ESS it replaced."""
+    from trex.evidence.diagnostics import generate_diagnostics
+
+    lnZ = np.full(N_TARGET_SCENARIOS, -100.0)
+    lnZ[SCENARIO_TP] = 0.0
+    lnZ[SCENARIO_EB] = -1.0
+    nested = {"index": SCENARIO_EB, "reported_log_evidence_error_nats": 0.2}
+    result = generate_diagnostics(
+        lnZ,
+        effective_sample_sizes={index: 10_000.0 for index in range(N_TARGET_SCENARIOS) if index != SCENARIO_EB},
+        nested_provenance={"EB": nested},
+    )
+    probabilities = result.probs
+    errors = np.full(lnZ.size, 1.0 / math.sqrt(10_000.0))
+    errors[SCENARIO_EB] = 0.2
+    planet = (SCENARIO_TP, SCENARIO_PTP, SCENARIO_DTP)
+    false_mask = np.ones(lnZ.size, dtype=bool)
+    false_mask[list(planet)] = False
+    gradient = (false_mask.astype(float) - result.fpp) * probabilities
+    expected = math.sqrt(float(np.sum(gradient**2 * errors**2)))
+    assert result.sampling_uncertainty["status"] == "available"
+    assert result.sampling_uncertainty["fpp_standard_error"] == pytest.approx(expected, rel=1e-12)
+    # The substituted error changes the estimate; a fallback to the replaced
+    # Monte Carlo ESS would leave it at the unrefined value.
+    assert result.sampling_uncertainty["fpp_standard_error"] != pytest.approx(
+        math.sqrt(float(np.sum(gradient**2 * np.square(1.0 / math.sqrt(10_000.0))))), rel=1e-3)
+
+
+@pytest.mark.parametrize("log_odds", [-400.0, -250.0, 250.0, 400.0])
+def test_joint_sampling_standard_errors_resolve_a_rare_host(log_odds):
+    lnZ = np.full(N_TARGET_SCENARIOS + 1, -np.inf)
+    lnZ[SCENARIO_TP] = 0.0
+    lnZ[N_TARGET_SCENARIOS] = log_odds
+    result = generate_diagnostics(
+        lnZ, effective_sample_sizes={SCENARIO_TP: 400.0, N_TARGET_SCENARIOS: 100.0})
+    uncertainty = result.sampling_uncertainty
+
+    # Only target and nearby planets have weight, so FPP == NFPP. For either
+    # dominant host, dP/dlog_odds = rare_odds / (1 + rare_odds)^2.
+    rare_odds = math.exp(-abs(log_odds))
+    expected = rare_odds / (1.0 + rare_odds)**2 * math.hypot(1 / 20, 1 / 10)
+    assert uncertainty["status"] == "available", uncertainty
+    assert uncertainty["fpp_standard_error"] == pytest.approx(expected, rel=1e-12, abs=0.0), uncertainty
+    assert uncertainty["nfpp_standard_error"] == pytest.approx(expected, rel=1e-12, abs=0.0), uncertainty
+    assert uncertainty["fpp_nfpp_covariance"] == pytest.approx(expected**2, rel=1e-12, abs=0.0), uncertainty
+    assert uncertainty["fpp_nfpp_correlation"] == pytest.approx(1.0, rel=1e-12), uncertainty
+
+
 def test_trex_evidence_unavailable_error_carries_the_convergence_record(monkeypatch, tmp_path):
     """A deferred run must carry the per-scenario table that explains it.
 
@@ -539,6 +667,57 @@ def test_trex_evidence_unavailable_error_carries_the_convergence_record(monkeypa
     assert diagnostics["effective_sample_sizes"]["TP"] == pytest.approx(1.0)
     assert diagnostics["unconverged_scenarios"]["TP"] == pytest.approx(1.0)
     assert diagnostics["unconverged_probability_mass"] > 0.5
+    assert diagnostics["sampling_uncertainty"]["status"] == "unavailable"
+    assert diagnostics["sampling_uncertainty"]["reason"] == "degenerate-evidence-set"
+
+
+def test_colorless_host_is_admitted_on_its_recorded_domain_bound():
+    """A colorless host's point Eq. (2) share can be too small for the depth.
+
+    The recorded Eq. (1) colour-domain bright-end share is the only defensible
+    upper bound. Admitting on it keeps the host's three scenario slots finite
+    without treating the bound as a measured share; a host whose bound is also
+    below the depth stays excluded. The lnZ checks show the NFPP consequence of
+    the exclusion, not a calibrated FPP.
+    """
+    from trex.evidence.mc_target import resolved_neighbor_host
+
+    neighbor = {
+        "source_id": "synthetic-colourless-m4v",
+        "aperture_flux_fraction": 0.01,
+        "aperture_flux_fraction_upper_95": 0.04,
+        "aperture_flux_fraction_limitation": (
+            "synthetic Stassun Eq. (1) bright-end domain bound, not a 95% limit"
+        ),
+        "M_s": 0.25,
+        "R_s": 0.25,
+    }
+    depth_fraction = 0.02
+
+    host = resolved_neighbor_host(neighbor, 0.0, 0, depth_fraction)
+    assert host is not None
+    assert host["aperture_flux_fraction"] == pytest.approx(0.04)
+    assert host["aperture_flux_fraction_basis"] == "stassun-eq1-colour-domain-upper-bound"
+    assert host["aperture_flux_fraction_limitation"].startswith("synthetic Stassun")
+    assert depth_fraction / host["aperture_flux_fraction"] == pytest.approx(0.5)
+
+    point_only = {
+        key: value for key, value in neighbor.items()
+        if key not in {"aperture_flux_fraction_upper_95", "aperture_flux_fraction_limitation"}
+    }
+    assert resolved_neighbor_host(point_only, 0.0, 0, depth_fraction) is None
+    assert resolved_neighbor_host(
+        {**neighbor, "aperture_flux_fraction_upper_95": 0.015}, 0.0, 0, depth_fraction
+    ) is None
+
+    excluded = np.full(N_TARGET_SCENARIOS + 3, -np.inf)
+    excluded[0] = 0.0
+    _, nfpp_excluded, _, _ = compute_fpp_nfpp(excluded)
+    admitted = excluded.copy()
+    admitted[N_TARGET_SCENARIOS] = -1.0
+    _, nfpp_admitted, _, _ = compute_fpp_nfpp(admitted)
+    assert nfpp_excluded == 0.0
+    assert nfpp_admitted > 0.0
 
 
 def test_a_partial_escalation_defers_instead_of_publishing_an_fpp(monkeypatch, tmp_path):

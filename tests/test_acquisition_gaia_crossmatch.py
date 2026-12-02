@@ -69,9 +69,30 @@ def test_neighbourhood_query_accepts_a_string_output_dir_and_retains_the_body(tm
     record, rows, failure = query_gaia_neighborhood(str(tmp_path), service, "dr3_source_id", [123], "rid")
     assert failure is None and rows[0]["dr2_source_id"] == 456
     assert record["status"] == "available" and record["source_ids"] == ["123"]
+    assert record["table"] == "gaiadr3.dr2_neighbourhood" and record["release"] == "DR3"
     name = "gaia_dr2_neighbourhood_rid_dr3_source_id_part00_mirror0.xml"
     assert (tmp_path / name).read_bytes() == _votable()
     assert calls[0][0].startswith("https://esa.example/tap?") and calls[0][1] == "application/xml"
+
+
+def test_neighbourhood_query_reports_unrequested_ids_separately_from_incomplete(tmp_path):
+    service, calls = _service([_votable(dr3_id=999), _votable(dr3_id=999)])
+    record, rows, failure = query_gaia_neighborhood(tmp_path, service, "dr3_source_id", [123], "rid")
+    assert rows is None and record["status"] == "unavailable"
+    assert "unrequested source" in record["reason"] and "unexpected columns" not in record["reason"]
+    assert failure.category == "provider" and "unrequested source" in failure.reason
+    assert len(calls) == 2 and len(record["responses"]) == 2
+    assert all(item["status"] == "unavailable" for item in record["responses"])
+
+
+def test_neighbourhood_query_reports_a_wrong_release_schema(tmp_path):
+    body = _votable().replace(b'name="angular_distance"', b'name="distance_pc"')
+    service, calls = _service([body, body])
+    record, rows, failure = query_gaia_neighborhood(tmp_path, service, "dr3_source_id", [123], "rid")
+    assert rows is None and record["status"] == "unavailable"
+    assert "wrong release or schema" in record["reason"] and "unrequested" not in record["reason"]
+    assert failure.category == "provider" and "wrong release or schema" in failure.reason
+    assert len(calls) == 2 and len(record["responses"]) == 2
 
 
 def test_a_malformed_first_body_tries_the_mirror(tmp_path):

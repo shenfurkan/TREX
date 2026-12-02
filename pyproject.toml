@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trex"
-version = "1.0.0"
+version = "1.0.1"
 description = "Portable TESS conditional false-positive diagnostics; no planet-validation claims"
 readme = "README.md"
 authors = [{ name = "Furkan Şen" }]
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.12,<3.15"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 keywords = [
@@ -51,7 +51,7 @@ cuda12 = ["jax[cuda12]>=0.11.2,<0.12"]
 
 [project.urls]
 Repository = "https://github.com/shenfurkan/TREX"
-Documentation = "https://github.com/shenfurkan/TREX/tree/v1.0.0/docs"
+Documentation = "https://github.com/shenfurkan/TREX/tree/v1.0.1/docs"
 
 [dependency-groups]
 dev = ["pytest==9.1.1", "pytest-xdist==3.8.0", "ruff==0.16.9"]

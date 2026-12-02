@@ -24,7 +24,8 @@ def test_population_native_uses_normalized_aperture_baseline(monkeypatch, kind, 
     else:
         population = nested.background_star_population(
             {"tess_mag": np.array([12.]), "mass_solar": np.array([.8]), "radius_solar": np.array([.8]),
-             "teff_k": np.array([5000.]), "mh_dex": np.array([0.])}, .1, 10., resolution_limit_arcsec=1.)
+             "teff_k": np.array([5000.]), "mh_dex": np.array([0.]),
+             "unresolved_mask": np.ones(1, dtype=bool)}, .1, 10., resolution_limit_arcsec=1.)
     captured = []
     def capture(integrand, controls, scenario, dimensions, posterior):
         captured.append(integrand)

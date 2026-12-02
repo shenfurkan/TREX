@@ -218,6 +218,13 @@ def _draw_bound_companion(
     paired length-N arrays. Each draw uses that primary for the occurrence
     weight, orbit, stability and contrast. Parallax [mas] is fixed here.
 
+    ``companion_fluxratio`` is the outer source's share F_comp/(F_comp+F_target)
+    only. For an eclipsing pair the caller keeps the eclipsed secondary's own
+    light in the same image as its primary (Giacalone et al. 2021, Sect. 2.4.3):
+    a hosted pair adds the secondary to the companion image, and a target-hosted
+    pair dilutes the companion contrast by that secondary. The native and joint
+    JAX bound integrands reuse this draw and must apply the same correction.
+
     ``observed_period_days`` enables the hierarchical-stability mask.  For a
     planet scenario pass ``stability_hosted``: False for the target-hosted
     slot (STP; the companion is the outer body) and True for the

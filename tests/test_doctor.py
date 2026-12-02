@@ -34,6 +34,66 @@ def test_doctor_uses_actual_engine_admission_without_draws_or_mutation(inputs, m
     assert obj.calculation_provenance == before["calculation_provenance"]
 
 
+def test_inspect_inputs_propagates_an_unexpected_engine_defect(inputs, monkeypatch):
+    from trex.app.doctor import inspect_inputs
+
+    scene, binding, times, flux, sigma, period = inputs
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("synthetic admission defect")
+
+    monkeypatch.setattr(engine, "prepare_vetting_inputs", refuse)
+    with pytest.raises(RuntimeError, match="synthetic admission defect"):
+        inspect_inputs(scene, times, flux, sigma, period, binding["depth_ppm"], binding["exptime_days"],
+                       sector_weights=binding["sector_weights"])
+
+
+def test_mast_probe_propagates_an_unexpected_transport_defect(monkeypatch):
+    from trex.app import doctor
+    from trex.acquisition import transport
+
+    defect = RuntimeError("synthetic transport defect")
+
+    class BrokenTransport:
+        def __init__(self, *args, **kwargs):
+            raise defect
+
+    class Connection:
+        def send(self, result):
+            pytest.fail("a failed probe must not send a fabricated result")
+
+        def close(self):
+            pytest.fail("a failed probe must not report a completed result")
+
+    monkeypatch.setattr(transport, "AcquisitionTransport", BrokenTransport)
+    with pytest.raises(RuntimeError, match="synthetic transport defect") as caught:
+        doctor._mast_probe(Connection(), "123", 1.0, None)
+    assert caught.value is defect
+
+
+def test_doctor_cli_propagates_an_unexpected_input_reader_defect(tmp_path, monkeypatch):
+    from trex.app import run
+
+    def fail(_path):
+        raise RuntimeError("synthetic reader defect")
+
+    monkeypatch.setattr(run, "load_input", fail)
+    with pytest.raises(RuntimeError, match="synthetic reader defect"):
+        main([str(tmp_path / "input")])
+
+
+def test_target_doctor_propagates_an_unexpected_inspection_defect(inputs, monkeypatch):
+    scene, binding, times, flux, sigma, period = inputs
+    obj = target.from_scene(scene, **binding)
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("synthetic inspection defect")
+
+    monkeypatch.setattr("trex.app.target.inspect_inputs", refuse)
+    with pytest.raises(RuntimeError, match="synthetic inspection defect"):
+        obj.doctor(times, flux, sigma, period)
+
+
 @pytest.mark.parametrize("defect", ["nan", "alignment", "sigma", "exposure", "exposure-type", "budget"])
 def test_actual_calc_probs_and_doctor_refuse_the_same_bad_inputs(inputs, defect, tmp_path):
     scene, binding, times, flux, sigma, period = inputs

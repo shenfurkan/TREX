@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from time import monotonic as _monotonic
+from time import perf_counter as _perf_counter
 from typing import Optional
 
 import numpy as np
@@ -13,23 +14,18 @@ from trex.foundation.errors import NumericalLikelihoodError
 
 from trex.runtime.hardware import resolve_n_jobs
 from trex.runtime.logging import collect_worker_warnings, start_worker_warning_spool, worker_warning_report
-from trex.evidence.nested_checkpoint import (
-    NestedCheckpointPaused,
-    checkpoint_context as _checkpoint_context,
-    checkpoint_identity as _checkpoint_identity,
-    load_importance_adaptation,
-    load_importance_progress as _load_importance_progress,
-    save_importance_adaptation,
-    save_importance_progress as _save_importance_progress,
-)
+from trex.evidence._importance_checkpoint import ImportanceCheckpoint
+from trex.evidence._importance_native import native_importance_evaluator
+from trex.evidence.nested_checkpoint import checkpoint_context as _checkpoint_context
+from trex.evidence.nested_checkpoint import checkpoint_identity as _checkpoint_identity
 from trex.evidence.nested_controls import (
     ImportanceEvidenceResult,
     _IMPORTANCE_CENTRES,
-    _IMPORTANCE_CHECKPOINT_SECONDS,
     _IMPORTANCE_DEFENSIVE_FRACTION,
     _IMPORTANCE_DENSITY_CHUNK,
     _IMPORTANCE_DRAWS,
     _IMPORTANCE_EVALUATION_CHUNK,
+    _NATIVE_UNIT_LIKELIHOOD_VERSION,
 )
 from trex.evidence.nested_sampling import _cached_importance_block, _worker_pool
 
@@ -83,10 +79,15 @@ def _kernel_mixture(samples, weights, rng, *, regularize=False):
         covariance = covariance + 1e-10 * np.eye(ndim)
     chol = np.linalg.cholesky(bandwidth ** 2 * covariance)
     chol_inv = np.linalg.inv(chol)
-    whitened = centres @ chol_inv.T
+    # Resampling can select an atom many times. Group only for density so
+    # integer picks still address the original centres in their original order.
+    unique_centres, multiplicities = np.unique(centres, axis=0, return_counts=True)
+    whitened = unique_centres @ chol_inv.T
     return {"centres": centres, "chol": chol, "chol_inv": chol_inv, "whitened": whitened,
-            "centre_sq": np.sum(whitened ** 2, axis=1),
-            "log_norm": -0.5 * ndim * math.log(2.0 * math.pi) - float(np.sum(np.log(np.diag(chol))))}
+             "centre_sq": np.sum(whitened ** 2, axis=1),
+             "log_multiplicities": np.log(multiplicities),
+             "log_centre_count": math.log(count),
+             "log_norm": -0.5 * ndim * math.log(2.0 * math.pi) - float(np.sum(np.log(np.diag(chol))))}
 
 
 def _mixture_draws(mixture, rng, n_draws, ndim):
@@ -99,14 +100,30 @@ def _mixture_draws(mixture, rng, n_draws, ndim):
     return draws, np.flatnonzero(np.all((draws > 0.0) & (draws < 1.0), axis=1))
 
 
+_MIXTURE_CENTRE_BLOCK = 256
+
+
 def _mixture_log_density(mixture, points):
-    """Log density of the prior/kernel mixture at points inside the unit cube."""
+    """Log density of the prior/kernel mixture at points inside the unit cube.
+
+    The centre axis is evaluated in cache-sized blocks whose per-draw log-sums
+    are combined online. The proposal family, its centre multiplicities and the
+    float64 result are the same mixture as before; only the largest temporary
+    changes, from ``draw_chunk x centres`` to ``draw_chunk x centre_block``.
+    """
     log_q = np.empty(len(points))
     chunk = _IMPORTANCE_DENSITY_CHUNK
+    centre_terms = -0.5 * mixture["centre_sq"] + mixture["log_multiplicities"]
     for lo in range(0, len(points), chunk):
         z = points[lo:lo + chunk] @ mixture["chol_inv"].T
-        sq = np.sum(z ** 2, axis=1)[:, None] + mixture["centre_sq"][None, :] - 2.0 * z @ mixture["whitened"].T
-        log_kernel = mixture["log_norm"] + logsumexp(-0.5 * sq, axis=1) - math.log(_IMPORTANCE_CENTRES)
+        base = -0.5 * np.sum(z ** 2, axis=1)
+        block_sum = np.full(len(z), -np.inf)
+        for first in range(0, centre_terms.size, _MIXTURE_CENTRE_BLOCK):
+            last = min(first + _MIXTURE_CENTRE_BLOCK, centre_terms.size)
+            terms = z @ mixture["whitened"][first:last].T
+            terms += centre_terms[first:last]
+            block_sum = np.logaddexp(block_sum, logsumexp(terms, axis=1))
+        log_kernel = mixture["log_norm"] + base + block_sum - mixture["log_centre_count"]
         log_q[lo:lo + chunk] = np.logaddexp(
             math.log(_IMPORTANCE_DEFENSIVE_FRACTION),
             math.log1p(-_IMPORTANCE_DEFENSIVE_FRACTION) + log_kernel,
@@ -215,7 +232,52 @@ def _proposal_log_density(proposal, mixture, points):
     return _mixture_log_density(mixture, points)
 
 
-def _adapt_proposal(samples, weights, evaluate, rng, *, checkpoint=None, evaluation_chunk=None,
+def _block_pipeline_metrics(execution, adaptation=None):
+    """Observed in-flight depth, live capacity and utilization per native wave.
+
+    The native evaluator records one row per observed pipeline depth with its
+    ``wave_count`` and the capacity probed before that wave.  A host-only run
+    has no pipeline and reports missing rather than zero, which would read as
+    "one block scheduled".  Utilization separates an idle scheduler (depth far
+    below capacity) from a host-side proposal or likelihood cost that keeps the
+    admitted blocks busy.
+    """
+    pipelines = list(execution.get("adaptive_pipeline") or ())
+    for record in execution.get("recovery_waves") or ():
+        pipelines.extend(record.get("adaptive_pipeline") or ())
+    if adaptation is not None:
+        pipelines.extend(adaptation.get("adaptive_pipeline") or ())
+    widths, capacities = [], []
+    for pipeline in pipelines:
+        for wave in pipeline.get("waves") or ():
+            repeats = int(wave.get("wave_count", 1))
+            width = int(wave["in_flight_blocks"])
+            capacity = max(int(wave.get("capacity_blocks", width)), width)
+            widths.extend([width] * repeats)
+            capacities.extend([capacity] * repeats)
+    if not widths:
+        return {
+            "blocks_in_flight_max": None,
+            "blocks_in_flight_mean": None,
+            "blocks_capacity_max": None,
+            "blocks_capacity_mean": None,
+            "blocks_in_flight_utilization_mean": None,
+            "blocks_in_flight_utilization_max": None,
+            "block_pipeline_waves": 0,
+        }
+    utilization = [width / capacity for width, capacity in zip(widths, capacities)]
+    return {
+        "blocks_in_flight_max": max(widths),
+        "blocks_in_flight_mean": float(sum(widths)) / len(widths),
+        "blocks_capacity_max": max(capacities),
+        "blocks_capacity_mean": float(sum(capacities)) / len(capacities),
+        "blocks_in_flight_utilization_mean": float(sum(utilization)) / len(utilization),
+        "blocks_in_flight_utilization_max": max(utilization),
+        "block_pipeline_waves": len(widths),
+    }
+
+
+def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None, evaluation_chunk=None,
                     proposal="kernel-mixture"):
     """Move the proposal onto the integrand in small tempered passes.
 
@@ -230,6 +292,9 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, checkpoint=None, evaluat
     ``proposal`` selects the family each pass refits; the default kernel
     mixture keeps its original calls and RNG order. Adaptation only shapes the
     proposal: the estimate uses fresh draws.
+    ``timings`` accumulates wall seconds spent in likelihood evaluation and in
+    ``_proposal_log_density``; it is a read-only observation of the same calls
+    and never enters a draw, weight or evidence reduction.
     """
     _validate_proposal(proposal)
     from trex.evidence import nested_controls as controls
@@ -240,41 +305,22 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, checkpoint=None, evaluat
     ndim = samples.shape[1]
     passes = []
     values = np.empty(0, dtype=float)
-    prefix, deadline, identity, estimation_started = (
-        checkpoint if checkpoint is not None else (None, math.inf, None, False)
-    )
-    if prefix is not None:
-        restored = load_importance_adaptation(
-            prefix, identity, ndim, controls._IMPORTANCE_ADAPTATION_ROUNDS, controls._IMPORTANCE_ADAPTATION_DRAWS,
-        )
-        if estimation_started and (restored is None or not restored[-1]):
-            raise ValueError("importance checkpoint is missing its completed adaptation")
+    if checkpoint is not None:
+        restored = checkpoint.load_adaptation(
+            ndim, controls._IMPORTANCE_ADAPTATION_ROUNDS, controls._IMPORTANCE_ADAPTATION_DRAWS)
         if restored is not None:
             samples, weights, passes, state, values, finished = restored
             rng.bit_generator.state = state
             if finished:
                 return samples, weights, passes
+        checkpoint.start_phase()
     if evaluation_chunk is None:
         evaluation_chunk = _IMPORTANCE_EVALUATION_CHUNK
-    last_saved = _monotonic() if checkpoint is not None else 0.0
-
-    def retain(state, current, *, finished=False, force=False):
-        nonlocal last_saved
-        if checkpoint is None:
-            return
-        now = _monotonic()
-        if force or now >= deadline or now - last_saved >= _IMPORTANCE_CHECKPOINT_SECONDS:
-            if prefix is not None:
-                save_importance_adaptation(
-                    prefix, identity, samples, weights, passes, state, current, finished=finished,
-                )
-            last_saved = now
-        if now >= deadline:
-            raise NestedCheckpointPaused("nested wall deadline reached during importance adaptation")
 
     for round_index in range(len(passes), controls._IMPORTANCE_ADAPTATION_ROUNDS):
         state = rng.bit_generator.state
-        retain(state, values)
+        if checkpoint is not None:
+            checkpoint.retain_adaptation(samples, weights, passes, state, values)
         mixture, draws, inside = _draw_proposal(
             proposal, samples, weights, rng, controls._IMPORTANCE_ADAPTATION_DRAWS, ndim)
         if values.size > inside.size:
@@ -283,15 +329,21 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, checkpoint=None, evaluat
         log_l[:values.size] = values
         for start in range(values.size, inside.size, evaluation_chunk):
             end = min(start + evaluation_chunk, inside.size)
+            started = _perf_counter()
             part = np.asarray(evaluate(draws[inside[start:end]]), dtype=float)
+            timings["likelihood_seconds"] += _perf_counter() - started
             if part.shape != (end - start,):
                 raise ValueError("adaptive importance likelihood must return one value per point")
             invalid = np.isnan(part) | np.isposinf(part)
             if np.any(invalid):
                 raise NumericalLikelihoodError("an adaptive importance pass returned NaN or +inf", int(invalid.sum()))
             log_l[start:end] = part
-            retain(state, log_l[:end])
-        log_w = log_l - _proposal_log_density(proposal, mixture, draws[inside])
+            if checkpoint is not None:
+                checkpoint.retain_adaptation(samples, weights, passes, state, log_l[:end])
+        started = _perf_counter()
+        log_density = _proposal_log_density(proposal, mixture, draws[inside])
+        timings["proposal_density_seconds"] += _perf_counter() - started
+        log_w = log_l - log_density
         finite = np.flatnonzero(np.isfinite(log_w))
         exponent, ess = None, 0.0
         if finite.size:
@@ -299,11 +351,20 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, checkpoint=None, evaluat
             tempered = np.exp(exponent * (log_w[finite] - np.max(log_w[finite])))
             samples, weights = draws[inside[finite]], tempered / tempered.sum()
             ess = float(1.0 / np.sum(weights ** 2))
-        passes.append({"exponent": exponent, "effective_sample_size": ess,
-                       "likelihood_calls": int(inside.size)})
+        passes.append({
+            "exponent": exponent,
+            "effective_sample_size": ess,
+            "likelihood_calls": int(inside.size),
+            "proposal_centre_terms": int(inside.size) * (
+                mixture["whitened"].shape[0] if proposal == _PROPOSAL_KERNEL_MIXTURE else 1
+            ),
+        })
         finished = finite.size == 0 or exponent == 1.0 or round_index + 1 == controls._IMPORTANCE_ADAPTATION_ROUNDS
         values = np.empty(0, dtype=float)
-        retain(rng.bit_generator.state, values, finished=finished, force=True)
+        if checkpoint is not None:
+            checkpoint.retain_adaptation(
+                samples, weights, passes, rng.bit_generator.state, values, finished=finished, force=True,
+            )
         if finished:
             break
     return samples, weights, passes
@@ -352,10 +413,19 @@ def _run_importance_sampler(
     runs the same callback as a batched float64 JAX kernel on the CPU device;
     when the scenario has no native callback, the declared float64 scalar
     integrand is evaluated instead. Proposal draws, densities, RNG and all
-    NumPy reductions below are unchanged. ``n_likelihood_calls`` includes both
+    float64 NumPy reductions stay on the host. ``n_likelihood_calls`` includes both
     adaptation and fresh estimation points inside the cube; ``n_draws`` is
     only the final estimator budget. Device pilots/padding/retries are separate
-    execution overhead and do not enter either estimator.
+    execution overhead and do not enter either estimator. The execution
+    provenance also times likelihood evaluation and ``_proposal_log_density``
+    separately (``likelihood_seconds``, ``proposal_density_seconds``) and
+    reports the observed native pipeline depth and live capacity
+    (``blocks_in_flight_max``, ``blocks_in_flight_mean``,
+    ``blocks_capacity_max``, ``blocks_capacity_mean``,
+    ``blocks_in_flight_utilization_mean``) plus exact host proposal-density
+    work (``proposal_density_points``, ``proposal_density_centre_terms``); the
+    counters are read-only, cover work done by
+    this call, and never enter a draw or reduction.
 
     ``proposal="probit-gaussian"`` is opt-in and replaces the kernel component
     with one Gaussian fit in probit coordinates ``z = Phi^{-1}(u)``, keeping the
@@ -364,9 +434,9 @@ def _run_importance_sampler(
     that ``ndtr`` rounds onto the cube boundary is neither clipped nor
     redrawn: like a kernel draw outside the cube it is a zero contribution
     that still counts in ``n_draws`` (see ``_probit_draws``). It reports
-    ``n_centres=1`` and adds its name to the
-    execution provenance. The default family above is unchanged; the opt-in
-    family has not been shown to be more accurate.
+    ``n_centres=1`` and the selected family always appears in the execution
+    provenance as ``proposal``. The default family above is unchanged; the
+    opt-in family has not been shown to be more accurate.
     """
     _validate_proposal(proposal)
     from trex.evidence.mc_importance import ESTIMATOR, native_stage
@@ -395,95 +465,40 @@ def _run_importance_sampler(
         sample_parts.append(np.asarray(unit_samples, dtype=float))
         weight_parts.append(np.asarray(normalized_weights, dtype=float) / n_runs)
     samples, weights = np.concatenate(sample_parts), np.concatenate(weight_parts)
-    rng = np.random.default_rng(int(random_seed))
-    pilots = {}
-
+    random_seed = int(random_seed)
+    rng = np.random.default_rng(random_seed)
     accelerated = native_integrand is not None
     native = native_integrand if accelerated else cpu_native_integrand
     runtime = _checkpoint_context.get()
     completed_values = np.empty(0, dtype=float)
     executions = []
-    adaptation_checkpoint = None
+    checkpoint = None
     if runtime is not None:
         prefix, deadline = runtime
         if prefix is None and stage_identity is None:
             raise RuntimeError("resumable escalation requires a candidate-owned checkpoint directory")
+        # An ordered likelihood prefix is reusable only if the RNG can recreate
+        # the same draws, including NumPy's distribution transforms.
+        rng_identity = np.__version__, rng.bit_generator.state
         identity_inputs = (
             "importance", prior_transform, log_likelihood, posteriors, n_dimensions,
-            int(random_seed), int(n_draws), _IMPORTANCE_CENTRES, _IMPORTANCE_DEFENSIVE_FRACTION,
-            stage_identity, "jax-native" if native is not None else "scalar-cpu",
+            random_seed, rng_identity, int(n_draws), _IMPORTANCE_CENTRES, _IMPORTANCE_DEFENSIVE_FRACTION,
+            stage_identity,
+            # An old approximation must not be mixed with new likelihoods on resume.
+            *((_NATIVE_UNIT_LIKELIHOOD_VERSION, "jax-native") if native is not None else ("scalar-cpu",)),
         )
-        # Only a non-default family changes the identity, so existing
-        # kernel-mixture checkpoints keep their exact inputs.
+        # The probit inverse and CDF boundary treatment determine which draws are evaluated.
         if proposal != _PROPOSAL_KERNEL_MIXTURE:
             identity_inputs += (proposal, "unclipped-ndtr-v1")
         identity = _checkpoint_identity(identity_inputs)
-        if prefix is not None:
-            completed_values, executions = _load_importance_progress(prefix, identity, n_draws)
-        if _monotonic() >= deadline:
-            raise NestedCheckpointPaused("nested wall deadline reached before refinement")
-        adaptation_checkpoint = prefix, deadline, identity, bool(completed_values.size)
-    cpu_device = None
-    if native is not None and not accelerated:
-        from trex.accelerators import _jax_models as models
-
-        cpu_device = models.jax.devices("cpu")[0]
-
-    def evaluate_accelerator(evaluator, subset):
-        """Keep device leases and float64 parity while requiring accelerator execution."""
-        from trex.accelerators import _jax_models as models
-        from trex.runtime.accelerator_pool import accelerator_execution_scope, record_accelerator_event
-
-        points = evaluator.points
-        evaluator.points = points[subset]
-        try:
-            if not len(evaluator.points):
-                return np.empty(0, dtype=float)
-            with accelerator_execution_scope(models._usable_jax_devices()) as devices:
-                if not devices:
-                    raise RuntimeError("no accelerator lease was admitted for MC-pilot importance")
-                unmeasured = [device for device in devices if device not in pilots]
-                if unmeasured:
-                    count = min(len(evaluator.points), models.DEVICE_PILOT_DRAWS, evaluator.block)
-                    cpu = models.jax.devices("cpu")[0]
-                    reference, cpu_seconds, count = models._timed_pilot(evaluator, cpu, count)
-                    for device in unmeasured:
-                        values, seconds, used = models._timed_pilot(evaluator, device, count)
-                        parity = models._pilot_parity(reference[:used], values)
-                        pilots[device] = {"device": str(device), "draws": int(used),
-                                          "cpu_seconds": cpu_seconds, "accelerator_seconds": seconds,
-                                          "parity": parity}
-                        record_accelerator_event("mc-pilot-importance-device-pilot", device,
-                                                 **{key: value for key, value in pilots[device].items() if key != "device"})
-                admitted = tuple(device for device in devices if pilots[device]["parity"]["passed"])
-                if not admitted:
-                    raise RuntimeError("no accelerator passed MC-pilot importance float64 parity")
-                result = models._run_jax_chunks(
-                    len(evaluator.points), len(evaluator.reference.time), evaluator.reference.nsamples,
-                    evaluator, 1, chunk_plan={device: len(evaluator.points) for device in admitted},
-                    _allocated_devices=admitted,
-                )
-                if evaluator._integrity_failures:
-                    if evaluator._numerical_failure is not None:
-                        raise evaluator._numerical_failure
-                    raise RuntimeError("native unit numerical/execution integrity failure: "
-                                       + "; ".join(evaluator._integrity_failures))
-                return result
-        finally:
-            evaluator.points = points
-
-    def evaluate_native_batch(batch, subset=None, *, leased=True):
-        """Ordered native evaluation: leased accelerator, bare native, or batched CPU kernel."""
-        if accelerated and leased:
-            return evaluate_accelerator(batch, slice(None) if subset is None else subset)
-        if accelerated:
-            return batch.evaluate() if subset is None else batch.evaluate(subset=subset)
-        from trex.accelerators import _jax_models as models
-
-        with models.jax.default_device(cpu_device):
-            return batch.evaluate() if subset is None else batch.evaluate(subset=subset)
+        checkpoint = ImportanceCheckpoint(prefix, deadline, identity, n_draws, clock=_monotonic)
+        completed_values, executions = checkpoint.values, checkpoint.executions
+    if native is not None:
+        evaluate_native_batch, pilots = native_importance_evaluator(accelerated=accelerated)
 
     adaptation = []
+    adaptation_provenance = None
+    timings = {"proposal_density_seconds": 0.0, "likelihood_seconds": 0.0}
     if stage_identity is not None:
         if native is not None:
             from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
@@ -498,9 +513,11 @@ def _run_importance_sampler(
                     adaptive_batch.points = points
                 return evaluate_native_batch(adaptive_batch)
             samples, weights, adaptation = _adapt_proposal(
-                samples, weights, adapt, rng, checkpoint=adaptation_checkpoint,
+                samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
                 proposal=proposal,
             )
+            if adaptive_batch is not None:
+                adaptation_provenance = adaptive_batch.provenance()
         else:
             # No native scenario callback: the identical proposal is shaped by
             # the float64 scalar unit-cube integrand the scenario declares.
@@ -519,7 +536,7 @@ def _run_importance_sampler(
             try:
                 adapt = _pool_evaluator(block, pool, _IMPORTANCE_EVALUATION_CHUNK)
                 samples, weights, adaptation = _adapt_proposal(
-                    samples, weights, adapt, rng, checkpoint=adaptation_checkpoint,
+                    samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
                     evaluation_chunk=_IMPORTANCE_EVALUATION_CHUNK * workers,
                     proposal=proposal,
                 )
@@ -540,34 +557,22 @@ def _run_importance_sampler(
         raise ValueError("importance checkpoint progress is incomplete or invalid")
     completed = completed_values.size
     log_l_parts = [completed_values] if completed else []
-    last_saved = _monotonic()
+    if checkpoint is not None:
+        checkpoint.start_phase()
+        checkpoint.retain_estimation(log_l_parts, inside.size)
 
-    def pause_if_due():
-        nonlocal last_saved
-        if runtime is None:
-            return
-        now = _monotonic()
-        if now >= deadline or now - last_saved >= _IMPORTANCE_CHECKPOINT_SECONDS:
-            values = np.concatenate(log_l_parts) if log_l_parts else np.empty(0, dtype=float)
-            if prefix is not None:
-                _save_importance_progress(prefix, identity, values, executions)
-            last_saved = _monotonic()
-            if now >= deadline:
-                raise NestedCheckpointPaused(
-                    "nested wall deadline reached during importance refinement; "
-                    "{0} of {1} likelihoods retained".format(values.size, inside.size)
-                )
-
-    pause_if_due()
-
+    started = _perf_counter()
     log_q = _proposal_log_density(proposal, mixture, draws[inside])
+    timings["proposal_density_seconds"] += _perf_counter() - started
 
     if native is not None:
         from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
 
-        if runtime is None:
+        if checkpoint is None:
             evaluate = NativeUnitCubeBatch(native, draws[inside])
+            started = _perf_counter()
             log_l = evaluate_native_batch(evaluate, leased=stage_identity is not None)
+            timings["likelihood_seconds"] += _perf_counter() - started
             execution = evaluate.provenance()
             if not accelerated:
                 execution["backend"] = "jax-native-cpu"
@@ -581,7 +586,9 @@ def _run_importance_sampler(
             session_index = len(executions)
             for start in range(completed, inside.size, group):
                 end = min(start + group, inside.size)
+                started = _perf_counter()
                 part = evaluate_native_batch(evaluate, slice(start, end), leased=stage_identity is not None)
+                timings["likelihood_seconds"] += _perf_counter() - started
                 log_l_parts.append(part)
                 record = evaluate.provenance()
                 if not accelerated:
@@ -593,7 +600,7 @@ def _run_importance_sampler(
                     executions.append(record)
                 else:
                     executions[session_index] = record
-                pause_if_due()
+                checkpoint.retain_estimation(log_l_parts, inside.size)
             log_l = np.concatenate(log_l_parts) if log_l_parts else np.empty(0, dtype=float)
             execution = {"backend": "jax-native-cpu" if not accelerated else "jax-native-unit-cube",
                          "logical_likelihood_calls": int(inside.size),
@@ -622,11 +629,16 @@ def _run_importance_sampler(
                 blocks = [draws[inside[lo:min(lo + _IMPORTANCE_EVALUATION_CHUNK, inside.size)]]
                           for lo in range(start, min(start + group, inside.size), _IMPORTANCE_EVALUATION_CHUNK)]
                 if pool is None:
+                    started = _perf_counter()
                     parts = list(map(evaluate, blocks))
+                    timings["likelihood_seconds"] += _perf_counter() - started
                 else:
+                    started = _perf_counter()
                     parts = pool.map(_cached_importance_block, blocks, chunksize=1)
+                    timings["likelihood_seconds"] += _perf_counter() - started
                 log_l_parts.extend(np.asarray(part, dtype=float) for part in parts)
-                pause_if_due()
+                if checkpoint is not None:
+                    checkpoint.retain_estimation(log_l_parts, inside.size)
             successful = True
         finally:
             if pool is not None:
@@ -647,8 +659,16 @@ def _run_importance_sampler(
     total_calls = int(inside.size) + adaptive_calls
     execution.update(logical_likelihood_calls=total_calls, estimation_likelihood_calls=int(inside.size),
                      adaptation_likelihood_calls=adaptive_calls)
-    if proposal != _PROPOSAL_KERNEL_MIXTURE:
-        execution["proposal"] = proposal
+    execution.update(timings)
+    final_centre_terms = int(inside.size) * (
+        mixture["whitened"].shape[0] if proposal == _PROPOSAL_KERNEL_MIXTURE else 1
+    )
+    execution["proposal_density_points"] = int(inside.size) + adaptive_calls
+    execution["proposal_density_centre_terms"] = final_centre_terms + sum(
+        int(record.get("proposal_centre_terms", 0)) for record in adaptation
+    )
+    execution.update(_block_pipeline_metrics(execution, adaptation_provenance))
+    execution["proposal"] = proposal
     invalid = np.isnan(log_l) | np.isposinf(log_l)
     if np.any(invalid):
         raise NumericalLikelihoodError("the importance-refinement likelihood returned NaN or +inf", int(invalid.sum()))
@@ -669,7 +689,7 @@ def _run_importance_sampler(
         maximum_weight_share=float(w.max() / w.sum()),
         n_centres=1 if proposal == _PROPOSAL_PROBIT_GAUSSIAN else _IMPORTANCE_CENTRES,
         defensive_fraction=_IMPORTANCE_DEFENSIVE_FRACTION,
-        random_seed=int(random_seed),
+        random_seed=random_seed,
         **({"estimator": ESTIMATOR} if stage_identity is not None else {}),
         execution_provenance=execution,
     )

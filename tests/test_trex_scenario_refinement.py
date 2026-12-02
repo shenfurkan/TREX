@@ -97,6 +97,8 @@ def test_run_report_writes_the_per_scenario_refinement_table(tmp_path):
     assert rows["EB"]["refined_effective_sample_size"] == 500.0
     assert rows["EB"]["refinement_status"] == "refined"
     assert rows["TP"]["refinement_status"] == "not-refined"
+    # The joint FPP/NFPP draw-level uncertainty reaches the standalone report.
+    assert payload["sampling_uncertainty"] == result.sampling_uncertainty
     # The existing first-stage table still carries the same Monte Carlo entry.
     mc_rows = {row["scenario"]: row for row in payload["scenario_monte_carlo_evidence"]}
     assert mc_rows["EB"]["mc_effective_sample_size"] == 2.0
@@ -108,3 +110,21 @@ def test_run_report_writes_the_per_scenario_refinement_table(tmp_path):
     assert mc_rows["TP"]["transiting_draws"] == 12
     assert mc_rows["TP"]["finite_likelihood_draws"] == 900
     assert mc_rows["TP"]["proposal_support"]["state"] == "usable"
+
+
+def test_run_report_writes_an_unavailable_sampling_uncertainty_with_a_reason(tmp_path):
+    """An uncomputed joint error is explicit, never an empty mapping or a zero."""
+    result = _result()
+    result.sampling_uncertainty = {}
+    namespace = SimpleNamespace(
+        failure_record=None, probs=pd.DataFrame({"scenario": [], "probability": []}),
+        FPP=result.fpp, NFPP=result.nfpp, trex_result=result,
+        calculation_provenance={"limb_darkening": []},
+    )
+    target.write_outputs(namespace, tmp_path / "result")
+    payload = json.loads((tmp_path / "result" / "summary.json").read_text())
+    record = payload["sampling_uncertainty"]
+    assert record["status"] == "unavailable"
+    assert record["reason"] == "not-computed"
+    assert "fpp_standard_error" not in record and "nfpp_standard_error" not in record
+    assert record["population_spread_included"] is False

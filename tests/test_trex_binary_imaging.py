@@ -73,6 +73,7 @@ def test_eb_imaging_weights_use_the_two_image_sources(monkeypatch, family, use_2
                 "radius_solar": radius[:1],
                 "teff_k": temperature[:1],
                 "mh_dex": np.zeros(1),
+                "unresolved_mask": np.ones(1, dtype=bool),
             },
         }
     )
@@ -120,7 +121,8 @@ def test_nested_population_imaging_matches_mc_on_identical_unit_draws(bound, hos
     else:
         radii, temperatures = stellar_relations(np.array([0.3, 0.5, 1.0]))
         population = dict(tess_mag=np.array([12.0, 14.0, 16.0]), mass_solar=np.array([0.3, 0.5, 1.0]),
-                          radius_solar=radii, teff_k=temperatures, mh_dex=np.zeros(3))
+                          radius_solar=radii, teff_k=temperatures, mh_dex=np.zeros(3),
+                          unresolved_mask=np.ones(3, dtype=bool))
         block = ne.background_star_population(population, 0.1, 10.0, **curve)
         indices, separations = rng.integers(0, 3, count), rng.random(count)
         points = np.column_stack(((indices + 0.5) / 3, separations))

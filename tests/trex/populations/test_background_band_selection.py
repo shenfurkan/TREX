@@ -27,11 +27,11 @@ from trex.populations.field_population import (
 from trex.populations.priors import background_population_expectation
 
 _TRILEGAL = (
-    "TESS,Mact,logg,logTe,[M/H],Av,m-M0,J,H,Ks\n"
-    "9.0,0.8,4.5,3.70,0.0,0.03,10.0,10.0,11.5,11.0\n"
-    "13.0,0.7,4.6,3.65,-0.2,0.05,10.0,12.0,12.5,12.0\n"
-    "14.0,0.6,4.7,3.60,0.1,0.07,10.0,13.0,13.5,13.0\n"
-    "15.0,0.5,4.8,3.55,0.2,0.09,10.0,,14.5,14.0\n"
+    "TESS,Mact,logg,logTe,[M/H],Av,m-M0,J,H,Ks,resolved_match\n"
+    "9.0,0.8,4.5,3.70,0.0,0.03,10.0,10.0,11.5,11.0,0\n"
+    "13.0,0.7,4.6,3.65,-0.2,0.05,10.0,12.0,12.5,12.0,0\n"
+    "14.0,0.6,4.7,3.60,0.1,0.07,10.0,13.0,13.5,13.0,0\n"
+    "15.0,0.5,4.8,3.55,0.2,0.09,10.0,,14.5,14.0,0\n"
     "#TRILEGAL\n"
 )
 
@@ -97,6 +97,43 @@ def test_resolved_duplicate_is_retained_but_not_selected(tmp_path):
     np.testing.assert_array_equal(selection.selected_indices, [2])
     assert selection.resolved_excluded == 1
     assert population["tess_mag"].size == 4  # no row was deleted
+
+
+def test_absent_resolved_mask_selects_like_an_all_unresolved_mask(tmp_path):
+    population = dict(_population(tmp_path))
+    population.pop("resolved_match")
+    absent = select_background_population(population, band="J", depth_mag=11.5)
+    declared = select_background_population(
+        {**population, "unresolved_mask": np.ones(4, dtype=bool)}, band="J", depth_mag=11.5)
+    np.testing.assert_array_equal(absent.selected_indices, declared.selected_indices)
+    assert absent.resolved_excluded == declared.resolved_excluded == 0, (
+        absent.resolved_excluded, declared.resolved_excluded)
+
+
+def test_position_bearing_mask_and_position_free_overlap_diagnostic(tmp_path):
+    population = dict(_population(tmp_path))
+    population.pop("resolved_match")
+    exact = select_background_population(
+        population, band="J", depth_mag=11.5, exclusion_mask=[False, True, False, False],
+        resolved_host_count=1, boundary_radius_arcsec=10.0, simulated_area_sq_deg=0.1)
+    np.testing.assert_array_equal(exact.selected_indices, [2])
+    assert exact.resolved_excluded == 1
+    assert exact.overlap["status"] == "exact"
+    assert exact.overlap["expected_unresolved_total"] == 0.0
+    assert population["tess_mag"].size == 4  # the resolved host's row is kept, not deleted
+
+    free = select_background_population(
+        population, band="J", depth_mag=11.5, resolved_host_count=2,
+        boundary_radius_arcsec=10.0, simulated_area_sq_deg=0.1)
+    np.testing.assert_array_equal(free.selected_indices, [1, 2])
+    diagnostic = free.overlap
+    assert diagnostic["status"] == "unavailable" and diagnostic["mask"] == "position-free"
+    per_host = background_population_expectation(free.n_selected, 0.1, 10.0)
+    assert diagnostic["expected_unresolved_per_host"] == pytest.approx(per_host)
+    assert diagnostic["expected_unresolved_total"] == pytest.approx(2 * per_host)
+    with pytest.raises(ValueError, match="boolean array aligned"):
+        select_background_population(
+            population, band="J", depth_mag=11.5, exclusion_mask=[True, False])
 
 
 def test_two_datasets_share_one_selected_draw_and_only_change_shares(tmp_path):
@@ -301,9 +338,9 @@ def test_population_declared_band_and_depth_ignore_dataset_order(tmp_path):
 def test_native_only_roman_cache_needs_a_native_selection_and_never_tess(tmp_path):
     path = tmp_path / "roman2024.csv"
     path.write_text(
-        "F062,F087,F106,F129,F146,F158,F184,F213,Mact,logg,logTe,[M/H],Av\n"
-        "20.0,19.5,19.0,18.5,18.0,17.5,17.0,16.5,0.8,4.5,3.70,0.0,0.03\n"
-        "21.0,20.5,20.0,19.5,19.0,18.5,18.0,17.5,0.7,4.6,3.65,-0.2,0.05\n"
+        "F062,F087,F106,F129,F146,F158,F184,F213,Mact,logg,logTe,[M/H],Av,resolved_match\n"
+        "20.0,19.5,19.0,18.5,18.0,17.5,17.0,16.5,0.8,4.5,3.70,0.0,0.03,0\n"
+        "21.0,20.5,20.0,19.5,19.0,18.5,18.0,17.5,0.7,4.6,3.65,-0.2,0.05,0\n"
         "#TRILEGAL\n",
         encoding="utf-8",
     )

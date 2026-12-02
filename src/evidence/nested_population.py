@@ -114,6 +114,13 @@ class _BoundCompanionPopulation(NamedTuple):
     Holds only plain data so the block survives pickling into a worker
     process: dynesty evolves points through ``pool.map``, which pickles the
     callable and its arguments, and a closure would not travel.
+
+    ``flux_fraction`` is the outer source's share F_comp/(F_comp+F_target)
+    only. The eclipsing-pair integrands add the secondary's own light to the
+    same image (Giacalone et al. 2021, Sect. 2.4.3), and the single-band and
+    joint JAX bound integrands apply the identical ``log(1+r)`` contrast
+    correction to this draw; no path may reuse the outer share as the pair's
+    combined light.
     """
 
     host_mass: float

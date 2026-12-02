@@ -367,9 +367,9 @@ class _PreparedBatch:
             else:
                 try:
                     _models()._compile_pilot(evaluate, device)
-                except Exception as error:
-                    # The serial pilot/planner owns retries; record the skipped
-                    # device instead of letting it disappear from dispatch.
+                except (MemoryError, _models().jax.errors.JaxRuntimeError) as error:
+                    # Speculative XLA compilation or upload can fail on a device;
+                    # serial admission owns retries and must see that refusal.
                     record_accelerator_event("device-compile-failed", device,
                                              error_type=type(error).__name__)
                     host_logger("hardware").warning(

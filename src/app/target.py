@@ -74,6 +74,32 @@ def _json_safe(value):
     return str(value)
 
 
+def _sampling_uncertainty_record(result):
+    """Return the result's joint sampling record, or an explicit unavailable one.
+
+    A result from an older writer or a caller-built object may carry no record or
+    an empty mapping. The completed summary must still state that no sampling
+    estimate was computed rather than omit the field or imply a zero error.
+    """
+    record = getattr(result, "sampling_uncertainty", None)
+    if isinstance(record, Mapping) and record:
+        return record
+    return {
+        "status": "unavailable",
+        "reason": "not-computed",
+        "method": "delta-method-independent-scenario-log-evidence-errors",
+        "error_unit": "nats",
+        "population_spread_included": False,
+        "missed_support_included": False,
+        "limitations": (
+            "Draw-level delta-method error only; population/model spread and "
+            "unsampled high-likelihood support are not bounded, and it is not "
+            "a claim calibration."
+        ),
+        "scenarios_without_log_evidence_error": [],
+    }
+
+
 def _query_tic_catalog(tic_id, radius_arcsec):
     import astropy.units as u
     from astroquery.mast import Catalogs
@@ -574,7 +600,9 @@ class target:
                 **({"stellar_light": binding["stellar_light"]} if binding.get("stellar_light") is not None else {}),
                 **({"joint_observations": binding["joint_observations"]}
                    if binding.get("joint_observations") is not None else {}))
-        except Exception as error:
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            # Engine admission refuses malformed or missing inputs with these;
+            # an unexpected defect must stay visible instead of becoming a report.
             return failed_input_report(
                 error, stage=getattr(error, "trex_boundary", TARGET_BINDING), started=started)
 
@@ -585,7 +613,8 @@ class target:
                    verbose: int = 1, flatpriors: bool = False, exptime: float = 0.00139,
                    nsamples: int = 20, molusc_file: str = None,
                    escalation_checkpoint_directory=None, escalation_state_in=None,
-                   escalation_state_out=None, escalation_deadline_monotonic=None):
+                   escalation_state_out=None, escalation_deadline_monotonic=None,
+                   resume_initial_monte_carlo: bool = False):
         """Run every supported scenario, using the bound calibrated scene.
 
         ``time`` is phase-relative days from the transit midpoint; flux/error
@@ -597,6 +626,9 @@ class target:
         Unsupported upstream options raise rather than silently altering priors.
         With ``escalation_state_out``, pending state is returned in that
         mapping without publishing incomplete probability or fit fields.
+        ``resume_initial_monte_carlo`` continues the checkpoint directory's
+        retained initial Monte Carlo archive; the engine still requires the
+        same explicit seed and draw budget and refuses any changed input.
         """
         from trex.app.engine import _resolved_random_seed, admitted_photometry, run_trex_vetting
         from trex.foundation.errors import TrexEvidenceUnavailableError
@@ -695,6 +727,7 @@ class target:
                 escalation_checkpoint_directory=escalation_checkpoint_directory,
                 escalation_state_in=escalation_state_in, escalation_state_out=escalation_state_out,
                 escalation_deadline_monotonic=escalation_deadline_monotonic,
+                resume_initial_monte_carlo=resume_initial_monte_carlo,
                 **({"baseline": binding["baseline"]} if binding.get("baseline") is not None else {}),
                 **({"stellar_light": binding["stellar_light"]} if binding.get("stellar_light") is not None else {}),
                 **({"joint_observations": joint} if joint is not None else {}),
@@ -748,6 +781,7 @@ class target:
                 FPP=self.FPP, NFPP=self.NFPP, status=result.status, claim_eligible=result.claim_eligible,
                 input_identity=result.input_identity,
                 effective_sample_sizes=result.effective_sample_sizes,
+                sampling_uncertainty=_sampling_uncertainty_record(result),
                 scenario_monte_carlo_evidence=scenario_monte_carlo_evidence(result),
                 scenario_evidence_refinement=scenario_evidence_refinement(result),
                 unavailable_scenarios=unavailable_scenario_records(result),

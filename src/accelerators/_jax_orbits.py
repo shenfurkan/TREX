@@ -123,25 +123,21 @@ def _jax_batman_sky_separation(
     return jnp.where(front | ~jnp.isfinite(d), d, jnp.inf)
 
 
-def _pair_occultation_separations(d, front, radius_ratio):
-    """Primary and secondary separations from one host-frame geometry.
+def _quadratic_pair_delta(separation, radius_ratio, primary_u, secondary_u, front, *, disc_kernel):
+    """Return the two float64 fractional flux changes at the given nodes.
 
-    ``d`` is the sky separation in host radii from :func:`_sky_geometry`, and
-    ``front`` marks the companion in front of the host. The primary occultation
-    uses ``d`` with the companion radius ratio ``k``; the secondary eclipse is
-    the same orbit seen from the companion, where every separation is ``d / k``
-    and the host's radius ratio is ``1 / k``. The host is in front exactly when
-    the companion is not. Quadratic limb darkening evaluates an infinite
-    separation as no overlap; fractional pixels are never returned for the
-    back-side pair member.
-
-    ``radius_ratio`` must be positive; callers reject a collided/zero-radius
-    configuration explicitly rather than letting the division hide it.
+    ``separation`` is in primary radii; +inf denotes no overlap. ``front``
+    marks the secondary in front of the primary and has the same node shape.
+    ``radius_ratio`` is secondary to primary and must be positive. Callers
+    own validity checks and exposure integration.
     """
-    finite_geometry = jnp.isfinite(d)
-    primary = jnp.where(front | ~finite_geometry, d, jnp.inf)
-    secondary = jnp.where(front & finite_geometry, jnp.inf, d / radius_ratio)
-    return primary, secondary
+    # Only the far disc can lose flux. Select its coefficients and radius frame
+    # before quadrature so each node evaluates the occultation only once.
+    coefficients = jnp.where(front.reshape(-1, 1), primary_u, secondary_u)
+    distance = jnp.where(front, separation, separation / radius_ratio)
+    ratio = jnp.where(front, radius_ratio, 1.0 / radius_ratio)
+    delta = jax.vmap(disc_kernel)(coefficients, distance.ravel(), ratio.ravel()).reshape(front.shape)
+    return jnp.where(front, delta, 0.0), jnp.where(front, 0.0, delta)
 
 
 def _exposure_grid(time, exptime_days, nsamples):
@@ -253,12 +249,12 @@ def _simulate_eb_jax(
     d, eb_in_front, valid = _contact_geometry(
         t_grid, P_orb, a_rs, inc_deg, ecc, argp_deg, 0.0, k, secondary=True,
     )
-    primary_separation, secondary_separation = _pair_occultation_separations(d, eb_in_front, k)
-    primary_flux = 1.0 + _exposure_mean(
-        jnp.where(valid, core_limb_dark(jnp.array([u1, u2], dtype=f64), primary_separation, k), jnp.nan), nsamples)
-    secondary_flux = 1.0 + _exposure_mean(
-        jnp.where(valid, core_limb_dark(jnp.array([u1_EB, u2_EB], dtype=f64), secondary_separation, 1.0 / k), jnp.nan),
-        nsamples)
+    primary_delta, secondary_delta = _quadratic_pair_delta(
+        d, k, jnp.array([u1, u2], dtype=f64), jnp.array([u1_EB, u2_EB], dtype=f64), eb_in_front,
+        disc_kernel=core_limb_dark,
+    )
+    primary_flux = 1.0 + _exposure_mean(jnp.where(valid, primary_delta, jnp.nan), nsamples)
+    secondary_flux = 1.0 + _exposure_mean(jnp.where(valid, secondary_delta, jnp.nan), nsamples)
 
     if secondary_to_host_flux_ratio is None:
         companion = companion_fluxratio / (1.0 - companion_fluxratio)

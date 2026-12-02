@@ -138,6 +138,8 @@ def load_trilegal_population(
         [M/H]=log10(Z/Z_sun), not mass-fraction Z or measured iron abundance.
         Optional ``av_mag`` and ``distance_modulus_mag`` retain Av and m-M0
         in magnitudes when present; absent values are not replaced.
+        Optional boolean ``resolved_match`` retains producer-identified Gaia
+        matches on the same rows so only anonymous-host selection excludes them.
         With ``extra_bands``, also ``band_magnitudes`` (``{band_id: mag array}``;
         NaN marks a cell the cache left unusable), ``band_valid``
         (``{band_id: bool array}``; False on those cells), ``bands``
@@ -160,7 +162,7 @@ def load_trilegal_population(
         TRILEGAL_LOGTE_COLUMN,
         TRILEGAL_METALLICITY_COLUMN,
     )
-    tess, mass, logg, logte, mh = [], [], [], [], []
+    tess, mass, logg, logte, mh, resolved = [], [], [], [], [], []
     band_values = {band: [] for band in requested}
     band_seen = {band: False for band in requested}
     # Apparent TESS already includes distance/extinction (Girardi 2005:441-442).
@@ -187,6 +189,9 @@ def load_trilegal_population(
             read_columns = (*required, *optional, *extra_columns.values())
             if has_tess:
                 read_columns = (*read_columns, TRILEGAL_TESS_COLUMN)
+            has_resolved_match = "resolved_match" in columns
+            if has_resolved_match:
+                read_columns = (*read_columns, "resolved_match")
             last_column = max(columns[name] for name in read_columns)
             outputs = (*zip(required, (mass, logg, logte, mh)), *optional.items())
             if has_tess:
@@ -208,6 +213,11 @@ def load_trilegal_population(
                     continue
                 if len(fields) <= last_column:
                     raise ValueError(f"TRILEGAL population cache has a truncated row at {path}:{row}")
+                if has_resolved_match:
+                    flag = fields[columns["resolved_match"]].strip().lower()
+                    if flag not in ("0", "1", "false", "true"):
+                        raise ValueError(f"TRILEGAL population has an invalid resolved_match at {path}:{row}")
+                    resolved.append(flag in ("1", "true"))
                 if extra_columns:
                     for band, column in extra_columns.items():
                         band_seen[band] = True
@@ -275,6 +285,8 @@ def load_trilegal_population(
     for name, key in ((TRILEGAL_EXTINCTION_COLUMN, "av_mag"), (TRILEGAL_DISTANCE_MODULUS_COLUMN, "distance_modulus_mag")):
         if name in optional:
             result[key] = np.asarray(optional[name], dtype=float)[retained]
+    if has_resolved_match:
+        result["resolved_match"] = np.asarray(resolved, dtype=bool)[retained]
     if requested:
         magnitudes, valid, bands = {}, {}, {}
         missing_bands = []
@@ -391,7 +403,10 @@ class BackgroundSelection(NamedTuple):
     whether the legacy loader cut or a native-band limit produced the pool.
     ``completeness`` is the caller's statement about the retained population,
     stored verbatim: no completeness correction is invented, and ``None``
-    means "not stated", never a completeness of one.
+    means "not stated", never a completeness of one. ``overlap`` states whether
+    an exact mask excluded rows the resolved hosts already represent, and, when
+    the population has no per-star positions, the expected number of unresolved
+    draws that could otherwise coincide with one resolved host.
     """
 
     band: str
@@ -402,6 +417,7 @@ class BackgroundSelection(NamedTuple):
     source: str
     completeness: Optional[str] = None
     resolved_excluded: int = 0
+    overlap: Optional[dict] = None
 
     @property
     def selected_indices(self) -> np.ndarray:
@@ -433,19 +449,82 @@ def _selection_value(dataset, name):
     return dataset.get(name)
 
 
-def _unresolved_mask(population, shape):
-    """Producer duplicate flag: resolved matches are kept but not re-counted."""
+def _unresolved_mask(population, shape, exclusion_mask=None):
+    """Producer duplicate flag and an optional caller-supplied exact mask.
+
+    ``exclusion_mask`` is a boolean array aligned with the selected band,
+    computed from exact positions by a caller that holds them (a resolved host
+    within the unresolved-scene boundary accounts for that simulated row).
+    Excluded rows stay in the returned arrays; only the unresolved support
+    changes, so every resolved host and the per-star density normalization are
+    kept. Returns ``(unresolved, excluded_count, mask_source)``.
+    """
+    if exclusion_mask is not None:
+        exclusion = np.asarray(exclusion_mask)
+        if exclusion.dtype.kind != "b" or exclusion.shape != shape:
+            raise ValueError("background exclusion_mask must be a boolean array aligned with the selected band")
+    else:
+        exclusion = None
     if "unresolved_mask" in population:
         mask = np.asarray(population["unresolved_mask"], dtype=bool)
         if mask.shape != shape:
             raise ValueError("background unresolved_mask must align with the selected band")
-        return mask, int(np.count_nonzero(~mask))
-    if "resolved_match" in population:
+        unresolved, source = mask, "producer-unresolved-mask"
+    elif "resolved_match" in population:
         resolved = np.asarray(population["resolved_match"], dtype=bool)
         if resolved.shape != shape:
             raise ValueError("background resolved_match must align with the selected band")
-        return ~resolved, int(np.count_nonzero(resolved))
-    return np.ones(shape, dtype=bool), 0
+        unresolved, source = ~resolved, "producer-resolved-match"
+    else:
+        # Without per-star positions every simulated star is a possible unresolved
+        # host: the draw places it inside the unresolved-scene boundary and weights
+        # it by surface density, as in Giacalone et al. (2021, AJ 161, 24, Sect. 2,
+        # "Parameter Prior Distributions" and the w(n) step of "Marginal
+        # Likelihoods"). Gaia-resolved stars lie outside that
+        # boundary, so only a real neighbour inside it could be counted twice.
+        unresolved, source = np.ones(shape, dtype=bool), "position-free"
+    excluded = int(np.count_nonzero(~unresolved))
+    if exclusion is not None:
+        excluded += int(np.count_nonzero(unresolved & exclusion))
+        unresolved = unresolved & ~exclusion
+        source = "exact-exclusion-mask"
+    return unresolved, excluded, source
+
+
+def _near_boundary_overlap(*, mask_source, unresolved_count, resolved_excluded, resolved_host_count,
+                           boundary_radius_arcsec, simulated_area_sq_deg):
+    """State the resolved/unresolved boundary overlap this selection can see.
+
+    An exact mask or producer flag settles the question for the rows it names.
+    The position-free route cannot: it reports how many unresolved draws one
+    resolved host inside the boundary is expected to absorb, using the same
+    surface density as the evidence prior. That is a diagnostic, not an
+    exclusion; the caller decides whether it justifies a position-bearing
+    producer or a resolution model.
+    """
+    record = {"mask": mask_source, "resolved_excluded": int(resolved_excluded),
+              "resolved_host_count": resolved_host_count,
+              "boundary_radius_arcsec": boundary_radius_arcsec}
+    if mask_source != "position-free":
+        record.update(status="exact", reason=None, expected_unresolved_per_host=0.0,
+                      expected_unresolved_total=0.0)
+        return record
+    record.update(
+        status="unavailable",
+        reason=("the position-free population has no per-star positions, so an unresolved draw inside the "
+                "unresolved-scene boundary may coincide with a resolved host"),
+        expected_unresolved_per_host=None, expected_unresolved_total=None)
+    if boundary_radius_arcsec is None or simulated_area_sq_deg is None:
+        return record
+    from trex.populations.priors import background_population_expectation
+
+    per_host = background_population_expectation(
+        star_count=unresolved_count, simulated_area_sq_deg=simulated_area_sq_deg,
+        field_radius_arcsec=boundary_radius_arcsec)
+    record["expected_unresolved_per_host"] = float(per_host)
+    record["expected_unresolved_total"] = (
+        None if resolved_host_count is None else float(per_host * resolved_host_count))
+    return record
 
 
 class BackgroundSelectionParameters(NamedTuple):
@@ -574,6 +653,10 @@ def select_background_population(
     depth_mag=None,
     target_tess_mag=None,
     completeness: Optional[str] = None,
+    exclusion_mask=None,
+    resolved_host_count=None,
+    boundary_radius_arcsec=None,
+    simulated_area_sq_deg=None,
 ) -> BackgroundSelection:
     """Select unresolved stars at one observing dataset's band and depth.
 
@@ -595,6 +678,17 @@ def select_background_population(
     and makes an untrimmed cache still select at the declared depth.
     ``resolved_match``/``unresolved_mask`` from the producer is honoured
     without deleting rows. A selection that retains no star raises.
+
+    ``exclusion_mask`` is an exact boolean mask over the population rows,
+    computed by a caller that holds per-star positions: a row inside the
+    unresolved-scene boundary of a resolved host is that host's, not a second
+    unresolved draw. It is combined with any producer flag and never removes a
+    row from the retained arrays or the density normalization.
+    ``resolved_host_count``/``boundary_radius_arcsec``/``simulated_area_sq_deg``
+    (deg^2) let the returned ``overlap`` record quantify what the position-free
+    route cannot exclude: the expected unresolved draws one resolved host
+    inside the boundary absorbs at the selected surface density. They never
+    change the selection.
     """
     parameters = _resolve_background_selection(
         population, datasets=datasets, band=band, depth_mag=depth_mag,
@@ -613,7 +707,18 @@ def select_background_population(
     else:
         magnitudes, valid = background_band_magnitudes(population, parameters.band)
         band_name, source = parameters.band, "native-band"
-    unresolved, resolved_excluded = _unresolved_mask(population, magnitudes.shape)
+    if resolved_host_count is not None:
+        if (isinstance(resolved_host_count, (bool, np.bool_)) or not isinstance(resolved_host_count, (int, np.integer))
+                or resolved_host_count < 0):
+            raise ValueError("background resolved host count must be a non-negative integer or None")
+        resolved_host_count = int(resolved_host_count)
+    if boundary_radius_arcsec is not None:
+        boundary_radius_arcsec = real_scalar(boundary_radius_arcsec, "background boundary radius", positive=True)
+    if simulated_area_sq_deg is not None:
+        simulated_area_sq_deg = real_scalar(
+            simulated_area_sq_deg, "background simulated area", positive=True)
+    unresolved, resolved_excluded, mask_source = _unresolved_mask(
+        population, magnitudes.shape, exclusion_mask)
     selected = valid & unresolved & (magnitudes >= depth)
     if not np.any(selected):
         raise ValueError(
@@ -623,10 +728,15 @@ def select_background_population(
                 int(np.count_nonzero(~valid)), resolved_excluded,
             )
         )
+    overlap = _near_boundary_overlap(
+        mask_source=mask_source, unresolved_count=int(np.count_nonzero(selected)),
+        resolved_excluded=resolved_excluded, resolved_host_count=resolved_host_count,
+        boundary_radius_arcsec=boundary_radius_arcsec,
+        simulated_area_sq_deg=simulated_area_sq_deg)
     return BackgroundSelection(
         band=band_name, depth_mag=depth, magnitudes=magnitudes, valid=valid,
         selected=selected, source=source, completeness=parameters.completeness,
-        resolved_excluded=resolved_excluded,
+        resolved_excluded=resolved_excluded, overlap=overlap,
     )
 
 

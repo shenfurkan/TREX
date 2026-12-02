@@ -412,6 +412,7 @@ def run_trex_vetting(
     stellar_light=None,
     joint_observations=None,
     release_constraints=None,
+    period_posterior=None,
 ) -> TrexResult:
     """Run a complete TREX false-positive probability calculation.
 
@@ -469,6 +470,15 @@ def run_trex_vetting(
         release_constraints: Source-scoped Gaia records. None, unavailable
             evidence, non-detections and unmatched periods are neutral. A
             matched detection refuses until its likelihood model is approved.
+        period_posterior: Optional complete
+            :class:`trex.evidence.period_posterior.PeriodMeasure`.  When
+            supplied, every scenario and resolved host is evaluated at every
+            period hypothesis with the same draw budget and seed, then the
+            prior-free evidences are marginalized with the G21 period prior
+            applied once.  ``period_days`` must equal the measure's reference
+            period.  The fixed-period path is unchanged when this is None.
+            A same-photometry search posterior is refused; the period masses
+            must be a prior-only measure or come from independent observations.
 
     Returns:
         TrexResult with FPP, NFPP, per-scenario probabilities, diagnostics and
@@ -505,6 +515,28 @@ def run_trex_vetting(
         raise
     (time, flux, sigma, bin_integration_days, u1, u2,
      nearby_stars, target_aperture_flux_fraction, population) = prepared
+    if period_posterior is not None:
+        try:
+            from trex.evidence.period_posterior import PeriodMeasure, photometry_identity
+
+            if not isinstance(period_posterior, PeriodMeasure):
+                period_posterior = PeriodMeasure.from_mapping(period_posterior)
+            if float(period_posterior.reference_period_days) != float(period_days):
+                raise ValueError(
+                    "period_days must equal the period measure's reference period; "
+                    "the reference period is the phase-folded observation's own period")
+            if escalation_state_in is not None or resume_initial_monte_carlo:
+                raise ValueError(
+                    "period-marginalized evidence cannot resume a fixed-period Monte Carlo checkpoint")
+            if escalation_state_out:
+                raise ValueError(
+                    "period-marginalized evidence does not produce a fixed-period escalation handoff")
+            period_posterior.validate(scenario_photometry=photometry_identity(
+                time, flux, sigma,
+                sectors=sorted(sector_weights) if sector_weights else None))
+        except Exception as error:
+            error.trex_boundary = INPUT_ADMISSION
+            raise
     host_logger("trex.engine").info(
         "TREX inputs admitted: %d cadences, %d neighbors, %d draws per scenario",
         int(time.size), len(nearby_stars), int(n_draws),
@@ -557,7 +589,12 @@ def run_trex_vetting(
         **({"joint_observations": joint_observations} if joint_observations is not None else {}),
         **({"target_distribution": scene.target_distribution} if scene.target_distribution is not None else {}),
     )
-    input_identity = _input_identity(scene, evidence_inputs, depth_sigma_ppm, duration_days, duration_sigma_days)
+    input_identity = _input_identity(
+        scene,
+        ({**evidence_inputs, "period_measure": period_posterior.identity_payload()}
+         if period_posterior is not None else evidence_inputs),
+        depth_sigma_ppm, duration_days, duration_sigma_days,
+    )
     # Refuse another scene's MC checkpoint before building escalation inputs.
     expected_scenarios = N_TARGET_SCENARIOS + (
         len(nearby_stars) * N_NEIGHBOR_SCENARIOS if nearby_stars else 0
@@ -574,7 +611,71 @@ def run_trex_vetting(
         )
     deferred_escalation = False
     importance_state = None
-    if escalation_state_in is not None:
+    period_outcome = None
+    reference_row = None
+    if period_posterior is not None:
+        from trex.evidence.period_evidence import evaluate_period_measure
+        from trex.evidence.period_posterior import photometry_identity
+
+        period_outcome = evaluate_period_measure(
+            period_posterior,
+            evidence_inputs=evidence_inputs,
+            n_draws=n_draws,
+            random_seed=random_seed,
+            progress_callback=progress_callback,
+            evidence_calculator=calc_target_evidences,
+            target_source_id=(scene.target_source_id if joint_observations is not None else str(scene.tic_id)),
+            depth_sigma_ppm=depth_sigma_ppm,
+            duration_days=duration_days,
+            duration_sigma_days=duration_sigma_days,
+            scenario_photometry=photometry_identity(
+                time, flux, sigma,
+                sectors=sorted(sector_weights) if sector_weights else None),
+            checkpoint_directory=checkpoint_directory,
+            input_identity=input_identity,
+        )
+        monte_carlo_seconds = period_outcome.wall_seconds
+        scenario_support = {}
+        scenario_jax_fallbacks = {}
+        if period_outcome.lnZ is None:
+            diagnostics = {
+                "period_marginalization": period_outcome.record,
+                "period_measure": period_posterior.identity_payload(),
+                "n_draws": int(n_draws),
+            }
+            if period_outcome.failure_kind == "numerical":
+                diagnostics["numerical_failures"] = {
+                    "period-row": 1,
+                    **(period_outcome.record.get("numerical_failures") or {}),
+                }
+            elif period_outcome.failure_kind == "estimator":
+                diagnostics["effective_sample_sizes"] = {
+                    name: value for name, value in period_outcome.record.get(
+                        "effective_sample_sizes", {}).items()}
+            raise TrexEvidenceUnavailableError(
+                "TREX period marginalization did not produce a complete usable support: "
+                + str(period_outcome.record.get("reason")
+                      or period_outcome.record.get("failed_scenarios")
+                      or period_outcome.status),
+                diagnostics=diagnostics,
+            )
+        lnZ = period_outcome.lnZ
+        scenario_ess = period_outcome.effective_sample_sizes
+        scenario_fits = period_outcome.scenario_fits
+        reference_row = next(
+            row for row in period_outcome.record["per_period"]
+            if row["period_days"] == period_outcome.record["reference_period_days"]
+        )
+        # Runs expose the reference row at the top level; all periods keep their own events.
+        mc_ldc_provenance = _summarize_mc_ldc_events(reference_row["ldc_events"])
+        host_logger("trex.engine").info(
+            "TREX period-marginalized Monte Carlo phase finished: %d periods, %.2f s",
+            int(period_posterior.periods_days.size), float(monte_carlo_seconds),
+            extra={"event": "trex.engine.phase", "phase": "monte-carlo",
+                   "status": "finished", "n_draws": int(n_draws),
+                   "n_periods": int(period_posterior.periods_days.size),
+                   "wall_seconds": float(monte_carlo_seconds)})
+    elif escalation_state_in is not None:
         restored_ldc = []
         (
             lnZ,
@@ -636,13 +737,14 @@ def run_trex_vetting(
         if n_draws >= _TREX_DEFAULT_N_DRAWS:
             importance_state = _make_mc_importance_state(stage_seed, centres, input_identity)
 
-    host_logger("trex.engine").info(
-        "TREX Monte Carlo phase %s: %d draws per scenario, %.2f s",
-        "restored" if escalation_state_in is not None else "finished", int(n_draws),
-        float(monte_carlo_seconds),
-        extra={"event": "trex.engine.phase", "phase": "monte-carlo",
-               "status": "restored" if escalation_state_in is not None else "finished",
-               "n_draws": int(n_draws), "wall_seconds": float(monte_carlo_seconds)})
+    if period_outcome is None:
+        host_logger("trex.engine").info(
+            "TREX Monte Carlo phase %s: %d draws per scenario, %.2f s",
+            "restored" if escalation_state_in is not None else "finished", int(n_draws),
+            float(monte_carlo_seconds),
+            extra={"event": "trex.engine.phase", "phase": "monte-carlo",
+                   "status": "restored" if escalation_state_in is not None else "finished",
+                   "n_draws": int(n_draws), "wall_seconds": float(monte_carlo_seconds)})
 
     if ldc_provenance is not None:
         _publish_mc_ldc_provenance(ldc_provenance, mc_ldc_provenance)
@@ -652,16 +754,78 @@ def run_trex_vetting(
         verbose=True,
         effective_sample_sizes=scenario_ess,
         scenario_fits=scenario_fits,
-        period_days=period_days,
+        period_days=(None if period_outcome is not None else period_days),
+        shared_period_draws=period_posterior is not None and period_posterior.periods_days.size > 1,
     )
     result.input_identity = input_identity
-    # At the production budget a residual whose own estimate could flip C1/C2 under C5's
-    # registered factor is escalated too, not only a set failing the aggregate gate.
+    if period_outcome is not None:
+        record = period_outcome.record
+        result.period_marginalization = record
+        # generate_diagnostics normalized the already-prior-weighted values, so
+        # this is the same answer as compute_fpp_nfpp_period_marginal. Replace
+        # it anyway so the period path's status, probabilities and finite
+        # decision are the marginalizer's own, not a second normalization.
+        result.status = period_outcome.status
+        result.probs = period_outcome.probs
+        # The same aggregate gate runs inside generate_diagnostics; if it saw a
+        # degeneracy the marginalizer did not, fail closed rather than publish.
+        if result.degenerate and result.status == "ok":
+            result.status = "degenerate_evidence"
+        # The reference row can be structurally unsupported for a scenario that
+        # another period evaluates. Keep that reference fact, but do not let its
+        # status describe a finite marginalized probability.
+        for index, entry in enumerate(result.scenario_fits):
+            if (entry.get("status") in {"prior-unsupported", "host-excluded", "not-evaluated"}
+                    and index < len(lnZ) and np.isfinite(lnZ[index])):
+                entry["reference_period_status"] = entry.pop("status")
+                if "reason" in entry:
+                    entry["reference_period_reason"] = entry.pop("reason")
+                entry["status"] = "period-marginalized"
+        if period_outcome.status == "ok":
+            result.fpp = period_outcome.fpp
+            result.nfpp = period_outcome.nfpp
+        else:
+            result.fpp = result.nfpp = None
+            result.degenerate = period_outcome.status in (
+                "anomaly", "all_neginf", "degenerate_evidence")
+            result.diagnostics = [
+                diagnostic for diagnostic in result.diagnostics
+                if diagnostic.name not in {"fpp", "nfpp"}
+            ]
+            detail = record.get("scenarios_without_period_prior_support")
+            if period_outcome.status == "prior-unsupported" and detail:
+                message = (
+                    "Period marginalization has no G21 period-prior support for: "
+                    + ", ".join(detail) + ". The retained probabilities are conditional "
+                    "on the supported scenarios and are not an FPP/NFPP.")
+            elif period_outcome.status == "degenerate_evidence":
+                message = (
+                    "Period-marginalized scenario evidence did not reach the registered "
+                    "effective-sample-size floor; no FPP/NFPP is derived.")
+            else:
+                message = "Period marginalization returned status {0}; no FPP/NFPP is derived.".format(
+                    period_outcome.status)
+            result.diagnostics.append(TrexDiagnostic(
+                name="period-marginalization", status="fail", message=message))
+        if period_posterior.periods_days.size == 1:
+            result.period_prior_period_days = float(period_posterior.periods_days[0])
+            from trex.evidence.mc_target import scenario_period_log_priors as _scenario_priors
+
+            priors = _scenario_priors(
+                result.period_prior_period_days, len(result.scenario_fits))
+            result.period_log_priors = {
+                entry.get("diagnostic_key", "N{0}".format(index)): float(value)
+                for index, (entry, value) in enumerate(zip(result.scenario_fits, priors))
+            }
+            for entry, value in zip(result.scenario_fits, priors):
+                entry["period_log_prior"] = float(value)
+                entry["period_prior"] = float(math.exp(value))
     gated = result.status == "degenerate_evidence" or (
-        n_draws >= _TREX_DEFAULT_N_DRAWS
+        period_outcome is None
+        and n_draws >= _TREX_DEFAULT_N_DRAWS
         and residual_could_flip_decision(lnZ, scenario_ess, period_days=period_days)
     )
-    needs_escalation = evidence_needs_escalation(
+    needs_escalation = False if period_outcome is not None else evidence_needs_escalation(
         lnZ, scenario_ess,
         degenerate=result.status == "degenerate_evidence",
         at_production_budget=n_draws >= _TREX_DEFAULT_N_DRAWS,
@@ -874,6 +1038,35 @@ def run_trex_vetting(
     }
     if deferred_escalation:
         return result
+    if period_outcome is not None:
+        if reference_row is not None:
+            result.jax_batch_fallbacks = dict(reference_row["jax_batch_fallbacks"])
+        result.fit_evaluation["period_marginalization"] = result.period_marginalization
+        if result.status in ("ok", "prior-unsupported"):
+            return result
+        diagnostics = {
+            "period_marginalization": result.period_marginalization,
+            "period_measure": period_posterior.identity_payload(),
+            "n_draws": int(n_draws),
+            "effective_sample_sizes": dict(result.effective_sample_sizes),
+            "sampling_uncertainty": dict(result.sampling_uncertainty),
+        }
+        if result.status == "degenerate_evidence":
+            diagnostics["unconverged_scenarios"] = {
+                name: ess for name, ess in result.effective_sample_sizes.items()
+                if not math.isfinite(ess)
+                or ess < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE}
+            diagnostics["minimum_floor"] = MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
+            diagnostics["unconverged_probability_mass"] = next(
+                (diagnostic.value for diagnostic in result.diagnostics
+                 if diagnostic.name == "evidence-effective-sample-size"),
+                None,
+            )
+        raise TrexEvidenceUnavailableError(
+            "TREX period-marginalized scenario evidence did not converge at "
+            "n_draws={0}: status={1}".format(n_draws, result.status),
+            diagnostics=diagnostics,
+        )
     if result.status == "degenerate_evidence" or (
         escalation is not None and escalation["unmet_scenarios"]
     ):
@@ -936,6 +1129,7 @@ def run_trex_vetting(
                 },
                 "nested_escalation": result.nested_evidence_escalation,
                 "supplemental_nested_evidence": result.supplemental_nested_evidence,
+                "sampling_uncertainty": dict(result.sampling_uncertainty),
                 "jax_batch_fallbacks": dict(result.jax_batch_fallbacks),
                 "phase_wall_seconds": dict(result.phase_wall_seconds),
             },

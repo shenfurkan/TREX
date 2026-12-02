@@ -214,6 +214,35 @@ def _real(value, name):
     return float(value)
 
 
+# Local V-band absorption density of the smooth dust layer. Girardi et al.
+# (2005, A&A 436, 895, Sec. 3.5; DOI 10.1051/0004-6361:20042352) adopt an
+# exponentially decreasing vertical dust density with scale height 110 pc and
+# a local absorption density of about 0.75 mag/kpc (Lynga 1982). The constant
+# density form below is the small-distance limit of that layer; the retained
+# SFD98 field total caps it at infinity. It is a smooth prior, not a measured
+# per-star extinction.
+LOCAL_DUST_AV_PER_KPC = 0.75
+
+
+def smooth_layer_extinction(distance_pc, field_av_mag):
+    """V-band extinction [mag] of the smooth local dust layer at ``distance_pc``.
+
+    The layer grows at ``LOCAL_DUST_AV_PER_KPC`` and saturates at the field's
+    retained A_V(infinity). ``distance_pc`` is a non-negative distance [pc],
+    scalar or array; the field total must be finite and non-negative. A zero
+    field value gives exactly zero attenuation at every distance, which
+    preserves the zero-extinction likelihood.
+    """
+    distance_pc = np.asarray(distance_pc, dtype=float)
+    field_av_mag = float(field_av_mag)
+    if not math.isfinite(field_av_mag) or field_av_mag < 0:
+        raise ValueError("field A_V(infinity) must be finite and non-negative")
+    if np.any(distance_pc < 0):
+        raise ValueError("distance must be non-negative [pc]")
+    with np.errstate(invalid="ignore"):
+        return np.minimum(field_av_mag, LOCAL_DUST_AV_PER_KPC * distance_pc / 1000.0)
+
+
 def mist_g_observables(neighbor, zero_point_fn=parallax_zero_point_mas):
     """Return G, its error [mag], corrected parallax and its error [mas]."""
     g = _real(neighbor.get("phot_g_mean_mag"), "phot_g_mean_mag")
@@ -227,27 +256,73 @@ def mist_g_observables(neighbor, zero_point_fn=parallax_zero_point_mas):
     return g, gerr, corrected, perr, zero_point
 
 
+def _smooth_layer_distance(absolute_g, teff_k, log_g, g_mag, field_av_mag):
+    """Solve the observed-G equation for distance [pc] under the smooth layer.
+
+    ``g = M_G + 5 log10(d) - 5 + A_G(A_V(d))`` is strictly increasing in d, so
+    the root is unique. Below the saturation distance A_V grows linearly and a
+    vectorized bisection solves it; above it A_V is the constant field total and
+    the root is analytic. A zero field total returns the zero-extinction
+    distance exactly.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        baseline = 10.0 ** ((g_mag - absolute_g + 5.0) / 5.0)
+    if field_av_mag == 0.0:
+        return baseline
+    cap_distance = 1000.0 * field_av_mag / LOCAL_DUST_AV_PER_KPC
+    cap_av = np.full_like(np.asarray(teff_k, dtype=float), field_av_mag)
+    cap_ag = cap_av * _gaia_edr3_k_g(teff_k, log_g, cap_av)
+    with np.errstate(over="ignore", invalid="ignore"):
+        saturated = 10.0 ** ((g_mag - absolute_g - cap_ag + 5.0) / 5.0)
+    # Extinction makes the source appear brighter, so the root is never beyond
+    # the zero-extinction distance. At the saturation distance the layer has
+    # reached the field total: a constant-total solution beyond it is analytic,
+    # otherwise the root lies where the layer is still growing.
+    use_saturated = saturated >= cap_distance
+    low = np.where(use_saturated, cap_distance,
+                   np.maximum(baseline * 1.0e-12, 1.0e-12))
+    high = np.where(use_saturated, baseline, cap_distance)
+    for _ in range(60):
+        middle = 0.5 * (low + high)
+        attenuation = smooth_layer_extinction(middle, field_av_mag)
+        a_g = attenuation * _gaia_edr3_k_g(teff_k, log_g, attenuation)
+        below_root = absolute_g + 5.0 * np.log10(middle) - 5.0 + a_g < g_mag
+        low = np.where(below_root, middle, low)
+        high = np.where(below_root, high, middle)
+    return np.where(use_saturated, saturated, 0.5 * (low + high))
+
+
 def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=parallax_zero_point_mas,
-                        distance_scale_pc=1000.0, include_initial_feh=False, include_logg=False):
+                        distance_scale_pc=1000.0, include_initial_feh=False, include_logg=False,
+                        extinction_model="smooth-layer"):
     """G-only, high-S/N parallax inference without a dwarf assumption.
 
     The MIST grid's ``Gaia_G_EDR3`` is an intrinsic absolute magnitude at
     A_V=0, so the observed G is modelled as M_G + mu + A_G, not M_G + mu + A_V.
-    The retained V-band field envelope, [0,A_V(infinity)] mag,
-    is integrated per grid node with the official Gaia (E)DR3 G-band
-    coefficient k_G(Teff,A_V) = A_G/A_V above; A_V=0 therefore returns the
-    exact zero-extinction likelihood.  The envelope is V-band A_V from the
-    SFD98 E(B-V) map with A_V=2.742 E(B-V) (Schlafly & Finkbeiner 2011),
-    while the DPAC fit's A_0 is the 550 nm monochromatic extinction; that
-    definition difference is neither separately corrected nor quantified here.
-    Bailer-Jones (2015),
-    eqn:r2e-2prior, gives p(d) proportional to d^2 exp(-d/L), L=1000 pc
-    (illustrative, not a fitted direction-dependent Galactic model).
-    Integrating the narrow Gaussian G likelihood gives d^3 (the d ln d/dG
-    Jacobian). Gaussian parallax variance includes measured G uncertainty by
-    first-order propagation. Distances are pc, parallaxes mas and G errors mag.
-    Every input problem raises ``ValueError``. All grid nodes are kept (no sigma
-    cut), so the returned lists can hold every positive-weight node of the grid.
+    The retained V-band field total, A_V(infinity), is converted per node with
+    the official Gaia (E)DR3 G-band coefficient
+    k_G(Teff,A_V) = A_G/A_V above.
+
+    ``extinction_model="smooth-layer"`` (default) ties extinction to distance:
+    A_V(d) = min(A_V(infinity), 0.75 d/kpc) from the smooth local dust layer of
+    Girardi et al. (2005, §3.5; local density from Lynga 1982, cap from the
+    retained SFD98 field record). The observed-G equation is then solved for
+    one distance per grid node. This replaces the previous free extinction
+    coordinate with a declared layer prior, so cloud-to-cloud extinction is
+    not sampled; the field total stays an upper envelope and a reddened source
+    above A_V(infinity) remains unsupported. ``"uniform-envelope"`` keeps the
+    12-point quadrature over [0,A_V(infinity)] for comparison and for callers
+    whose field record is only an envelope. A_V=0 returns the exact
+    zero-extinction likelihood in both models.
+
+    Bailer-Jones (2015), eqn:r2e-2prior, gives p(d) proportional to
+    d^2 exp(-d/L), L=1000 pc (illustrative, not a fitted direction-dependent
+    Galactic model). Integrating the narrow Gaussian G likelihood gives d^3
+    (the d ln d/dG Jacobian). Gaussian parallax variance includes measured G
+    uncertainty by first-order propagation. Distances are pc, parallaxes mas
+    and G errors mag. Every input problem raises ``ValueError``. All grid nodes
+    are kept (no sigma cut), so the returned lists can hold every
+    positive-weight node of the grid.
     """
     g, gerr, parallax, perr, zero_point = mist_g_observables(neighbor, zero_point_fn)
     extinction_max = _real(extinction_max, "field A_V(infinity)")
@@ -256,6 +331,8 @@ def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=paralla
         raise ValueError("distance scale must be positive and finite [pc]")
     if not 0 <= extinction_max < 1:
         raise ValueError("G-only MIST route needs parallax S/N>=20 and field A_V(infinity)<1 mag")
+    if extinction_model not in {"smooth-layer", "uniform-envelope"}:
+        raise ValueError("extinction_model must be 'smooth-layer' or 'uniform-envelope'")
     grid = np.asarray(grid, dtype=float)
     if grid.ndim != 2 or grid.shape[1] <= CELL_WEIGHT:
         raise ValueError("MIST grid must be a two-dimensional array with the adopted columns")
@@ -267,22 +344,31 @@ def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=paralla
     if not np.all(np.isfinite(teff_k)) or np.any(teff_k <= 0):
         raise ValueError("MIST grid effective temperatures must be finite and positive")
     log_g = grid[:, LOG_G]
-    x, weights = np.polynomial.legendre.leggauss(12)
     log_cell = np.log(grid[:, CELL_WEIGHT])
-    log_weights = []
-    for attenuation, weight in zip((x + 1) * extinction_max / 2, weights / 2):
-        # attenuation is the V-band envelope coordinate; k_G converts it to
-        # the Gaia G band per node, including its A_V dependence.
-        a_g = attenuation * _gaia_edr3_k_g(teff_k, log_g, attenuation)
-        with np.errstate(over="ignore", invalid="ignore"):
-            distance_pc = 10.0**((g - grid[:, GAIA_G] - a_g) / 5 + 1)
+    with np.errstate(over="ignore", invalid="ignore"):
+        if extinction_model == "smooth-layer":
+            distance_pc = _smooth_layer_distance(
+                grid[:, GAIA_G], teff_k, log_g, g, extinction_max)
             model_plx = 1000 / distance_pc
             variance = perr**2 + (model_plx * math.log(10) / 5 * gerr)**2
-            term = (log_cell + 3 * np.log(distance_pc) - distance_pc / distance_scale_pc + math.log(weight)
+            term = (log_cell + 3 * np.log(distance_pc) - distance_pc / distance_scale_pc
                     - .5 * (parallax - model_plx)**2 / variance - .5 * np.log(variance))
-        # A node whose distance overflows has zero prior density (exp(-d/L)), not NaN.
-        log_weights.append(np.where(np.isfinite(term), term, -np.inf))
-    logw = logsumexp(log_weights, axis=0)
+        else:
+            x, quadrature_weights = np.polynomial.legendre.leggauss(12)
+            log_weights = []
+            for attenuation, weight in zip((x + 1) * extinction_max / 2, quadrature_weights / 2):
+                # attenuation is the V-band envelope coordinate; k_G converts it
+                # to the Gaia G band per node, including its A_V dependence.
+                a_g = attenuation * _gaia_edr3_k_g(teff_k, log_g, attenuation)
+                distance_pc = 10.0**((g - grid[:, GAIA_G] - a_g) / 5 + 1)
+                model_plx = 1000 / distance_pc
+                variance = perr**2 + (model_plx * math.log(10) / 5 * gerr)**2
+                log_weights.append(
+                    log_cell + 3 * np.log(distance_pc) - distance_pc / distance_scale_pc + math.log(weight)
+                    - .5 * (parallax - model_plx)**2 / variance - .5 * np.log(variance))
+            term = np.logaddexp.reduce(np.asarray(log_weights), axis=0)
+    # A node whose distance overflows has zero prior density (exp(-d/L)), not NaN.
+    logw = np.where(np.isfinite(term), term, -np.inf)
     if not np.any(np.isfinite(logw)):
         raise ValueError("no finite MIST likelihood support for this source")
     # Retain all representable weights; no credible-interval or sigma cut.
@@ -290,19 +376,34 @@ def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=paralla
     keep = weights > 0
     if not np.any(keep):
         raise ValueError("MIST source measure has no positive-weight nodes")
+    if extinction_model == "smooth-layer":
+        extinction_description = (
+            "Smooth local dust layer A_V(d)=min(A_V(infinity), 0.75 d/kpc) "
+            "(Girardi et al. 2005, A&A 436, 895, Sec. 3.5; local density from Lynga 1982); "
+            f"capped at the retained field total {extinction_max} mag. Cloud-to-cloud and "
+            "per-star extinction are not sampled, and a source above the field total is unsupported."
+        )
+    else:
+        extinction_description = (
+            f"Field attenuation envelope 0..{extinction_max} mag A_V from the retained field "
+            "record, integrated with 12-point Gauss-Legendre quadrature; not a measured source extinction."
+        )
     return {
         "mass_solar": grid[keep, STAR_MASS].tolist(),
         "radius_solar": radius(grid[keep, STAR_MASS], grid[keep, LOG_G]).tolist(),
         "teff_k": (10.0**grid[keep, LOG_TEFF]).tolist(), "weights": weights[keep].tolist(),
         **({"logg_cgs": grid[keep, LOG_G].tolist()} if include_logg else {}),
         **({"initial_feh_dex": grid[keep, FEH_INIT].tolist()} if include_initial_feh else {}),
-        "method": ("MIST v1.2 G/parallax likelihood with mass-age-metallicity cell integration "
-                   "and Gaia (E)DR3 A_G/A_V extinction"),
+        "method": ("MIST v1.2 G/parallax likelihood with mass-age-metallicity cell integration, "
+                   "Gaia (E)DR3 A_G/A_V extinction, and a "
+                   + ("distance-conditioned smooth dust layer" if extinction_model == "smooth-layer"
+                      else "uniform extinction envelope")),
+        "extinction_model": extinction_model,
         "parallax_zero_point_mas": zero_point,
         "limitations": (
             "G-only inference is prior-informed; single-star grid, uniform linear age/[Fe/H], "
-            f"Salpeter IMF and EDSD distance prior L={distance_scale_pc} pc (scale sensitivity required). Field attenuation envelope "
-            f"0..{extinction_max} mag A_V from the retained field record; not a measured source extinction. "
+            f"Salpeter IMF and EDSD distance prior L={distance_scale_pc} pc (scale sensitivity required). "
+            + extinction_description + " "
             "A_G/A_V uses the official Gaia (E)DR3 k_G(Teff,A_V) fit (Danielski et al. 2018 method; "
             "Riello et al. 2021 passbands; solar metallicity, 3500-10000 K, 0.01<A_0<20 mag; "
             "3.5% maximum G-band fit residual, extinction-law/reference-spectra systematics dominate); "

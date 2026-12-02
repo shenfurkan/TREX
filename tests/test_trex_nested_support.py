@@ -43,7 +43,8 @@ def test_nested_eb_rejects_only_the_other_q_branch(monkeypatch, twice, populatio
     if population_kind != "none":
         population = nested.background_star_population(
             {"tess_mag": np.array([12.0]), "mass_solar": np.array([1.0]),
-             "radius_solar": np.array([1.0]), "teff_k": np.array([5800.0]), "mh_dex": np.array([0.0])},
+             "radius_solar": np.array([1.0]), "teff_k": np.array([5800.0]), "mh_dex": np.array([0.0]),
+             "unresolved_mask": np.ones(1, dtype=bool)},
             0.1, 10.0, resolution_limit_arcsec=1.0)
     integrand = _capture_eb(monkeypatch, twice=twice, population=population,
                             hosted=population_kind == "hosted")

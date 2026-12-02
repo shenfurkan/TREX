@@ -104,7 +104,8 @@ def test_importance_pilot_counts_numerical_failures(monkeypatch):
     rng = np.random.default_rng(7)
     points = rng.uniform(size=(32, 2))
     with pytest.raises(NumericalLikelihoodError, match='adaptive importance pass') as failure:
-        _adapt_proposal(points, np.full(32, 1 / 32), lambda x: np.full(len(x), np.nan), rng)
+        _adapt_proposal(points, np.full(32, 1 / 32), lambda x: np.full(len(x), np.nan), rng,
+                        timings={"proposal_density_seconds": 0.0, "likelihood_seconds": 0.0})
     assert 0 < failure.value.count <= 24
 
 

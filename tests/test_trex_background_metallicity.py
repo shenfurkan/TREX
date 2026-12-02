@@ -12,8 +12,8 @@ from trex.stellar_light.host_limb_darkening import load_triceratops_tess_grid
 
 def cache(tmp_path, metallicities):
     path = tmp_path / "population.csv"
-    path.write_text("TESS,Mact,logg,logTe,[M/H]\n" + "\n".join(
-        f"{mag},1,4.5,{np.log10(5750)},{mh}"
+    path.write_text("TESS,Mact,logg,logTe,[M/H],resolved_match\n" + "\n".join(
+        f"{mag},1,4.5,{np.log10(5750)},{mh},0"
         for mag, mh in zip([9, 13, 12], metallicities, strict=True)
     ))
     return path
@@ -68,36 +68,60 @@ def test_vector_atmospheres_use_each_source_metallicity():
 
 def test_mc_preparation_routes_source_composition_to_both_binary_stars(monkeypatch):
     from trex.evidence import marginal_likelihoods as ml
-    from trex.evidence import mc_scenario
+    from trex.evidence import mc_occultors, mc_scenario
     from trex.evidence.mc_scenario import _scenario_stages
 
-    table = dict(tess_mag=np.array([12.0, 13.0]), mass_solar=np.ones(2),
-                 radius_solar=np.ones(2), teff_k=np.full(2, 5750), mh_dex=np.array([-1, 0.5]))
-    expected_mh = table["mh_dex"][np.random.default_rng(5).integers(0, 2, 16)]
-    calls = []
+    parameters = dict(tess_mag=np.array([12.0, 13.0]), mass_solar=np.ones(2),
+                      radius_solar=np.ones(2), teff_k=np.full(2, 5750),
+                      mh_dex=np.array([-1.0, 0.5]), unresolved_mask=np.ones(2, dtype=bool))
+    expected_mh = parameters["mh_dex"][np.random.default_rng(5).integers(0, 2, 16)]
+    host_calls = []
+    secondary_calls = []
     original = ml._host_grid_coefficients
 
-    def record(t, m, r, z, **kwargs):
-        result = original(t, m, r, z, **kwargs)
-        calls.append((np.asarray(z), result))
-        return result
+    def recorder(into):
+        def record(t, m, r, z, **kwargs):
+            result = original(t, m, r, z, **kwargs)
+            into.append((np.asarray(z), np.asarray(result)))
+            return result
+        return record
 
-    monkeypatch.setattr(mc_scenario, "_host_grid_coefficients", record)
-    monkeypatch.setattr(mc_scenario, "HAS_JAX_TREX", False)
-    stages = _scenario_stages(time=np.array([0.0]), flux=np.ones(1), sigma=0.001,
-        period_days=3, M_s_Msun=1, R_s_Rsun=1, u1=0.3, u2=0.2, n_draws=16,
-        is_planet=False, is_EB=True, use_2xP=False, exptime_days=0.001,
-        background_star="background", background_population=table, background_area_sq_deg=0.1,
-        target_tess_mag=10, target_feh=0.0, resolution_limit_arcsec=1,
-        rng=np.random.default_rng(5))
-    next(stages)  # Production population + atmosphere preparation only; no evidence calculation.
-    stages.close()
-    np.testing.assert_array_equal(calls[0][0], expected_mh)
-    assert len(calls) == 2 and set(calls[1][0]) == {-1, 0.5}
+    def prepare(table, target_feh):
+        host = []
+        secondary = []
+        monkeypatch.setattr(mc_scenario, "_host_grid_coefficients", recorder(host))
+        # The eclipsing secondary's atmosphere is prepared by its own draw owner.
+        monkeypatch.setattr(mc_occultors, "_host_grid_coefficients", recorder(secondary))
+        monkeypatch.setattr(mc_scenario, "HAS_JAX_TREX", False)
+        stages = _scenario_stages(time=np.array([0.0]), flux=np.ones(1), sigma=0.001,
+            period_days=3, M_s_Msun=1, R_s_Rsun=1, u1=0.3, u2=0.2, n_draws=16,
+            is_planet=False, is_EB=True, use_2xP=False, exptime_days=0.001,
+            background_star="background", background_population=table, background_area_sq_deg=0.1,
+            target_tess_mag=10, target_feh=target_feh, resolution_limit_arcsec=1,
+            rng=np.random.default_rng(5))
+        next(stages)  # Production population + atmosphere preparation only; no evidence calculation.
+        stages.close()
+        return host, secondary
+
+    host_calls, secondary_calls = prepare(parameters, 0.0)
     from trex.foundation.constants import G, Msun, Rsun
     gravity = round(np.log10(G * Msun / Rsun**2) / 0.5) * 0.5
     expected = np.array([independent_coefficients(5750, gravity, mh) for mh in expected_mh])
-    np.testing.assert_array_equal(np.stack(calls[0][1], axis=-1), expected)
+    # Both stars of the drawn background system take that row's composition.
+    assert len(host_calls) == 1 and len(secondary_calls) == 1, (len(host_calls), len(secondary_calls))
+    np.testing.assert_array_equal(host_calls[0][0], expected_mh)
+    np.testing.assert_array_equal(secondary_calls[0][0], expected_mh)
+    np.testing.assert_array_equal(np.stack(host_calls[0][1], axis=-1), expected)
+    baseline_secondary = secondary_calls[0][1]
+
+    # Metamorphic control: the unrelated pair cannot see the target's [Fe/H]...
+    _, target_changed = prepare(parameters, 1.0)
+    np.testing.assert_array_equal(target_changed[0][1], baseline_secondary)
+
+    # ...while perturbing the drawn source's own [M/H] changes its coefficients.
+    perturbed_parameters = {**parameters, "mh_dex": parameters["mh_dex"][::-1]}
+    _, source_changed = prepare(perturbed_parameters, 0.0)
+    assert not np.array_equal(source_changed[0][1], baseline_secondary)
 
 
 @pytest.mark.parametrize("kind", ["tp", "eb"])
@@ -109,7 +133,8 @@ def test_scalar_background_integrand_uses_grid_not_target_metallicity(kind):
     )
 
     table = dict(tess_mag=np.array([12.0]), mass_solar=np.ones(1),
-                 radius_solar=np.ones(1), teff_k=np.full(1, 5750), mh_dex=np.array([-1.0]))
+                 radius_solar=np.ones(1), teff_k=np.full(1, 5750), mh_dex=np.array([-1.0]),
+                 unresolved_mask=np.ones(1, dtype=bool))
     population = ne.background_star_population(table, 0.1, 10, resolution_limit_arcsec=1)
     case = synthetic_trex_tp_integrand_case() if kind == "tp" else synthetic_trex_eb_integrand_case(2.0)
     cls = ne._TransitingPlanetIntegrand if kind == "tp" else ne._EclipsingPairIntegrand

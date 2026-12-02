@@ -6,8 +6,8 @@ authors:
     given-names: "Furkan"
     orcid: "https://orcid.org/0009-0001-0134-6826"
     affiliation: "Department of Astronomy and Space Sciences, Ankara University"
-version: 1.0.0
-date-released: 2026-11-24
+version: 1.0.1
+date-released: 2026-12-02
 repository-code: https://github.com/shenfurkan/TREX
 license: GPL-3.0-or-later
 references:

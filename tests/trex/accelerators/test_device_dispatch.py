@@ -286,11 +286,13 @@ def test_idle_device_takes_remaining_draws_instead_of_waiting_for_static_assignm
     np.testing.assert_array_equal(np.sort(np.concatenate([values for _, values in transfers])), radii)
 
 
-def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeypatch, caplog):
+@pytest.mark.parametrize("backend_failure", [True, False], ids=["backend-failure", "broken-callback"])
+def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeypatch, caplog, backend_failure):
     """A skipped device leaves an admission event and a host warning, not silence."""
     import json
     import logging
     from types import SimpleNamespace
+    from unittest.mock import patch
 
     from trex.accelerators import _jax_dispatch, _jax_models as models
     from trex.runtime import accelerator_pool
@@ -307,13 +309,8 @@ def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeyp
 
     failing = FailingDevice()
     evaluate = SimpleNamespace(kernel=object(), block=1, n_items=1)
-    attempted = []
+    error = (models.jax.errors.JaxRuntimeError if backend_failure else TypeError)("synthetic compile failure")
 
-    def compile_pilot(target, device):
-        attempted.append(device)
-        raise RuntimeError("synthetic device compile failure")
-
-    monkeypatch.setattr(models, "_compile_pilot", compile_pilot)
     monkeypatch.setattr(models, "_usable_jax_devices", lambda: (failing,))
     monkeypatch.setattr(_jax_dispatch, "_cached_decision", lambda key: (failing,))
     # The execution scope installs this record; the speculative prepare may run before it.
@@ -321,18 +318,28 @@ def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeyp
     token = accelerator_pool._active_admission.set(admission)
     try:
         with models.jax.default_device(None), caplog.at_level(logging.WARNING, logger="trex.hardware"):
-            _jax_dispatch._PreparedBatch(evaluate, 8, 1).prepare()
+            prepared = _jax_dispatch._PreparedBatch(evaluate, 8, 1)
+            with patch.object(models, "_compile_pilot", autospec=True, side_effect=error) as compile_pilot:
+                if backend_failure:
+                    prepared.prepare()
+                else:
+                    with pytest.raises(TypeError, match="synthetic compile failure"):
+                        prepared.prepare()
     finally:
         accelerator_pool._active_admission.reset(token)
 
-    assert attempted == [failing]
+    compile_pilot.assert_called_once_with(evaluate, failing)
+    if not backend_failure:
+        assert not admission and not caplog.records, "a callback defect must not be recorded as a skipped GPU"
+        return
+    error_type = type(error).__name__
     assert [(event["kind"], event["device"], event["error_type"])
-            for event in admission["execution_events"]] == [
-        ("device-compile-failed", "gpu:0", "RuntimeError"),
+             for event in admission["execution_events"]] == [
+        ("device-compile-failed", "gpu:0", error_type),
     ]
     warning, = [record for record in caplog.records if record.name == "trex.hardware"]
-    assert warning.args == (failing, "RuntimeError")
+    assert warning.args == (failing, error_type)
     row = json.loads(trex_logging._JsonFormatter("device-compile-probe").format(warning))
     assert row["event"] == "trex.hardware.compile_failed"
     assert row["message"] == "Device compile failed; device skipped"
-    assert row["fields"] == {"device": "gpu:0", "error_type": "RuntimeError"}
+    assert row["fields"] == {"device": "gpu:0", "error_type": error_type}
