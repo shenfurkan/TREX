@@ -96,7 +96,8 @@ def test_fallback_retains_rows_record_and_trigger(tmp_path, monkeypatch):
     assert background_population.record_simulates_target_field(record)
     assert not trilegal.is_galactic_field_record(record)
     assert background_population.field_attenuation_envelope(record) == 1.7
-    assert (tmp_path / lsst_sim.RAW_FILE_NAME).read_text() == ROWS
+    assert (tmp_path / record["raw_output_file"]).read_text() == ROWS
+    assert population.name == record["population_file"], record
     assert population.read_text().startswith("TESS,Mact")
     agents = {agent for agent, _form in seen}
     queries = [form["QUERY"][0] for _agent, form in seen]
@@ -134,9 +135,9 @@ def test_chain_uses_trilegal_first_and_the_fallback_only_when_it_fails(tmp_path,
         return (form, "https://stev.oapd.inaf.it/tmp/x.dat",
                 "TESS Mact logg logTe [M/H]\n12 1 4.4 3.76 0\n#TRILEGAL normally terminated\n", None)
 
-    population, _record = background_population.acquire_background_population(
+    population, record = background_population.acquire_background_population(
         *SOUTH, tmp_path / "up", NetworkPolicy(True), query_runner=good)
-    assert population.name == "trilegal_cache.csv" and calls == []
+    assert population.name == json.loads(record.read_text())["population_file"] and calls == []
 
     assert background_population.acquire_background_population(
         *SOUTH, tmp_path / "down", NetworkPolicy(True), query_runner=_trilegal_down) == (

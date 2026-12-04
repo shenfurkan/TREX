@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 from scipy.special import logsumexp
 
 from trex.evidence.mc_target import _SCENARIO_NAMES, scenario_period_log_priors
-from trex.evidence.period_evidence import evaluate_period_measure
+from trex.evidence.period_evidence import _save_cursor, evaluate_period_measure
 from trex.evidence.period_posterior import PeriodMeasure
 
 
@@ -272,6 +274,92 @@ def test_interrupted_period_rows_resume_in_order_with_identical_marginal_evidenc
             _measure(periods, masses), evidence_inputs={"period_days": 3.2}, n_draws=64,
             random_seed=7, evidence_calculator=lambda **_kwargs: pytest.fail("corrupt cursor must refuse"),
             target_source_id="1", checkpoint_directory=tmp_path, input_identity="other-scene")
+
+
+def test_structural_host_exclusion_survives_period_resume(tmp_path):
+    """A valid row may carry a structural -inf; the cursor must restore it, not refuse it."""
+    periods = [1.5, 3.2, 11.0]
+    masses = [0.2, 0.5, 0.3]
+    calls = []
+
+    def evidence(**kwargs):
+        calls.append(kwargs["period_days"])
+        values = _evidence(kwargs["period_days"])
+        fits = _fits()
+        fits[10]["status"] = "host-excluded"
+        fits[10]["reason"] = "host outside the retained support"
+        values[10] = -np.inf
+        kwargs["ess_out"].update({index: 5000.0 for index in range(COUNT) if index != 10})
+        kwargs["representative_fit_out"].update(fits)
+        return values, "ok"
+
+    reference = evaluate_period_measure(
+        _measure(periods, masses), evidence_inputs={"period_days": 3.2}, n_draws=64,
+        random_seed=7, evidence_calculator=evidence, target_source_id="1")
+
+    def interrupted(**kwargs):
+        if kwargs["period_days"] == 11.0:
+            raise KeyboardInterrupt("simulated interruption in the last period")
+        return evidence(**kwargs)
+
+    with pytest.raises(KeyboardInterrupt, match="simulated interruption"):
+        evaluate_period_measure(
+            _measure(periods, masses), evidence_inputs={"period_days": 3.2}, n_draws=64,
+            random_seed=7, evidence_calculator=interrupted, target_source_id="1",
+            checkpoint_directory=tmp_path, input_identity="scene-7")
+    calls.clear()
+    resumed = evaluate_period_measure(
+        _measure(periods, masses), evidence_inputs={"period_days": 3.2}, n_draws=64,
+        random_seed=7, evidence_calculator=evidence, target_source_id="1",
+        checkpoint_directory=tmp_path, input_identity="scene-7")
+    assert calls == [11.0]
+    assert resumed.record["resumed_period_rows"] == 2
+    assert np.isneginf(resumed.lnZ[10]) and reference.lnZ[10] == resumed.lnZ[10]
+    np.testing.assert_allclose(resumed.lnZ[:10], reference.lnZ[:10], rtol=1e-13, atol=0.0)
+
+
+def test_cursor_refuses_a_string_structural_mask_before_resume(tmp_path):
+    """A JSON string such as "false" must not coerce to True and admit an unmarked -inf."""
+    periods = [1.5, 3.2, 11.0]
+    masses = [0.2, 0.5, 0.3]
+
+    def evidence(**kwargs):
+        values = _evidence(kwargs["period_days"])
+        fits = _fits()
+        fits[10]["status"] = "host-excluded"
+        fits[10]["reason"] = "host outside the retained support"
+        values[10] = -np.inf
+        kwargs["ess_out"].update({index: 5000.0 for index in range(COUNT) if index != 10})
+        kwargs["representative_fit_out"].update(fits)
+        return values, "ok"
+
+    def interrupted(**kwargs):
+        if kwargs["period_days"] == 3.2:
+            raise KeyboardInterrupt("simulated interruption after the first period")
+        return evidence(**kwargs)
+
+    with pytest.raises(KeyboardInterrupt, match="simulated interruption"):
+        evaluate_period_measure(
+            _measure(periods, masses), evidence_inputs={"period_days": 3.2}, n_draws=64,
+            random_seed=7, evidence_calculator=interrupted, target_source_id="1",
+            checkpoint_directory=tmp_path, input_identity="scene-7")
+
+    cursor = tmp_path / "period_evidence_cursor.npz"
+    with np.load(cursor, allow_pickle=False) as stored:
+        payload = json.loads(str(stored["metadata"].item()))
+    structural = payload["rows"][0]["structural"]
+    assert structural[10] is True, "the valid cursor must mark the excluded scenario structurally"
+    structural[10] = "false"
+    _save_cursor(cursor, {key: payload[key] for key in payload if key != "rows"}, payload["rows"])
+
+    with pytest.raises(ValueError, match="row 0 is incomplete or malformed"):
+        evaluate_period_measure(
+            _measure(periods, masses), evidence_inputs={"period_days": 3.2}, n_draws=64,
+            random_seed=7,
+            evidence_calculator=lambda **_kwargs: pytest.fail(
+                "a malformed structural mask must refuse before any evaluation"),
+            target_source_id="1", checkpoint_directory=tmp_path, input_identity="scene-7")
+
 
 def test_period_measure_refuses_an_incomplete_mass_before_evaluation():
     with pytest.raises(ValueError, match="complete normalized mass"):

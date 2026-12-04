@@ -119,16 +119,17 @@ The acquisition writes these files under `background/`:
 | `trilegal_request.json` | after the result link, then at completion | coordinates, field, area, submitted form, result URL, field extinction |
 | `trilegal_stage.json` | on failure | provider stage, exact exception, retryability, submitted form, field record |
 | `trilegal_field_extinction.fits` | when the dust map answers | the SFD98 E(B−V) cutout used for `extinction_infty` |
-| `trilegal_output.dat` | on success | raw provider table |
-| `trilegal_cache.csv` | on success | normalized population, the file the scene reads |
+| `trilegal_output_<generation>.dat` | on success | raw provider table |
+| `trilegal_cache_<generation>.csv` | on success | normalized population, the file the scene reads |
 | `trilegal_query.json` | on success | provider and model, field, area, submitted form, field extinction, population and raw-output digests, star count |
 
 A successful TRILEGAL acquisition removes any stale `trilegal_stage.json`. A
 `status: "submitted"` request record lets a rerun poll the running job for the
 same ICRS field and field extinction instead of spending a second simulation. An
 abnormally terminated job is marked `completed`, so it is not polled again. A
-failed attempt writes a stage record; it does not overwrite a retained
-`trilegal_query.json` or `trilegal_cache.csv`.
+failed attempt writes a stage record and leaves the previous query and its
+files readable. Use the paths in `trilegal_query.json`; older records can name
+the unsuffixed files.
 
 ### What triggers the fallback
 
@@ -146,7 +147,7 @@ into the stage record when the stage record names a stage.
 
 ## The population file
 
-`trilegal_cache.csv` has one header row and one row per simulated star. The
+The normalized population has one header row and one row per simulated star. The
 header names the columns; TREX reads the required and retained optional columns
 by name and ignores the rest. A web population keeps every column TRILEGAL
 returned. A fallback population also carries the integer `Gc` (Galactic
@@ -327,8 +328,8 @@ A fallback record identifies itself:
 }
 ```
 
-The fallback writes the raw TAP rows to `lsst_sim_output.csv`, the normalized
-population to `trilegal_cache.csv`, and the fallback record to
+The fallback writes the raw TAP rows to `lsst_sim_output_<generation>.csv`, the
+normalized population to `trilegal_cache_<generation>.csv`, and the fallback record to
 `trilegal_query.json`. A failed TRILEGAL stage record may remain beside them.
 The record also keeps the TAP URL and table, the ADQL query, `rows_returned`,
 `tess_relation_counts`, the Gaia and TESS limits, and `field_av_max`.

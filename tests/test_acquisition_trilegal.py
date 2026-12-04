@@ -178,6 +178,25 @@ def test_the_absolute_deadline_stops_polling_before_any_request():
                              deadline=clock.monotonic() - 1.0)
 
 
+def test_the_absolute_deadline_refuses_a_late_ready_tail(monkeypatch):
+    elapsed = [10.0]
+    monkeypatch.setattr(trilegal, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    reply = _ranged_response(RAW)
+    requested = []
+
+    def get(url, **kwargs):
+        requested.append(kwargs)
+        elapsed[0] = 10.7
+        return reply
+
+    with pytest.raises(trilegal.TrilegalUnavailableError, match="absolute deadline"):
+        trilegal.poll_result(SimpleNamespace(get=get), trilegal.FORM_URL, timeout=30, attempts=2,
+                             interval=10, sleep=lambda _: None, check_shutdown=lambda: None,
+                             progress_callback=None, deadline=10.5)
+    assert [(row["timeout"], row["headers"]) for row in requested] == [(0.5, {"Range": "bytes=-65536"})]
+    reply.close.assert_called_once()
+
+
 def test_the_standalone_poller_binds_one_absolute_deadline(tmp_path, monkeypatch):
     import time as clock
 
@@ -450,12 +469,87 @@ def test_a_failed_attempt_never_replaces_an_available_query_record(tmp_path, mon
     monkeypatch.setattr(trilegal, "poll_result", failed_poll)
     with pytest.raises(trilegal.TrilegalUnavailableError, match="did not terminate"):
         trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True))
-
-    # The last good population keeps its own available, hash-bound record; the
-    # failed attempt is an explicit unavailable stage record beside it.
-    assert query.read_text() == available
+    assert (tmp_path / "trilegal_query.json").read_text() == available
     stage = json.loads((tmp_path / trilegal.STAGE_RECORD_FILE_NAME).read_text())
     assert stage["status"] == "unavailable" and stage["stage"] == "polling"
+
+
+@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
+def test_a_local_write_failure_keeps_the_finished_submission_and_old_generation(
+        tmp_path, monkeypatch, field_extinction, error_type):
+    from pathlib import Path
+
+    from trex.acquisition.storage import write_bytes
+
+    class Session:
+        def get(self, url, **kwargs):
+            body = RAW.replace("12 1 4.4", "13 1 4.4") if failed["writing_new"] else RAW
+            return response(FORM if url == trilegal.FORM_URL else body)
+
+        def post(self, url, **kwargs):
+            return response(SUBMITTED_PAGE)
+
+        def close(self):
+            pass
+
+    failed = {"writing_new": False, "query": False}
+    monkeypatch.setattr(trilegal, "create_session", lambda _policy: Session())
+    original_population, query = trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True))
+    original_record = json.loads(query.read_text())
+    committed = {
+        name: (tmp_path / name).read_bytes()
+        for name in (original_record["raw_output_file"], original_population.name, query.name)
+    }
+    assert original_record["status"] == "available", original_record
+
+    request_path = retained_request(tmp_path, field_extinction)
+    requested = json.loads(request_path.read_text())
+    assert requested["status"] == "submitted"
+
+    failed["writing_new"] = True
+
+    def failing_writer(path, content):
+        if Path(path).name == "trilegal_query.json" and not failed["query"]:
+            failed["query"] = True
+            raise error_type("simulated local publish failure")
+        write_bytes(path, content)
+
+    with pytest.raises(error_type, match="simulated local publish failure"):
+        trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True), writer=failing_writer)
+
+    retained = json.loads(request_path.read_text())
+    assert retained["status"] == "submitted", retained
+    assert retained["output_url"] == requested["output_url"], retained
+    for name, content in committed.items():
+        assert (tmp_path / name).read_bytes() == content, name
+    if error_type is OSError:
+        stage = json.loads((tmp_path / trilegal.STAGE_RECORD_FILE_NAME).read_text())
+        assert stage["stage"] == "local-commit", stage
+
+    class Resumed:
+        def __init__(self):
+            self.gets, self.posts = [], 0
+
+        def get(self, url, **kwargs):
+            self.gets.append(url)
+            return response(RAW)
+
+        def post(self, url, **kwargs):
+            self.posts += 1
+            return response(SUBMITTED_PAGE)
+
+        def close(self):
+            pass
+
+    resumed = Resumed()
+    monkeypatch.setattr(trilegal, "create_session", lambda _policy: resumed)
+    population, query = trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True))
+    assert resumed.gets == [requested["output_url"]] and resumed.posts == 0
+    assert population.read_text() == "TESS,Mact,logg,logTe,[M/H]\n12,1,4.4,3.76,0.0\n"
+    assert json.loads(query.read_text())["status"] == "available"
+    assert json.loads(request_path.read_text())["status"] == "completed"
+
+    assert not (tmp_path / trilegal.STAGE_RECORD_FILE_NAME).exists()
 
 
 def test_a_recorded_result_url_from_another_host_is_not_resumed(tmp_path):
@@ -577,7 +671,7 @@ def test_malformed_population_writes_nothing(tmp_path, field_extinction):
 
 
 @pytest.mark.parametrize(("interrupted_before", "occurrence"), [
-    ("trilegal_output.dat", 1), ("trilegal_cache.csv", 1),
+    ("trilegal_output_", 1), ("trilegal_cache_", 1),
     ("trilegal_query.json", 1), ("trilegal_request.json", 2),
 ])
 def test_a_finished_result_resumes_the_same_submission_until_the_population_commits(
@@ -604,7 +698,7 @@ def test_a_finished_result_resumes_the_same_submission_until_the_population_comm
     def writer_before_kill(path, content):
         name = Path(path).name
         writes[name] = writes.get(name, 0) + 1
-        if name == interrupted_before and writes[name] == occurrence:
+        if name.startswith(interrupted_before) and writes[name] == occurrence:
             raise KeyboardInterrupt("simulated process termination before {0}".format(name))
         write_bytes(path, content)
 
@@ -627,6 +721,37 @@ def test_a_finished_result_resumes_the_same_submission_until_the_population_comm
     assert population.read_text() == "TESS,Mact,logg,logTe,[M/H]\n12,1,4.4,3.76,0.0\n"
     assert json.loads(query.read_text())["field_extinction"] == field_extinction
     assert json.loads((tmp_path / trilegal.REQUEST_FILE_NAME).read_text())["status"] == "completed"
+
+
+def test_interleaved_initial_publications_keep_the_query_bound_to_its_files(tmp_path, field_extinction):
+    from trex.acquisition.storage import write_bytes
+
+    submitted = [("gal_coord", "1"), ("extinction_infty", f"{field_extinction['av_infinity_mag']:.4f}")]
+    result_url = "https://stev.oapd.inaf.it/tmp/output.dat"
+    alternate = RAW.replace("12 1 4.4", "13 1 4.4")
+    published = []
+
+    def publish_first(path, content):
+        if path.name == "trilegal_query.json":
+            population, query = trilegal.retain_trilegal(
+                tmp_path, 1.0, 2.0, submitted, result_url, alternate, None,
+                field_extinction=field_extinction,
+            )
+            record = json.loads(query.read_text())
+            published.append((population, tmp_path / record["raw_output_file"]))
+        write_bytes(path, content)
+
+    population, query = trilegal.retain_trilegal(
+        tmp_path, 1.0, 2.0, submitted, result_url, RAW, None,
+        field_extinction=field_extinction, writer=publish_first,
+    )
+    record = json.loads(query.read_text())
+    [(alternate_population, alternate_raw)] = published
+    raw = tmp_path / record["raw_output_file"]
+    assert population.name == record["population_file"] and population != alternate_population, record
+    assert raw.read_text() == RAW and alternate_raw.read_text() == alternate, record
+    assert "\n12,1,4.4," in population.read_text(), population
+    assert "\n13,1,4.4," in alternate_population.read_text(), alternate_population
 
 
 def test_the_field_is_submitted_in_galactic_degrees_not_as_an_hour_angle():

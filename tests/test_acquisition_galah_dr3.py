@@ -686,6 +686,82 @@ def test_galah_crossmatch_retains_both_real_boundary_responses(tmp_path):
         assert artifact["uri"].startswith("https://") and artifact["retrieved_utc"].endswith("Z")
 
 
+def test_galah_crossmatch_forward_failure_keeps_direction_backend_and_cause(tmp_path):
+    from trex.acquisition.transport import AcquisitionFailure
+
+    def retrieve(url, _accept):
+        host = urlsplit(url).hostname
+        service.transport_failures.append(
+            AcquisitionFailure(host, "connect_timeout", True, 1, f"synthetic {host} timeout"))
+        return None
+
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=retrieve,
+                              ESA_GAIA_TAP_URL="https://esa.example/tap", AIP_GAIA_TAP_URL="https://aip.example/tap")
+    record, forward, reverse, failure = fetch_galah_gaia_neighborhood(tmp_path, service, ["123"])
+    assert forward is None and reverse is None and failure is service.transport_failures[-1]
+    assert record["failed_direction"] == "forward" and record["backend"] == "aip.example"
+    assert "forward Gaia DR3-to-DR2 neighbourhood unavailable" in record["reason"]
+    assert "connect_timeout" in record["reason"] and "aip.example timeout" in record["reason"]
+    assert record["forward"]["responses"] == []
+    assert record["forward"]["network_failure"]["category"] == "connect_timeout"
+    assert record["forward"]["network_failure"]["endpoint"] == "aip.example"
+
+
+def test_galah_crossmatch_reverse_failure_keeps_direction_after_a_valid_forward(tmp_path):
+    from trex.acquisition.transport import AcquisitionFailure
+
+    def retrieve(url, _accept):
+        query = parse_qs(urlsplit(url).query)["QUERY"][0]
+        if "WHERE dr3_source_id" in query:
+            return _crossmatch_response([(123, 456, 0.1, 0.01, True)])
+        host = urlsplit(url).hostname
+        service.transport_failures.append(
+            AcquisitionFailure(host, "read_timeout", True, 1, f"synthetic {host} timeout"))
+        return None
+
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=retrieve,
+                              ESA_GAIA_TAP_URL="https://esa.example/tap", AIP_GAIA_TAP_URL="https://aip.example/tap")
+    record, forward, reverse, failure = fetch_galah_gaia_neighborhood(tmp_path, service, ["123"])
+    assert forward is None and reverse is None and failure is service.transport_failures[-1], record
+    assert record["forward"]["status"] == "available"
+    artifact = record["forward"]["responses"][0]
+    assert artifact["status"] == "available" and (tmp_path / artifact["path"]).is_file(), record
+    assert record["failed_direction"] == "reverse" and record["backend"] == "aip.example"
+    assert "reverse Gaia DR2-to-DR3 neighbourhood unavailable" in record["reason"]
+    assert "read_timeout" in record["reason"]
+
+
+def test_gaia_neighbourhood_failure_reaches_the_metallicity_refusal(tmp_path):
+    from trex.acquisition.apogee_dr17 import APOGEE_DR17_COLUMNS
+    from trex.acquisition.metallicity import acquire_metallicity
+    from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
+
+    def retrieve(url, accept):
+        if accept == "text/csv":
+            query = parse_qs(urlsplit(url).query)["cmd"][0]
+            if query.startswith("SELECT COUNT"):
+                return b"#Table1\nrow_count\n0\n"
+            return ("#Table1\n" + ",".join(APOGEE_DR17_COLUMNS) + "\n").encode()
+        assert accept == "application/xml"
+        host = urlsplit(url).hostname
+        service.transport_failures.append(
+            AcquisitionFailure(host, "connect_timeout", True, 1, f"synthetic {host} timeout"))
+        return None
+
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=retrieve,
+                              ESA_GAIA_TAP_URL="https://esa.example/tap", AIP_GAIA_TAP_URL="https://aip.example/tap",
+                              download=lambda *_: pytest.fail("implicit bulk download"))
+    with pytest.raises(AcquisitionError) as raised:
+        acquire_metallicity(tmp_path / "out", tmp_path / "cache", service, ["888"])
+    assert "forward Gaia DR3-to-DR2 neighbourhood unavailable" in str(raised.value)
+    assert "connect_timeout" in str(raised.value) and raised.value.retryable
+    [record_path] = (tmp_path / "out").glob("metallicity_query_*.json")
+    galah = json.loads(record_path.read_text())["queries"]["galah"]
+    assert galah["status"] == "unavailable" and galah["failed_direction"] == "forward"
+    assert galah["backend"] == "aip.example" and "connect_timeout" in galah["reason"]
+    assert "gspspec" not in json.loads(record_path.read_text())["queries"]
+
+
 def _release(path):
     columns = [
         fits.Column(name="sobject_id", format="K", array=np.array([10, 11, 12, 13], dtype=np.int64)),

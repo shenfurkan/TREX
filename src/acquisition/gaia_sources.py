@@ -11,6 +11,7 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
+from .gaia_release import gaia_table
 from .identity import gaia_identifier
 from .storage import write_bytes, write_json
 from .transport import AcquisitionError
@@ -23,7 +24,7 @@ from .tpf import BTJD_REFERENCE_BJD
 # RUWE and the non_single_star bitmask as measured multiplicity context.
 # A missing value stays null rather than being given a numerical default.
 GAIA_CONE_QUERY_FILE = "gaia_cone_query.json"
-GAIA_DR3_SOURCE_TABLE = "gaiadr3.gaia_source"
+GAIA_DR3_SOURCE_TABLE = gaia_table("source")
 # Gaia DR3 astrometry refers to J2016.0 while DR2 rows carry J2015.5, so a
 # different reference epoch means the response belongs to another release.
 GAIA_DR3_REFERENCE_EPOCH_JYEAR = 2016.0

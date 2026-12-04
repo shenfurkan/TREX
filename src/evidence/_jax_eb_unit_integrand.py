@@ -338,7 +338,8 @@ class FixedHostEclipsingPairUnitIntegrand:
                     self.time, self.period_days, axis, inc, ecc, argp, 0.0)
                 if primary_profile is None and secondary_profile is None:
                     primary_delta, secondary_delta = _jax_orbits._quadratic_pair_delta(
-                        separation, k, primary_u, secondary_u, front, disc_kernel=_quadratic_flux_delta)
+                        separation, k, primary_u, secondary_u, front, disc_kernel=_quadratic_flux_delta,
+                        vectorized=True)
                     primary_instant, secondary_instant = 1.0 + primary_delta, 1.0 + secondary_delta
                 else:
                     primary_instant = _disc_flux(separation, k, primary_u, front,

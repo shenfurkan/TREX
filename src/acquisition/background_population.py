@@ -132,7 +132,7 @@ def fallback_provenance(record):
 def retained_fallback_record(population_path, population_sha256):
     """Return the fallback record retained beside a population file, or raise.
 
-    The acquisition writes ``trilegal_query.json`` beside ``trilegal_cache.csv``.
+    The acquisition writes ``trilegal_query.json`` beside the population it names.
     A missing or web record returns None, so a TRILEGAL web scene stays exactly
     as it was. A fallback record that does not simulate the target field or does
     not name this population is refused rather than silently treated as a web

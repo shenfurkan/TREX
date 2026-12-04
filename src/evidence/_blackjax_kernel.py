@@ -125,9 +125,14 @@ class NativeNestedKernel:
 
         update = update_with_mcmc_take_last(checked_constrained_step, num_inner_steps, num_delete)
 
+        checked_particle = checkify.checkify(particle)
+
         def initialize(positions, key):
             del key  # Input positions already own the caller's prior RNG draws.
-            return base.NSState(jax.vmap(particle)(positions))
+            # Checkify each lane before vmapping: the analytic flux kernel
+            # contains a while loop, and JAX cannot transform a vmap of one.
+            error, particles = jax.vmap(checked_particle)(positions)
+            return error, base.NSState(particles)
 
         def prepare(state, threshold=None):
             likelihoods = state.particles.loglikelihood
@@ -172,7 +177,7 @@ class NativeNestedKernel:
             validation_error, _ = checked_validate(state, new_state, info, threshold)
             return (preparation_error, info.update_info.errors, validation_error), (new_state, info)
 
-        self.checked_initialize = jax.jit(checkify.checkify(initialize))
+        self.checked_initialize = jax.jit(initialize)
         self.checked_prepare = jax.jit(checked_prepare)
         self.checked_step = jax.jit(transition)
 

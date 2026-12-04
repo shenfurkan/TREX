@@ -229,6 +229,15 @@ def test_prepared_period_measure_matches_real_fixed_period_integrals(tmp_path):
     for field in ("FPP", "NFPP"):
         assert single["summary.json"][field] == primary["summary.json"][field], field
     assert single["summary.json"]["sampling_uncertainty"] == primary["summary.json"]["sampling_uncertainty"]
+    fixed_priors = primary["summary.json"]["period_log_priors"]
+    mc_rows = primary["summary.json"]["scenario_monte_carlo_evidence"]
+    assert {row["scenario"] for row in mc_rows} == set(fixed_priors)
+    priors_by_index = scenario_period_log_priors(period, len(labels))
+    assert {row["scenario_index"] for row in mc_rows} == set(range(len(labels))), mc_rows
+    for row in mc_rows:
+        expected = priors_by_index[row["scenario_index"]]
+        assert fixed_priors[row["scenario"]] == pytest.approx(expected, rel=0, abs=1e-15), row
+        assert row["period_log_prior"] == pytest.approx(expected, rel=0, abs=1e-15), row
 
     priors = np.vstack([scenario_period_log_priors(value, len(labels)) for value in (period, other_period)])
     expected_lnZ = logsumexp(fixed_rows + priors, b=masses[:, None], axis=0)

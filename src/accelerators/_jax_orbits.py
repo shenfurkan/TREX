@@ -123,20 +123,28 @@ def _jax_batman_sky_separation(
     return jnp.where(front | ~jnp.isfinite(d), d, jnp.inf)
 
 
-def _quadratic_pair_delta(separation, radius_ratio, primary_u, secondary_u, front, *, disc_kernel):
+def _quadratic_pair_delta(separation, radius_ratio, primary_u, secondary_u, front, *, disc_kernel,
+                          vectorized=False):
     """Return the two float64 fractional flux changes at the given nodes.
 
     ``separation`` is in primary radii; +inf denotes no overlap. ``front``
     marks the secondary in front of the primary and has the same node shape.
     ``radius_ratio`` is secondary to primary and must be positive. Callers
-    own validity checks and exposure integration.
+    own validity checks and exposure integration. ``vectorized`` selects a
+    kernel that accepts the stacked two-row coefficient array; the default
+    evaluates one coefficient pair per node, which jaxoplanet's kernel needs.
     """
     # Only the far disc can lose flux. Select its coefficients and radius frame
     # before quadrature so each node evaluates the occultation only once.
     coefficients = jnp.where(front.reshape(-1, 1), primary_u, secondary_u)
     distance = jnp.where(front, separation, separation / radius_ratio)
     ratio = jnp.where(front, radius_ratio, 1.0 / radius_ratio)
-    delta = jax.vmap(disc_kernel)(coefficients, distance.ravel(), ratio.ravel()).reshape(front.shape)
+    if vectorized:
+        # No vmap here: the analytic kernel contains a while loop, and JAX
+        # cannot transform a vmap of one under checkify.
+        delta = disc_kernel(coefficients.T, distance.ravel(), ratio.ravel()).reshape(front.shape)
+    else:
+        delta = jax.vmap(disc_kernel)(coefficients, distance.ravel(), ratio.ravel()).reshape(front.shape)
     return jnp.where(front, delta, 0.0), jnp.where(front, 0.0, delta)
 
 

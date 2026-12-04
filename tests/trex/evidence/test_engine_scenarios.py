@@ -133,6 +133,30 @@ def test_evidence_requires_finite_positive_exptime(exptime_days):
         )
 
 
+def test_background_population_without_metallicity_refuses_before_scenario_work(monkeypatch):
+    """Missing TRILEGAL [M/H] must not cost the anchor's draw budget first."""
+    import trex.evidence.mc_scenario as mc_scenario
+    from trex.foundation.errors import TrexEvidenceUnavailableError
+
+    monkeypatch.setattr(
+        mc_scenario, "_eval_scenario",
+        lambda *_args, **_kwargs: pytest.fail("scenario work started before population admission"),
+    )
+    population = {
+        "tess_mag": np.array([15.0]), "mass_solar": np.array([0.5]),
+        "radius_solar": np.array([0.5]), "teff_k": np.array([4000.0]),
+        "unresolved_mask": np.ones(1, dtype=bool),
+    }
+    with pytest.raises(TrexEvidenceUnavailableError, match="mh_dex"):
+        calc_target_evidences(
+            np.array([-0.05, 0.0, 0.05]), np.ones(3), 0.01, 5.0, 1000.0, 1.0, 1.0, 0.4, 0.2,
+            exptime_days=0.01, target_feh=SYNTHETIC_SOLAR_METALLICITY_DEX,
+            background_population=population, background_area_sq_deg=10.0,
+            resolution_limit_arcsec=1.0, target_tess_mag=14.0,
+            target_aperture_flux_fraction=0.8,
+        )
+
+
 def test_secondary_eclipse_phase_uses_keplerian_mean_anomalies():
     assert secondary_eclipse_phase(0.0, 0.0) == pytest.approx(0.5)
     assert secondary_eclipse_phase(0.3, 0.0) != pytest.approx(0.5)

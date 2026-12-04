@@ -676,6 +676,15 @@ def calc_target_evidences(
 
     # B* uses the selected TRILEGAL row's [M/H], not the unrelated target's [Fe/H].
     background_hosted_available = background_available
+    # A usable background is evaluated for every star, so missing [M/H] is
+    # refused here rather than after the anchor has spent its draw budget.
+    if background_available:
+        from trex.populations.background import background_metallicity_dex
+
+        try:
+            background_metallicity_dex(background_population)
+        except ValueError as exc:
+            raise TrexEvidenceUnavailableError(str(exc)) from exc
 
     # (is_planet, is_EB, use_2xP, comp_is_host, comp_frac, flat, lnprior_comp,
     #  bound_companion, background_star)

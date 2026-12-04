@@ -3,6 +3,7 @@
 from dataclasses import replace
 import math
 from time import monotonic
+from time import monotonic as _host_clock
 
 import numpy as np
 
@@ -15,6 +16,7 @@ from trex.evidence._blackjax_types import (
     NativeEvidenceResult,
     NativeIntegrationError,
     NativeSliceAttempt,
+    NativeStageSeconds,
     NativeStoppingCheck,
 )
 from trex.evidence.nested_checkpoint import NestedCheckpointPaused
@@ -174,6 +176,18 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
         # much uncommitted physical work ran before the process was killed.
         calls_exact = calls_exact and restored["clean_pause"]
     last_saved = monotonic()
+    resumed = restored is not None
+    # The segment clock covers sampling work after any restore. It uses a
+    # separate name from the deadline clock and never reaches a key, state,
+    # counter or checkpoint identity.
+    segment_clock = _host_clock()
+    segment_seconds = {name: 0.0 for name in (
+        "initialization_likelihood", "live_preparation", "proposal",
+        "slice_transition_inclusive", "finalization", "other")}
+    # Untimed gaps are accumulated into ``other`` as they occur, so the record
+    # is a partition of the segment rather than a subtraction that could hide
+    # an interval counted in two stages.
+    last_stage_end = segment_clock
 
     def retain(*, failed=None):
         nonlocal last_saved
@@ -202,7 +216,10 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
         return record
 
     def finish(*, finalize=True):
-        nonlocal continuation_key, active_compression_key, failure, stop_reason
+        nonlocal continuation_key, active_compression_key, failure, stop_reason, last_stage_end
+        finish_started = _host_clock()
+        segment_seconds["other"] += finish_started - last_stage_end
+        last_stage_end = finish_started
         completed = [batch for batch in batches if batch.completed]
         empty = np.empty(0, dtype=np.float64)
         counts = (np.concatenate([batch.effective_live_counts for batch in completed])
@@ -266,6 +283,15 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
                 stop_reason = "unresolved"
         if checks:
             checks[-1] = replace(checks[-1], reason=stop_reason)
+        finished = _host_clock()
+        segment_seconds["finalization"] += finished - finish_started
+        last_stage_end = finished
+        sampler_total = finished - segment_clock
+        stage_timing = NativeStageSeconds(
+            scope=("recovery-segment" if resumed else "whole-run"),
+            sampler_total=sampler_total,
+            **segment_seconds,
+        )
         return NativeEvidenceResult(
             log_evidence=logz, log_evidence_error=uncertainty, log_evidence_relative=logz_relative,
             log_evidence_offset=likelihood_offset, log_likelihood_offset=likelihood_offset,
@@ -290,6 +316,7 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
                                        if calls_exact and not padded else None),
             likelihood_calls_exact=calls_exact,
             slice_execution="vmapped-chains" if padded else "scalar-device-loop",
+            stage_seconds=stage_timing,
             likelihood_call_breakdown={key: value for key, value in calls.items()
                                        if key != _INITIALIZATION_PADDING},
             evidence_tolerance=tolerance,
@@ -314,14 +341,29 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
         retain(failed=result)
         return NativeIntegrationError(failure, result)
 
-    def checked_call(function, *args, operation, native=False, attempt=None, **kwargs):
+    def checked_call(function, *args, operation, native=False, attempt=None, stage=None, **kwargs):
+        nonlocal last_stage_end
+        started = _host_clock() if stage is not None else None
+        if started is not None:
+            segment_seconds["other"] += started - last_stage_end
         try:
             result = function(*args, **kwargs)
             # Surface asynchronous device failures inside the provenance
             # boundary, before treating the returned counter as exact.
-            return jax.block_until_ready(result)
+            result = jax.block_until_ready(result)
         except Exception as exc:
+            # Attribute the failing call before its partial result is built, so
+            # the declared stage totals still cover this interval.
+            if started is not None:
+                ended = _host_clock()
+                segment_seconds[stage] += ended - started
+                last_stage_end = ended
             raise fail_with_history(exc, operation, unknown_calls=native, attempt=attempt) from exc
+        if started is not None:
+            ended = _host_clock()
+            segment_seconds[stage] += ended - started
+            last_stage_end = ended
+        return result
 
     def final_result():
         try:
@@ -331,7 +373,8 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
 
     # Opt-in fixed metric: one factor from the caller's initial prior positions,
     # unchanged for every slice of the whole run.
-    pilot_factor = (checked_call(_ridge_cholesky_factor, values, operation="direction metric")
+    pilot_factor = (checked_call(_ridge_cholesky_factor, values, operation="direction metric",
+                                  stage="proposal")
                     if self.direction_metric == "fixed-pilot" else None)
     # Sequential initialization has no unchecked/padded evaluations after an
     # invalid point or ceiling, and preserves an incomplete prior population.
@@ -355,6 +398,7 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
             lanes = selected[np.arange(self.initialization_block) % count]
             particles, valid = checked_call(self.batched_initialization_evaluate, lanes,
                 jnp.asarray(-jnp.inf), operation="initialization", native=True,
+                stage="initialization_likelihood",
                 attempt={"position": selected[0], "remaining_budget": ceiling - total_calls})
             committed = 0
             for lane in range(count):
@@ -384,7 +428,7 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
                 stopping_check(stop_reason)
                 return final_result()
             particle, valid = checked_call(self.integration_evaluate, point, jnp.asarray(-jnp.inf),
-                operation="initialization", native=True,
+                operation="initialization", native=True, stage="initialization_likelihood",
                 attempt={"position": point, "remaining_budget": ceiling - total_calls})
             initial_particles.append(particle)
             total_calls += 1
@@ -399,7 +443,7 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
     if state is None:
         initial_state = state = checked_call(
             lambda: base.NSState(jax.tree.map(lambda *leaves: jnp.stack(leaves), *initial_particles)),
-            operation="initial live assembly")
+            operation="initial live assembly", stage="live_preparation")
         finite_initial = np.asarray(state.particles.loglikelihood)
         finite_initial = finite_initial[np.isfinite(finite_initial)]
         if finite_initial.size:
@@ -407,7 +451,8 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
 
     while True:
         retain()
-        record = checked_call(stopping_check, "continue", operation="stopping check")
+        record = checked_call(stopping_check, "continue", operation="stopping check",
+                              stage="live_preparation")
         live_logl = np.asarray(state.particles.loglikelihood)
         if total_calls >= ceiling:
             failure, stop_reason = "native likelihood budget exhausted", "truncated"
@@ -435,7 +480,7 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
         # threshold; no likelihood or contour is altered for proposals.
         guard_threshold = -math.inf if uniform else threshold
         error, _ = checked_call(self.integration_prepare, state, jnp.asarray(guard_threshold),
-                                operation="live preparation")
+                                operation="live preparation", stage="live_preparation")
         try:
             error.throw()
         except ValueError as exc:
@@ -449,20 +494,24 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
             stop_reason = "evidence-tolerance"
             break
 
-        continuation_key, batch_key = checked_call(jax.random.split, continuation_key, operation="batch RNG split")
-        _, inner_key = checked_call(jax.random.split, batch_key, operation="batch RNG split")
-        choice_key, sample_key = checked_call(jax.random.split, inner_key, operation="parent RNG split")
+        continuation_key, batch_key = checked_call(jax.random.split, continuation_key,
+                                                   operation="batch RNG split", stage="proposal")
+        _, inner_key = checked_call(jax.random.split, batch_key, operation="batch RNG split",
+                                    stage="proposal")
+        choice_key, sample_key = checked_call(jax.random.split, inner_key,
+                                              operation="parent RNG split", stage="proposal")
         # All strict survivors have equal weight. Compact their support
         # before sampling: a floating weighted CDF can select a zero-weight
         # plateau when a finite-precision uniform lands on its boundary.
         survivors = jnp.asarray(np.flatnonzero(live_logl > threshold))
         parent_indices = np.asarray(checked_call(jax.random.choice, choice_key, survivors, (q,),
-            replace=True, operation="parent selection"))
+            replace=True, operation="parent selection", stage="proposal"))
         if not (live_logl[parent_indices] > threshold).all():
             raise fail_with_history(ValueError("selected parent is not a strict contour survivor"),
                 "parent selection", attempt={"parent_indices": parent_indices,
                     "choice_key": choice_key, "batch_key": batch_key, "threshold": threshold})
-        chain_keys = checked_call(jax.random.split, sample_key, q, operation="chain RNG split")
+        chain_keys = checked_call(jax.random.split, sample_key, q, operation="chain RNG split",
+                                  stage="proposal")
         # Opt-in split metric: one host factor per chain for this batch, built
         # from the opposite strict-survivor half and fixed for all inner steps.
         chain_factors = (np.broadcast_to(pilot_factor, (q, *pilot_factor.shape))
@@ -470,7 +519,9 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
         if self.direction_metric == "split-ensemble":
             chain_factors = checked_call(_split_ensemble_chain_factors,
                 np.asarray(state.particles.position), live_logl, threshold, parent_indices,
-                operation="direction metric")
+                operation="direction metric", stage="proposal")
+        batch_setup_started = _host_clock()
+        segment_seconds["other"] += batch_setup_started - last_stage_end
         indices = order[:q].copy()
         dead_particles = jax.tree.map(lambda leaf, idx=indices: leaf[idx], state.particles)
         replacements, slices = [], []
@@ -480,6 +531,9 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
         # Batched only when the batch's worst case fits the hard ceiling; otherwise
         # the scalar loop below keeps exact interruption at the last evaluation.
         batched = self.batched and remaining >= q * self.num_inner_steps * SLICE_CALL_BOUND
+        batch_setup_ended = _host_clock()
+        segment_seconds["live_preparation"] += batch_setup_ended - batch_setup_started
+        last_stage_end = batch_setup_ended
         batched_record = replacement_stack = None
         if batched:
             padded = True
@@ -490,6 +544,7 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
                 arguments += (chain_factors,)
             finals, infos = checked_call(self.batched_chains, *arguments,
                 operation="batched constrained slices", native=True,
+                stage="slice_transition_inclusive",
                 attempt={"chain_keys": chain_keys, "parent_indices": parent_indices, "threshold": threshold,
                          "remaining_budget": remaining, "batch_key": batch_key, "dead_indices": indices})
             lane_counts = np.asarray(infos.likelihood_calls, dtype=np.int64)
@@ -528,13 +583,15 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
             for lane, (parent_index, chain_key) in enumerate(zip(parent_indices, chain_keys)):
                 factor = chain_factors[lane] if chain_factors is not None else pilot_factor
                 current = jax.tree.map(lambda leaf, idx=int(parent_index): leaf[idx], state.particles)
-                inner_keys = checked_call(jax.random.split, chain_key, self.num_inner_steps, operation="slice RNG split")
+                inner_keys = checked_call(jax.random.split, chain_key, self.num_inner_steps,
+                                          operation="slice RNG split", stage="proposal")
                 for inner_index, slice_key in enumerate(inner_keys):
                     start_particle = current
                     current, info = checked_call(self.budgeted_slice, slice_key, current, jnp.asarray(threshold),
                         jnp.asarray(ceiling - total_calls, dtype=jnp.int64),
                         **({"factor": factor} if factor is not None else {}),
                         operation="constrained slice", native=True,
+                        stage="slice_transition_inclusive",
                         attempt={"key": slice_key, "start": current, "threshold": threshold,
                                  "remaining_budget": ceiling - total_calls, "batch_key": batch_key,
                                  "dead_indices": indices, "dead_particles": dead_particles,

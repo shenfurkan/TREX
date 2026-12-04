@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 from scipy.special import logsumexp
@@ -231,3 +233,67 @@ def test_period_mode_refuses_a_fixed_period_resume(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="cannot resume"):
         engine.run_trex_vetting(**options, period_posterior=measure,
                                  escalation_state_in={"random_seed": binding["random_seed"]})
+
+
+@pytest.mark.slow
+def test_period_rows_resume_through_the_real_engine(tmp_path, monkeypatch):
+    """A committed period row is reused, not recomputed, by the real engine.
+
+    Reduced software budget (500 draws per scenario), not an evidence result.
+    The real ``calc_target_evidences`` runs for every evaluated row; the
+    wrapper only stops the second row before evaluation so the first row's
+    cursor commit is exercised through ``run_trex_vetting``.
+    """
+    scene, binding, time, flux, sigma, _ = synthetic_portable_trex_inputs(tmp_path)
+    options = dict(_options(tmp_path, scene, binding, time, flux, sigma), n_draws=500)
+    periods = [1.5, 3.2]
+    measure = _measure(periods, [0.4, 0.6], time, flux, sigma)
+    real = engine.calc_target_evidences
+    calls = []
+
+    def observe(**kwargs):
+        calls.append(float(kwargs["period_days"]))
+        return real(**kwargs)
+
+    monkeypatch.setattr(engine, "calc_target_evidences", observe)
+    reference = engine.run_trex_vetting(**options, period_posterior=measure)
+    assert calls == periods, "the uninterrupted engine must evaluate every period once"
+    assert reference.status == "ok", reference.period_marginalization
+    calls.clear()
+    # The reference leg committed both rows; the interrupted leg needs its own
+    # cursor so it starts with no committed row and can stop on the second.
+    options["escalation_checkpoint_directory"] = str(tmp_path / "resume")
+
+    def stop_before_second(**kwargs):
+        calls.append(float(kwargs["period_days"]))
+        if len(calls) == 2:
+            raise KeyboardInterrupt("stop before the second period row")
+        return real(**kwargs)
+
+    monkeypatch.setattr(engine, "calc_target_evidences", stop_before_second)
+    with pytest.raises(KeyboardInterrupt, match="second period row"):
+        engine.run_trex_vetting(**options, period_posterior=measure)
+    assert calls == [periods[0], periods[1]], "the first row must finish and commit"
+    assert (tmp_path / "resume" / "period_evidence_cursor.npz").is_file()
+    calls.clear()
+
+    monkeypatch.setattr(engine, "calc_target_evidences", observe)
+    resumed = engine.run_trex_vetting(**options, period_posterior=measure)
+
+    assert calls == periods[1:], "a resumed row must not be evaluated again"
+    record = resumed.period_marginalization
+    assert record["resumed_period_rows"] == 1
+    assert [row["period_days"] for row in record["per_period"]] == periods
+    reference_record = reference.period_marginalization
+    # The cursor round-trip stores JSON scalars, so the restored provenance
+    # carries lists where the fresh row carries tuples; normalize both before
+    # the exact record comparison.
+    for position in range(len(periods)):
+        assert json.loads(json.dumps(record["per_period"][position])) == json.loads(
+            json.dumps(reference_record["per_period"][position]))
+    np.testing.assert_array_equal(
+        np.asarray(record["marginalized_log_evidences"]),
+        np.asarray(reference_record["marginalized_log_evidences"]))
+    assert resumed.effective_sample_sizes == reference.effective_sample_sizes
+    np.testing.assert_array_equal(resumed.probs, reference.probs)
+    assert resumed.fpp == reference.fpp and resumed.nfpp == reference.nfpp

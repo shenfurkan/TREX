@@ -77,6 +77,7 @@ def _metallicity_record(record: object, value: object, *, source_id: Optional[st
     extras = {
         "apogee-dr17": ({"apogee_id", "starflag", "fe_h_flag", "aspcapflag"}, "[Fe/H]"),
         "galah-dr3": ({"sobject_id", "dr2_source_id", "flag_sp", "flag_fe_h", "snr_c3_iraf"}, "[Fe/H]"),
+        "lamost-dr4": ({"obs_id"}, "[Fe/H]"),
         "gaia-gspspec-calibrated": ({"flags_gspspec", "logg_gspspec", "calibration"}, "[M/H]"),
         "shboost-xp": ({"input_flag", "metallicity_output_flag"}, "[M/H]"),
     }
@@ -122,6 +123,11 @@ def _metallicity_record(record: object, value: object, *, source_id: Optional[st
                 or not re.search(patterns["source_id"], provenance["dr2_source_id"])
                 or _finite_number(provenance["snr_c3_iraf"], "GALAH S/N") <= 30.0):
             raise ValueError("GALAH metallicity provenance is incomplete or invalid")
+    elif source == "lamost-dr4":
+        if (set(binding) != {"response"}
+                or not isinstance(binding["response"], str) or not binding["response"].strip()
+                or type(provenance["obs_id"]) is not int or provenance["obs_id"] <= 0):
+            raise ValueError("LAMOST DR4 metallicity provenance is incomplete or invalid")
     elif source == "shboost-xp":
         binding_invalid = binding is not None and (
             set(binding) - {"columns"} != {"response", "values"}

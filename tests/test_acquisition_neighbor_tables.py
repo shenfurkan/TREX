@@ -143,7 +143,7 @@ def _votable(columns, row):
     return tostring(root)
 
 
-def _host_service(monkeypatch, unavailable=None):
+def _host_service(monkeypatch, unavailable=None, malformed=None):
     from urllib.parse import parse_qs, urlsplit
     from trex.acquisition import neighbor_tables as nt
 
@@ -173,6 +173,8 @@ def _host_service(monkeypatch, unavailable=None):
             service.transport_failures.append(transport.AcquisitionFailure(
                 "gaia.aip.de", "connect_timeout", True, 1, "synthetic AIP timeout"))
             return None
+        if table == malformed:
+            return b"<html>maintenance</html>"
         body = _votable(columns.replace(" ", "").split(","), rows[table])
         bodies[table] = body
         return body
@@ -208,6 +210,28 @@ def test_host_tables_resume_completed_responses_without_refetch(tmp_path, monkey
     assert result["sources"]["123"]["gaia"]["mass_flame_solar"] == 1.25
     assert result["sources"]["123"]["starhorse"]["mass_solar"] == 1.2
     assert result["sources"]["123"]["shboost"]["distribution"]["marginals"]["mass_mean"] == 1.2
+
+
+def test_host_tables_resume_after_a_malformed_provider_body(tmp_path, monkeypatch):
+    import json
+    from trex.acquisition import neighbor_tables as nt
+
+    service, calls, _ = _host_service(monkeypatch, malformed=nt.STARHORSE_EDR3_TABLE)
+    with pytest.raises(transport.AcquisitionError, match=r"starhorse host table unavailable.*complete-VOTable"):
+        nt.acquire_host_tables(tmp_path, service, ["123"])
+    assert calls == [nt.GAIA_DR3_AP_TABLE, nt.STARHORSE_EDR3_TABLE]
+    record_path, = tmp_path.glob("host_tables_*.json")
+    before = json.loads(record_path.read_text())
+    assert before["queries"]["gaia"]["status"] == "available"
+    assert before["queries"]["starhorse"]["status"] == "unavailable"
+    retained_bytes = {path.name: path.read_bytes() for path in tmp_path.glob("gaia_ap_*.xml")}
+
+    service, calls, _ = _host_service(monkeypatch)
+    result = nt.acquire_host_tables(tmp_path, service, ["123"])
+    assert result["status"] == "available" and result["resumed_from"] == record_path.name
+    assert calls == [nt.STARHORSE_EDR3_TABLE, nt.SHBOOST_TABLE]
+    assert result["queries"]["gaia"] == before["queries"]["gaia"]
+    assert all((tmp_path / name).read_bytes() == body for name, body in retained_bytes.items())
 
 
 @pytest.mark.parametrize("damage", ["differing-mirror-value", "release", "identity", "symlink", "missing-response"])
@@ -559,6 +583,80 @@ def test_a_malformed_new_body_is_retained_but_not_bound(tmp_path):
     rejected = record["rejected_responses"][0]
     assert rejected["source_ids"] == ["123"] and (tmp_path / rejected["path"]).is_file()
     assert record["responses"] == [] and record["source_queries"] == {}
+
+
+def test_malformed_success_body_tries_the_equivalent_second_backend(tmp_path):
+    body = _votable(("source_id", "value"), {"source_id": 123, "value": 0.25})
+    calls = []
+
+    def fetch(url, _accept):
+        calls.append(url)
+        return b"<html>maintenance</html>" if "primary" in url else body
+
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=fetch)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table="gaia.table", columns=("source_id", "value"), source_ids=["123"],
+        response_name="response.xml", backends=(("primary", "https://primary.example/tap"),
+                                                ("mirror", "https://mirror.example/tap")))
+    assert len(calls) == 2 and failure is None and rows == [{"source_id": 123, "value": 0.25}]
+    assert record["backend"] == "mirror" and record["response"]["path"] == "response.xml"
+    assert [entry["status"] for entry in record["backends"]] == ["unavailable", "available"]
+    assert "complete-VOTable validation" in record["backends"][0]["reason"]
+    rejected = record["rejected_responses"][0]
+    assert rejected["backend"] == "primary"
+    assert (tmp_path / rejected["path"]).read_bytes() == b"<html>maintenance</html>"
+    assert record["source_queries"]["123"]["backend"] == "mirror"
+
+
+def test_wrong_release_body_tries_the_equivalent_second_backend(tmp_path):
+    wrong = _votable_rows(("source_id",), [{"source_id": 123}])
+    right = _votable_rows(("source_id", "value"), [{"source_id": 123, "value": 0.25}])
+    calls = []
+
+    def fetch(url, _accept):
+        calls.append(url)
+        return wrong if "primary" in url else right
+
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=fetch)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table="gaiadr3.astrophysical_parameters", columns=("source_id", "value"),
+        source_ids=["123"], response_name="response.xml", backends=(("primary", "https://primary.example/tap"),
+                                                                   ("mirror", "https://mirror.example/tap")))
+    assert len(calls) == 2 and failure is None and rows == [{"source_id": 123, "value": 0.25}]
+    assert record["backend"] == "mirror"
+    assert "unexpected columns for the requested release" in record["backends"][0]["reason"]
+    assert record["rejected_responses"][0]["path"] != record["response"]["path"]
+
+
+def test_wrong_identity_body_tries_the_equivalent_second_backend(tmp_path):
+    wrong = _votable_rows(("source_id", "value"), [{"source_id": 999, "value": 0.25}])
+    right = _votable_rows(("source_id", "value"), [{"source_id": 123, "value": 0.25}])
+    calls = []
+
+    def fetch(url, _accept):
+        calls.append(url)
+        return wrong if "primary" in url else right
+
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=fetch)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table="gaiadr3.astrophysical_parameters", columns=("source_id", "value"),
+        source_ids=["123"], response_name="response.xml", backends=(("primary", "https://primary.example/tap"),
+                                                                   ("mirror", "https://mirror.example/tap")))
+    assert len(calls) == 2 and failure is None and rows == [{"source_id": 123, "value": 0.25}]
+    assert record["backend"] == "mirror"
+    assert "unrequested source identities" in record["backends"][0]["reason"]
+
+
+def test_a_valid_empty_votable_is_available_evidence(tmp_path):
+    body = _votable_rows(("source_id", "value"), [])
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=lambda *_args: body)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table="gaia.table", columns=("source_id", "value"), source_ids=["123"],
+        response_name="response.xml", backends=(("esa", "https://example.org/tap"),))
+    assert failure is None and rows == []
+    assert record["status"] == "available" and record["row_count"] == 0
+    assert set(record["source_queries"]) == {"123"} and "rejected_responses" not in record
+    assert (tmp_path / "response.xml").read_bytes() == body
 
 
 def test_neighbor_table_reports_unrequested_ids_separately_from_a_wrong_release(tmp_path):

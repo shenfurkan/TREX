@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping
 from urllib.parse import urlencode, urlparse
 
+from .gaia_release import gaia_table
 from .identity import gaia_identifier as _gaia_identifier
 from .storage import write_bytes
 from .transport import AcquisitionFailure
@@ -16,7 +17,7 @@ from .votable import parse_votable_bytes
 DR2_COUNTERPART_RADIUS_MAS = 100.0
 # The native join table and its release are bound in every query record so a
 # retained association cannot be relabelled as another release.
-GAIA_DR3_NEIGHBOURHOOD_TABLE = "gaiadr3.dr2_neighbourhood"
+GAIA_DR3_NEIGHBOURHOOD_TABLE = gaia_table("dr2_neighbourhood")
 GAIA_DR3_RELEASE = "DR3"
 DR2_NEIGHBOURHOOD_COLUMNS = (
     "dr3_source_id", "dr2_source_id", "angular_distance", "magnitude_difference", "proper_motion_propagation"
@@ -142,6 +143,8 @@ def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id
             if body is None:
                 if len(service.transport_failures) > before:
                     failure = service.transport_failures[-1]
+                    reason = ("Gaia {0} query failed for batch {1}: {2}: {3}".format(
+                        field, index, failure.category, failure.reason))
                     if not failure.retryable:
                         break
                 continue

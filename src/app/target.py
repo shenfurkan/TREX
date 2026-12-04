@@ -310,7 +310,7 @@ class target:
     @classmethod
     def from_tic(cls, ID, sectors, *, output_dir, depth_ppm, cache_dir=None, policy=None,
                  search_radius_arcsec=60.0, trilegal_population=None,
-                 contrast_curve=None, contrast_band=None, **binding):
+                 contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None, **binding):
         """Acquire the scene for TIC ``ID`` from public archives, then bind it.
 
         Every archive response is retained under the new ``output_dir`` (see
@@ -324,13 +324,16 @@ class target:
         high-resolution contrast curve exactly as in ``from_scene``; when
         supplied, the returned scene carries the curve and records which limit
         binds unresolved companions.
+        ``target_metallicity`` supplies an admissible composition record;
+        otherwise TREX acquires it, optionally replaying ``lamost_response``.
         """
         from trex.acquisition.scene import acquire_target_scene
 
         scene = acquire_target_scene(ID, np.asarray(sectors).tolist(), output_dir, depth_ppm=depth_ppm,
                                      cache_dir=cache_dir, policy=policy, search_radius_arcsec=search_radius_arcsec,
                                      trilegal_population=trilegal_population,
-                                     contrast_curve=contrast_curve, contrast_band=contrast_band)
+                                     contrast_curve=contrast_curve, contrast_band=contrast_band,
+                                     target_metallicity=target_metallicity, lamost_response=lamost_response)
         # The acquired scene already carries the curve, and scene_acquisition.json states it.
         return cls.from_scene(scene, depth_ppm=depth_ppm, **binding)
 
@@ -784,6 +787,7 @@ class target:
                 sampling_uncertainty=_sampling_uncertainty_record(result),
                 scenario_monte_carlo_evidence=scenario_monte_carlo_evidence(result),
                 scenario_evidence_refinement=scenario_evidence_refinement(result),
+                period_log_priors=dict(getattr(result, "period_log_priors", None) or {}),
                 unavailable_scenarios=unavailable_scenario_records(result),
                 phase_wall_seconds=result.phase_wall_seconds,
                 nested_evidence_escalation=result.nested_evidence_escalation,

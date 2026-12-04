@@ -3,7 +3,7 @@
 Every value comes from a retained archive response under ``output_dir``:
 TIC v8 and Gaia DR3 field context, Gaia DR3 astrophysical parameters,
 StarHorse EDR3 and SHBoost host tables, the ordered APOGEE -> GALAH ->
-GSP-Spec -> SHBoost metallicity ladder, SPOC target-pixel files whose
+GSP-Spec -> LAMOST (target) -> SHBoost metallicity ladder, SPOC target-pixel files whose
 apertures and WCS place every Gaia source for the Giacalone et al. (2021)
 catalog flux-ratio scene (no pixel fit), and a TRILEGAL background
 population. A missing required observation raises instead of being defaulted.
@@ -21,7 +21,7 @@ import numpy as np
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 
-from trex.app.scene import TargetScene, measured_contrast_curve, with_measured_contrast_curve
+from trex.app.scene import TargetScene, _metallicity_record, measured_contrast_curve, with_measured_contrast_curve
 from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC
 
 from .aperture import acquire_catalog_aperture, aperture_reach_arcsec, colourless_aperture_upper_fraction
@@ -31,6 +31,7 @@ from .gaia_sources import GAIA_CONE_QUERY_FILE
 from .tic import TIC_TARGET_QUERY_FILE
 from .host_physics import select_host_physics
 from .metallicity import acquire_metallicity
+from .lamost_dr4 import read_lamost_dr4
 from .host_distributions import neighbor_parameter_entry
 from .neighbor_tables import acquire_host_tables
 from .scene_values import resolve_neighbor_properties
@@ -238,7 +239,7 @@ def _separations_from_target(target, neighbors):
 
 def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=None, policy=None,
                          search_radius_arcsec=DEFAULT_SEARCH_RADIUS_ARCSEC, trilegal_population=None,
-                         contrast_curve=None, contrast_band=None):
+                         contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None):
     """Acquire every scene input for ``tic_id`` and return the validated ``TargetScene``.
 
     ``depth_ppm`` is the measured transit depth that decides which faint
@@ -263,6 +264,9 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     (``trilegal_query.json`` beside its population CSV, as TREX writes it) to
     use instead of a new simulation, like TRICERATOPS's ``trilegal_fname``; it
     must belong to this field and match its recorded digest.
+    ``target_metallicity`` optionally supplies a validated composition record in
+    dex. Otherwise TREX obtains composition itself, or uses ``lamost_response``
+    (the original VizieR VOTable) for the target and retains a copy.
     """
     if (isinstance(depth_ppm, bool) or not isinstance(depth_ppm, (int, float)) or not math.isfinite(depth_ppm)
             or not 0 < depth_ppm < 1e6):
@@ -277,6 +281,11 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     request = {"tic_id": int(tic_id), "sectors": sectors, "depth_ppm": float(depth_ppm),
                "radius": float(search_radius_arcsec),
                "trilegal_population": None if trilegal_population is None else str(trilegal_population)}
+    if target_metallicity is not None:
+        value = target_metallicity.get("value_dex") if isinstance(target_metallicity, dict) else None
+        request["target_metallicity"] = _metallicity_record(target_metallicity, value)
+    elif lamost_response is not None:
+        request["lamost_response"] = str(lamost_response)
     contrast = None
     if contrast_curve is not None or contrast_band is not None:
         # Validated before any request is written; the measured values join the request so a
@@ -369,11 +378,25 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     tess_mag, tess_relation = tess_photometry[target_id]
 
     metallicity = _find_available(output / "metallicity", "metallicity_query_*.json", source_ids)
+    # Earlier runs could retain an unavailable target after a complete old ladder.
+    if metallicity is not None and metallicity["sources"][target_id]["status"] != "measured":
+        metallicity = None
     if metallicity is None:
-        metallicity = acquire_metallicity(output / "metallicity", cache, transport, source_ids)
+        metallicity = acquire_metallicity(
+            output / "metallicity", cache, transport, source_ids, target=target, neighbors=neighbors,
+            target_metallicity=request.get("target_metallicity"), lamost_response=request.get("lamost_response"))
     target_metallicity = metallicity["sources"][target_id]
     if target_metallicity["status"] != "measured":
         raise AcquisitionError("target metallicity unavailable: " + str(target_metallicity.get("reason")))
+    provenance = target_metallicity["provenance"]
+    if provenance["source"] == "lamost-dr4":
+        name = provenance["binding"]["response"]
+        response = output / "metallicity" / name
+        if not name or Path(name).name != name or response.is_symlink() or not response.is_file():
+            raise AcquisitionError("target metallicity lacks its retained LAMOST DR4 response")
+        replay = read_lamost_dr4(response.read_bytes(), target, neighbors, response_name=name)
+        if replay.get("provenance") != provenance:
+            raise AcquisitionError("target metallicity disagrees with its retained LAMOST DR4 response")
 
     if trilegal_population is None:
         loaded_trilegal = _load_trilegal(output / "background")
@@ -439,8 +462,8 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         contrast_separations=None, contrast_values=None, resolved_neighbors=resolved,
         target_aperture_flux_fractions=fractions[target_id], N_background=int(background["star_count"]),
         trilegal_cache=population, background_area_sq_deg=float(background["simulated_area_sq_deg"]),
-        feh_dex=target_metallicity["provenance"]["value_dex"],
-        metallicity_provenance=target_metallicity["provenance"],
+        feh_dex=provenance["value_dex"],
+        metallicity_provenance=provenance,
         unresolved_resolution_limit_arcsec=GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC,
         neighbor_parameter_evaluations=evaluations,
     )

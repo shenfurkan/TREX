@@ -808,6 +808,8 @@ def run_trex_vetting(
             result.diagnostics.append(TrexDiagnostic(
                 name="period-marginalization", status="fail", message=message))
         if period_posterior.periods_days.size == 1:
+            # Publish the factor for audit; the adopted marginalized lnZ
+            # already includes it, unlike the fixed-period diagnostics.
             result.period_prior_period_days = float(period_posterior.periods_days[0])
             from trex.evidence.mc_target import scenario_period_log_priors as _scenario_priors
 
@@ -1215,6 +1217,13 @@ def scenario_monte_carlo_evidence(result: TrexResult) -> list[dict[str, Any]]:
                       "transiting_draws", "finite_likelihood_draws", "proposal_support"):
             if field in entry:
                 row[field] = entry[field]
+        # This is the reference-period MC evidence, not the adopted marginalized
+        # evidence. It has not been weighted by the observed-period prior.
+        prior = entry.get("period_log_prior")
+        if isinstance(prior, (int, float)) and not isinstance(prior, bool) and (
+            math.isfinite(float(prior)) or prior == -math.inf
+        ):
+            row["period_log_prior"] = float(prior)
         rows.append(row)
     return rows
 

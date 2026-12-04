@@ -116,8 +116,9 @@ measured value.
 
 ### Which sources supply the metallicity?
 
-In order: APOGEE DR17, GALAH DR3, calibrated Gaia GSP-Spec, SHBoost. The
-selection and its provenance are retained with the acquisition outputs.
+TREX uses an admissible supplied measurement first. The automatic order is
+APOGEE DR17, GALAH DR3, calibrated Gaia GSP-Spec, LAMOST DR4 (target only),
+then SHBoost. The selection and its provenance are retained with the acquisition outputs.
 [From a TIC ID](from-tic.md#3-stellar-parameters).
 
 ### Why does a neighbour have no scenarios?

@@ -32,7 +32,7 @@ The full signature is:
 target.from_tic(
     ID, sectors, *, output_dir, depth_ppm, cache_dir=None, policy=None,
     search_radius_arcsec=60.0, trilegal_population=None,
-    contrast_curve=None, contrast_band=None, **binding,
+    contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None, **binding,
 )
 ```
 
@@ -47,6 +47,8 @@ target.from_tic(
 | `search_radius_arcsec` | `60.0` | minimum Gaia cone radius; the aperture reach can widen it |
 | `trilegal_population` | `None` | a retained `trilegal_query.json` for this field, reused instead of a new simulation |
 | `contrast_curve`, `contrast_band` | `None` | optional measured TESS-band contrast curve; the band is required with the curve |
+| `target_metallicity` | `None` | optional composition record: `source="caller-supplied"`, `quantity` (`[Fe/H]` or `[M/H]`), `value_dex`, `uncertainty_dex`, and a citation or URI |
+| `lamost_response` | `None` | optional original VizieR LAMOST DR4 VOTable to use for the target if composition was not supplied |
 
 `**binding` is the rest of the `bind_scene` contract. The important entries are:
 
@@ -76,7 +78,7 @@ there. Acquisition does not depend on `N`.
 | Field sources | Gaia DR3 cone, ESA Gaia TAP (AIP mirror as fallback) | Resolved neighbours and their astrometry |
 | Astrophysical parameters | Gaia DR3 `astrophysical_parameters`: GSP-Phot and FLAME | Target/neighbour temperatures, gravities, radii, masses and extinctions |
 | Host tables | Gaia AIP TAP: StarHorse EDR3 and SHBoost | Alternative mass, radius, distance, extinction and marginal distributions |
-| Metallicity | APOGEE DR17 (SDSS SkyServer), GALAH DR3 (Data Central release), calibrated GSP-Spec, SHBoost | Target and neighbour composition |
+| Metallicity | APOGEE DR17 (SDSS SkyServer), GALAH DR3 (Data Central release), calibrated GSP-Spec, LAMOST DR4 (target, VizieR), SHBoost | Target and neighbour composition |
 | Background population | TRILEGAL 1.6, or the recorded TRILEGAL LSST-simulation fallback | Unresolved background stars |
 | MIST release | Official MIST v1.2 archive, retained with URL and retrieval date | A stellar-parameter distribution from Gaia G and corrected parallax for an eligible neighbour |
 
@@ -140,19 +142,25 @@ FLAME, or from the GSP-Phot log g and radius, or from the TIC v8 mass. A row
 lacking log g falls to the complete TIC v8 set. Acquisition raises if no source
 supplies all three quantities; nothing is defaulted.
 
-**Metallicity.** After the aperture shares are built, TREX selects the target
-composition in this order:
+**Metallicity.** After the aperture shares are built, TREX uses the supplied
+target composition when valid. Otherwise it verifies an explicit
+`lamost_response` or searches in this order:
 
 1. APOGEE DR17,
 2. GALAH DR3,
 3. calibrated Gaia GSP-Spec,
-4. SHBoost.
+4. LAMOST DR4 v2 AFGK for the target only,
+5. SHBoost.
 
 TREX takes the first rung that supplies a measured value for a source. A
 catalogue query that is unavailable stops the ladder rather than silently
-dropping to the next rung; a completed query with no admitted row continues.
-The target's metallicity must be measured. If none of the four sources supplies
-one, acquisition raises.
+dropping to the next rung. For LAMOST, no positional match permits SHBoost,
+while an ambiguous match or a row with unusable abundance stops acquisition.
+TREX uses the target's Gaia DR3 proper motion to match the original J2000
+input position and retains the VOTable, observation identifier, native
+`[Fe/H]` and reported uncertainty. This association is for the spectrum;
+it gives no transit-source attribution. If no target composition is
+admitted, acquisition raises.
 
 For GALAH, an existing official `GALAH_DR3_main_allstar_v2.fits` cache is
 read in place. Otherwise TREX queries Data Central's live
@@ -375,8 +383,8 @@ metallicity/*.csv
 background/trilegal_field_extinction.fits
 background/trilegal_request.json
 background/trilegal_stage.json
-background/trilegal_output.dat
-background/trilegal_cache.csv
+background/trilegal_output_<generation>.dat
+background/trilegal_cache_<generation>.csv
 background/trilegal_query.json
 cache/MIST_v1.2_vvcrit0.0_UBVRIplus.txz
 cache/MIST_v1.2_vvcrit0.0_UBVRIplus.retrieval.json

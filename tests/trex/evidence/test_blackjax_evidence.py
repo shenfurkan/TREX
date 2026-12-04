@@ -918,6 +918,63 @@ def test_batched_initialization_matches_sequential_initial_particles(device):
     assert expected.physical_likelihood_calls == expected.n_likelihood_calls
 
 
+def test_stage_timing_decomposition_is_disjoint_and_observation_only(device, monkeypatch):
+    """Host stage totals must cover each other's intervals without overlap.
+
+    A missing stage and a stage sum that exceeds the sampler interval are both
+    defects this decomposition exists to expose. The independent clock below
+    changes only the timing record: every scientific output and counter must
+    stay bitwise identical on the same key and inputs.
+    """
+    from trex.evidence import _blackjax_evidence as evidence
+
+    kernel, positions, key = _case("exponential", device)
+    timed = _integrate(kernel, positions, key)
+    timing = getattr(timed, "stage_seconds", None)
+    assert timing is not None, "native result must report host stage timing"
+    assert timing.scope == "whole-run", timing.scope
+    stages = ("initialization_likelihood", "live_preparation", "proposal",
+              "slice_transition_inclusive", "finalization")
+    recorded = {name: getattr(timing, name) for name in stages}
+    assert all(value is not None and value > 0.0 for value in recorded.values()), recorded
+    disjoint = sum(recorded.values())
+    assert timing.other is not None and timing.other >= 0.0, timing.other
+    # ``other`` is accumulated from the untimed gaps, not derived by
+    # subtraction, so an interval counted twice breaks this partition identity.
+    assert disjoint + timing.other == pytest.approx(timing.sampler_total, abs=1e-9), timing
+    assert disjoint <= timing.sampler_total, (disjoint, timing.sampler_total, recorded)
+
+    # The vmapped-chain branch must keep the same partition discipline.
+    batched = _integrate(
+        nested_evidence.native_nested_kernel(
+            AnalyticIntegrand("exponential", device), n_dimensions=1, n_live_points=32,
+            num_delete=4, num_inner_steps=2, batched=True),
+        np.random.default_rng(29).uniform(size=(32, 1)), models.jax.random.PRNGKey(29),
+        budget=5000, seed=29)
+    batched_timing = batched.stage_seconds
+    assert batched_timing.scope == "whole-run" and batched_timing.slice_transition_inclusive > 0.0
+    batched_stages = sum(getattr(batched_timing, name) for name in stages)
+    assert batched_stages + batched_timing.other == pytest.approx(
+        batched_timing.sampler_total, abs=1e-9), batched_timing
+
+    ticks = iter(range(10_000_000))
+    monkeypatch.setattr(evidence, "_host_clock", lambda: float(next(ticks)))
+    replayed = _integrate(kernel, positions, key)
+    assert replayed.stage_seconds != timing, "the independent clock did not reach the timing path"
+    assert replayed.log_evidence == timed.log_evidence
+    assert replayed.log_evidence_error == timed.log_evidence_error
+    assert replayed.n_likelihood_calls == timed.n_likelihood_calls
+    assert replayed.likelihood_call_breakdown == timed.likelihood_call_breakdown
+    assert replayed.stop_reason == timed.stop_reason
+    for name in ("posterior_unit_samples", "posterior_weights", "continuation_key",
+                 "dead_log_volumes", "dead_log_volume_weights",
+                 "dead_log_evidence_weights_relative", "compression_log_evidences"):
+        np.testing.assert_array_equal(getattr(replayed, name), getattr(timed, name))
+    for received, original in zip(models.jax.tree.leaves(replayed.final_state),
+                                  models.jax.tree.leaves(timed.final_state)):
+        np.testing.assert_array_equal(received, original)
+
+
 def test_batched_initialization_clamps_exactly_at_the_hard_ceiling(device):
     kernel = _padded_initialization_kernel("exponential", device)
     positions = np.random.default_rng(17).uniform(size=(30, 1))

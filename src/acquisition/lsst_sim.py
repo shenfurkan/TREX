@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlencode, urlparse
+from uuid import uuid4
 
 from .dust_map import validate_icrs_field
 from .photometry import tess_magnitude_from_gaia_photometry
@@ -54,8 +55,6 @@ TESS_LIMIT = 21.0
 GAIA_G_QUERY_LIMIT = 23.0
 COLUMNS = ("gaia_gmag", "g_bpmag", "g_rpmag", "mass", "logg", "logte", "m_h", "av", "mu0", "gc", "label")
 POPULATION_HEADER = ("TESS", "Mact", "logg", "logTe", "[M/H]", "Av", "m-M0", "Gc", "label")
-RAW_FILE_NAME = "lsst_sim_output.csv"
-POPULATION_FILE_NAME = "trilegal_cache.csv"
 RECORD_FILE_NAME = "trilegal_query.json"
 
 # Bulge/field population: every simulated row is retained with its native
@@ -189,6 +188,11 @@ def acquire_lsst_sim_population(ra_deg, dec_deg, output_dir, policy, *, trigger=
             "LSST simulation response is incomplete: {0} of {1} rows".format(returned, expected))
     population, star_count, relations, av_max = population_from_rows(text)
     population_bytes = population.encode("utf-8")
+    # The fallback shares the web provider's publication point and may
+    # replace a legacy population at the unsuffixed path.
+    generation = uuid4().hex
+    raw_name = f"lsst_sim_output_{generation}.csv"
+    population_name = f"trilegal_cache_{generation}.csv"
     record = {
         "status": "available", "schema_version": 1, "model": MODEL, "fallback": True,
         "fallback_trigger": trigger, "provider": "NOIRLab Astro Data Lab", "tap_url": TAP_URL, "table": TABLE,
@@ -208,17 +212,17 @@ def acquire_lsst_sim_population(ra_deg, dec_deg, output_dir, policy, *, trigger=
         "model_differences": (
             "PARSEC v1.2S + COLIBRI tracks and the Dal Tio et al. (2022) Galaxy calibration; per-star "
             "Planck 2014 extinction; TESS magnitude derived from Gaia G/BP/RP"),
-        "population_file": (record_prefix / POPULATION_FILE_NAME).as_posix(),
+        "population_file": (record_prefix / population_name).as_posix(),
         "population_sha256": hashlib.sha256(population_bytes).hexdigest(),
-        "raw_output_file": (record_prefix / RAW_FILE_NAME).as_posix(), "star_count": star_count,
+        "raw_output_file": (record_prefix / raw_name).as_posix(), "star_count": star_count,
     }
     if candidate_id is not None:
         record.update(candidate_id=candidate_id, source="candidate-data")
     output = Path(output_dir)
-    writer(output / RAW_FILE_NAME, raw)
-    writer(output / POPULATION_FILE_NAME, population_bytes)
+    writer(output / raw_name, raw)
+    writer(output / population_name, population_bytes)
     writer(output / RECORD_FILE_NAME, (json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8"))
-    return output / POPULATION_FILE_NAME, output / RECORD_FILE_NAME
+    return output / population_name, output / RECORD_FILE_NAME
 
 
 def _separation_arcsec(ra1, dec1, ra2, dec2):

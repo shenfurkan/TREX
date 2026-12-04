@@ -231,11 +231,19 @@ def _restore_cursor(path, key, periods, count):
                     or row["record"]["status"] == "period-row-failed"):
                 raise ValueError
             lnZ = np.asarray(row["record"]["lnZ"], dtype=float)
-            structural = np.asarray(row["structural"], dtype=bool)
+            mask = row["structural"]
+            # np.asarray(..., bool) treats any non-empty string as True, so a
+            # stored "false" would admit an unmarked -inf; require real JSON booleans.
+            if not isinstance(mask, list) or any(not isinstance(value, bool) for value in mask):
+                raise ValueError
+            structural = np.asarray(mask, dtype=bool)
             ess = row["ess"]
             fits = [dict(item) for item in row["fits"]]
-            if (lnZ.shape != (count,) or not np.isfinite(lnZ).all()
-                    or structural.shape != (count,)
+            # A structurally excluded scenario carries -inf evidence, not missing
+            # data: reject NaN/+inf and any -inf the row does not mark structural.
+            if (lnZ.shape != (count,) or structural.shape != (count,)
+                    or np.isnan(lnZ).any() or np.isposinf(lnZ).any()
+                    or np.any(np.isneginf(lnZ) & ~structural)
                     or len(fits) != count or not isinstance(ess, dict)
                     or not isinstance(row["record"], dict)):
                 raise ValueError

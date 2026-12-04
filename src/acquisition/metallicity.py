@@ -146,7 +146,9 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
             "status": neighborhood["status"],
             "release": {key: release_identity[key] for key in ("url", "retrieved_utc", "bytes")},
             **({"reason": neighborhood["reason"]} if "reason" in neighborhood else {}),
-            **{key: neighborhood[key] for key in ("forward", "reverse") if key in neighborhood},
+            **{key: neighborhood[key] for key in (
+                "forward", "reverse", "failed_direction", "backend", "network_failure")
+               if key in neighborhood},
         }
         queries["galah"] = galah_record
         if forward is None or reverse is None:
@@ -213,12 +215,22 @@ def acquire_high_rungs(output_dir, cache_dir, service, source_ids):
     )
 
 
-def acquire_metallicity(output_dir, cache_dir, service, source_ids):
-    """Acquire ordered raw-bound APOGEE, GALAH, GSP-Spec and SHBoost composition."""
+def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=None, neighbors=(),
+                        target_metallicity=None, lamost_response=None):
+    """Acquire raw-bound composition, using LAMOST before SHBoost for a Gaia target.
+
+    An admissible supplied measurement or explicit original response resolves the
+    target without querying its other providers. Neighbours retain their own
+    ordered lookups. Without target astrometry the identity-only API keeps its
+    original catalogue ladder.
+    """
     from pathlib import Path
     from uuid import uuid4
 
+    from trex.app.scene import _metallicity_record
+
     from .host_distributions import shboost_target_values
+    from .lamost_dr4 import acquire_lamost_dr4
     from .neighbor_tables import SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, fetch_neighbor_table
     from .storage import write_json
 
@@ -226,9 +238,42 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids):
     ids = [gaia_identifier(value) for value in source_ids]
     if len(ids) != len(set(ids)):
         raise ValueError("metallicity source identities must be unique")
+    target_id = gaia_identifier(target.get("source_id")) if target is not None else None
+    if target_id is not None and target_id not in ids:
+        raise ValueError("target must be among the metallicity source identities")
+    if target is None and (target_metallicity is not None or lamost_response is not None):
+        raise ValueError("target identity is required for supplied composition or a retained LAMOST response")
     record_name = f"metallicity_query_{uuid4().hex}.json"
-    queries, measured, failure = acquire_high_rungs(output, Path(cache_dir), service, ids)
-    result = {"status": "in-progress", "source_ids": ids, "queries": queries, "record_path": record_name}
+    result = {"status": "in-progress", "source_ids": ids, "record_path": record_name}
+    measured = {}
+
+    def resolve_lamost(response=None):
+        lamost, failure = acquire_lamost_dr4(output, service, target, neighbors, retained_response=response)
+        result["lamost"] = lamost
+        status = lamost["status"]
+        if status == "measured":
+            measured[target_id] = {"provenance": lamost["provenance"]}
+        elif status != "no-association" or response is not None:
+            result["status"] = "unavailable"
+            write_json(output / record_name, result)
+            error = AcquisitionError(
+                f"target metallicity unavailable: {lamost['reason']}; record: {output / record_name}",
+                retryable=bool(failure and failure.retryable))
+            error.network_failure = failure
+            raise error
+
+    if target_metallicity is not None:
+        value = target_metallicity.get("value_dex") if isinstance(target_metallicity, Mapping) else None
+        measured[target_id] = {"provenance": _metallicity_record(target_metallicity, value, source_id=target_id)}
+    elif lamost_response is not None:
+        resolve_lamost(lamost_response)
+    unresolved = [source_id for source_id in ids if source_id not in measured]
+    queries = {}
+    failure = None
+    if unresolved:
+        queries, high_rungs, failure = acquire_high_rungs(output, Path(cache_dir), service, unresolved)
+        measured.update(high_rungs)
+    result["queries"] = queries
     if failure is not None or any(record.get("status") == "unavailable" for record in queries.values()):
         result["status"] = "unavailable"
         if failure is not None:
@@ -241,6 +286,11 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids):
             retryable=bool(failure and failure.retryable))
         error.network_failure = failure
         raise error
+    if target_id is not None and target_id not in measured:
+        if target.get("pmra_mas_per_year") is None or target.get("pmdec_mas_per_year") is None:
+            result["lamost"] = {"status": "not-queried", "reason": "missing Gaia proper motion"}
+        else:
+            resolve_lamost()
     remaining = [source_id for source_id in ids if source_id not in measured]
     if not remaining:
         result.update(status="available", shboost={"status": "not-needed"},
@@ -266,6 +316,8 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids):
         row = by_id.get(source_id)
         inputs[source_id] = (shboost_target_values(row), source_query, source_query.get("response"), "target")
     result["sources"] = compose_metallicity(ids, queries, measured, inputs)
+    if result["sources"].get(target_id, {}).get("status") == "unavailable" and "lamost" in result:
+        result["sources"][target_id]["reason"] += "; LAMOST DR4: " + result["lamost"]["reason"]
     result["status"] = "available"
     write_json(output / record_name, result)
     return result

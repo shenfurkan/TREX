@@ -125,7 +125,7 @@ def fake_setup(tmp_path, calls, trilegal_fails=False, reach_arcsec=45.0, field_s
         write_json(Path(output_dir) / "aperture_scene.json", record)
         return record
 
-    def fake_metallicity(output_dir, cache_dir, service, source_ids):
+    def fake_metallicity(output_dir, cache_dir, service, source_ids, **_target_options):
         calls.append("metallicity")
         record = {"status": "available", "source_ids": list(source_ids), "sources": {
             TARGET_ID: {"status": "measured", "provenance": _provenance(-0.10)},

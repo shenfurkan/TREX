@@ -7,15 +7,16 @@ from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from .gaia_release import gaia_table
 from .host_distributions import gaia_ap_entry, shboost_entry, starhorse_entry
 from .identity import gaia_identifier, identity_status
 from .storage import write_bytes, write_json
 from .transport import AcquisitionError, request_user_agent
 from .votable import parse_votable_bytes
 
-SHBOOST_TABLE = "gaiadr3_contrib.shboost2024"
-GAIA_DR3_AP_TABLE = "gaiadr3.astrophysical_parameters"
-STARHORSE_EDR3_TABLE = "gaiaedr3_contrib.starhorse_1_1"
+SHBOOST_TABLE = gaia_table("shboost")
+GAIA_DR3_AP_TABLE = gaia_table("astrophysical_parameters")
+STARHORSE_EDR3_TABLE = gaia_table("starhorse")
 SHBOOST_COLUMNS = (
     "source_id", "xgbdist_mass_mean", "xgbdist_mass_std", "xgbdist_logg_mean",
     "xgbdist_logg_std", "xgbdist_logteff_mean", "xgbdist_logteff_std",
@@ -170,7 +171,8 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
     validates is bound in ``responses``/``source_queries`` (a malformed one is
     listed in ``rejected_responses``), so a later retry can reuse the record.
     A malformed body, unexpected columns (wrong release or schema) and duplicate
-    or unrequested identities produce distinct recorded reasons.
+    or unrequested identities are rejected before backend selection, so an
+    equivalent later backend is still tried and produces distinct recorded reasons.
     ``backends`` is a non-empty sequence of ``(name, TAP sync URL)``.
     """
     output_dir = Path(output_dir)
@@ -221,7 +223,9 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
             query = f"SELECT {', '.join(columns)} FROM {table} WHERE source_id IN ({', '.join(chunk)})"
         arguments = urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query})
         record["query"] = query
-        body = None
+        body = body_rows = None
+        validation_reasons = []
+        transport_failed = False
         split_chunk = False
         for backend_name, base_url in backends:
             if backend_name in unavailable_backends:
@@ -237,6 +241,7 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
             attempt_failure = None
             if body is None and len(service.transport_failures) > before:
                 attempt_failure = last_failure = service.transport_failures[-1]
+                transport_failed = True
                 backend.update(attempt_failure.to_manifest())
                 unavailable_backends.append(backend_name)
                 if backend_name not in record["failed_backends"]:
@@ -269,17 +274,43 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
                         unavailable_backends.remove(backend_name)
                     async_record.update(status="available", uri=async_url)
                 record["backends"].append(async_record)
+                backend = async_record
             if body is not None:
-                record["backend"] = accepted_backend
-                break
+                # An HTTP-success body is only this backend's candidate answer;
+                # a maintenance page or another release must not end the search
+                # before an equivalent backend is asked.
+                try:
+                    body_rows = _neighbor_rows(body, table, columns, chunk)
+                except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+                    reason = f"{type(exc).__name__}: {exc}"
+                    validation_reasons.append(f"{accepted_backend}: {reason}")
+                    backend.update(status="unavailable", reason=reason)
+                    rejected_name = "{0}_rejected_chunk{1:02d}_{2}.xml".format(
+                        response_name.removesuffix(".xml"), chunk_index, uuid4().hex[:8])
+                    write_bytes(output_dir / rejected_name, body)
+                    record.setdefault("rejected_responses", []).append({
+                        "path": rejected_name, "sha256": hashlib.sha256(body).hexdigest(),
+                        "source_ids": chunk, "backend": accepted_backend, "uri": record["uri"],
+                    })
+                    body = body_rows = None
+                else:
+                    record["backend"] = accepted_backend
+                    break
             if attempt_failure is not None and not attempt_failure.retryable:
                 break
         if split_chunk:
             continue
         if body is None:
             record["status"] = "unavailable"
-            record["reason"] = "no backend returned a response for chunk {0} ({1})".format(
-                chunk_index, ", ".join(record["failed_backends"]) or "none")
+            if validation_reasons and not transport_failed:
+                record["reason"] = "; ".join(validation_reasons)
+            elif validation_reasons:
+                record["reason"] = "no backend returned a response for chunk {0} ({1}); {2}".format(
+                    chunk_index, ", ".join(record["failed_backends"]) or "none",
+                    "; ".join(validation_reasons))
+            else:
+                record["reason"] = "no backend returned a response for chunk {0} ({1})".format(
+                    chunk_index, ", ".join(record["failed_backends"]) or "none")
             return record, None, last_failure
         source_query = {"uri": record["uri"], "backend": record["backend"], "chunk": chunk_index,
                         "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
@@ -290,18 +321,12 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
         used_names.add(name)
         write_bytes(output_dir / name, body)
         response = {"path": name, "sha256": hashlib.sha256(body).hexdigest()}
-        try:
-            rows.extend(_neighbor_rows(body, table, columns, chunk))
-        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
-            record["status"] = "unavailable"
-            record["reason"] = f"{type(exc).__name__}: {exc}"
-            record.setdefault("rejected_responses", []).append({**response, "source_ids": chunk})
-            return record, None, None
         for source_id in chunk:
             record["source_queries"][source_id] = {**source_query, "response": name}
         record["responses"].append(response)
         if len(record["responses"]) == 1:
             record["response"] = record["responses"][0]
+        rows.extend(body_rows)
     record["status"] = "available"
     record["row_count"] = len(rows)
     return record, rows, None

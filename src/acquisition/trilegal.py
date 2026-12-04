@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
+from uuid import uuid4
 
 import requests
 
@@ -54,7 +55,7 @@ def _http_unavailable(response, what):
     return TrilegalUnavailableError("TRILEGAL " + reason, failure)
 
 
-def _response_text(response, limit, what):
+def _response_text(response, limit, what, *, check_budget=None):
     """Read one bounded streamed provider reply and always release its connection."""
     try:
         if 300 <= response.status_code < 400:
@@ -65,6 +66,8 @@ def _response_text(response, limit, what):
             raise _http_unavailable(response, what) from exc
         payload = bytearray()
         for block in response.iter_content(65536):
+            if check_budget is not None:
+                check_budget()
             if len(payload) + len(block) > limit:
                 raise TrilegalUnavailableError("TRILEGAL response exceeds the network policy size bound")
             payload.extend(block)
@@ -231,7 +234,7 @@ def _termination_line(text):
     return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
 
 
-def _suffix_reply(response, limit, what):
+def _suffix_reply(response, limit, what, *, check_budget):
     """Read one bounded reply; return ``(body, total_bytes)`` for a proven suffix read.
 
     ``total_bytes`` is None when the provider ignored the requested range and
@@ -261,6 +264,7 @@ def _suffix_reply(response, limit, what):
             raise _http_unavailable(response, what) from exc
         payload = bytearray()
         for block in response.iter_content(65536):
+            check_budget()
             if len(payload) + len(block) > limit:
                 raise TrilegalUnavailableError("TRILEGAL response exceeds the network policy size bound")
             payload.extend(block)
@@ -277,8 +281,9 @@ def poll_result(session, url, *, timeout, attempts, interval, sleep, check_shutd
                 deadline=None, max_response_bytes=100_000_000):
     """Poll a result with bounded attempts and an optional absolute deadline.
 
-    ``deadline`` is one ``time.monotonic()`` instant; when given, transfer and
-    wait time cannot extend the poll window past it. Each poll first reads only
+    ``deadline`` is one ``time.monotonic()`` instant; requests cap their socket
+    timeout by the remaining budget, and a late reply cannot be admitted.
+    Each poll first reads only
     the last :data:`_RESULT_TAIL_BYTES` through a suffix range and asks for the
     whole body only after that tail shows normal termination. A provider that
     ignores the range serves the whole body, so the previous transfer cost is
@@ -290,22 +295,28 @@ def poll_result(session, url, *, timeout, attempts, interval, sleep, check_shutd
     from trex.runtime.progress import emit_progress
 
     started = time.monotonic()
-    for attempt in range(attempts):
+    def request_timeout():
         check_shutdown()
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining <= 0:
             raise TrilegalUnavailableError(
                 "TRILEGAL simulation did not terminate before its absolute deadline ({0:.0f}s elapsed)".format(
                     time.monotonic() - started), retryable=True)
+        return timeout if remaining is None else min(timeout, remaining)
+
+    for attempt in range(attempts):
+        request_timeout()
         emit_progress(progress_callback, step="TRILEGAL simulation", done=attempt, total=attempts,
                       sub_phase="polling", note="attempt {0}/{1}, elapsed {2:.0f}s".format(
                           attempt + 1, attempts, time.monotonic() - started))
-        response = session.get(url, timeout=timeout, stream=True, allow_redirects=False,
+        response = session.get(url, timeout=request_timeout(), stream=True, allow_redirects=False,
                                headers={"Range": "bytes=-{0}".format(_RESULT_TAIL_BYTES)})
         if response.status_code == 404:
             response.close()
         else:
-            body, total = _suffix_reply(response, max_response_bytes, "result download")
+            body, total = _suffix_reply(response, max_response_bytes, "result download",
+                                        check_budget=request_timeout)
+            request_timeout()
             if total is None:
                 # The provider ignored the range and sent the whole body.
                 try:
@@ -324,8 +335,9 @@ def poll_result(session, url, *, timeout, attempts, interval, sleep, check_shutd
                     # population: admit only a whole body that ends with the
                     # same footer, so a race with further provider output
                     # cannot enter as a truncated result.
-                    full = session.get(url, timeout=timeout, stream=True, allow_redirects=False)
-                    text = _response_text(full, max_response_bytes, "result download")
+                    full = session.get(url, timeout=request_timeout(), stream=True, allow_redirects=False)
+                    text = _response_text(full, max_response_bytes, "result download",
+                                          check_budget=request_timeout)
                     last = _termination_line(text)
                 elif last.startswith(TRILEGAL_FOOTER_MARKER):
                     error = TrilegalUnavailableError("TRILEGAL terminated abnormally: {0}".format(last))
@@ -334,6 +346,7 @@ def poll_result(session, url, *, timeout, attempts, interval, sleep, check_shutd
                     error.trilegal_job_finished = True
                     raise error
             if text is not None and last.startswith(TRILEGAL_NORMAL_TERMINATION):
+                request_timeout()
                 emit_progress(progress_callback, step="TRILEGAL simulation", done=attempts, total=attempts,
                               sub_phase="complete", note="terminated normally after {0:.0f}s".format(
                                   time.monotonic() - started))
@@ -495,6 +508,12 @@ def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia
         raise ValueError("a TRILEGAL population requires its field extinction record")
     csv, count = trilegal_output_to_csv(raw, resolved_sources=resolved_sources)
     output = Path(output_dir)
+    query_path = output / "trilegal_query.json"
+    # Even two initial publishers must write disjoint data before replacing
+    # the query record, the sole publication point.
+    suffix = "_" + uuid4().hex
+    population_name = f"trilegal_cache{suffix}.csv"
+    raw_name = f"trilegal_output{suffix}.dat"
     raw_bytes, csv_bytes = raw.encode("utf-8"), csv.encode("utf-8")
     record = {"status": "available", "schema_version": 1, "model": "trilegal", "trilegal_version": "1.6", "form_url": FORM_URL,
               "output_url": output_url, "retrieved_utc": _utc_now(),
@@ -507,9 +526,9 @@ def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia
                   "(Morton et al. 2016) because TRILEGAL reads eq_alpha in hours; extinction_infty from the "
                   "field's SFD98 map value instead of the server default"),
               "submitted_form": [[name, value] for name, value in submitted],
-              "population_file": (record_prefix / "trilegal_cache.csv").as_posix(),
+               "population_file": (record_prefix / population_name).as_posix(),
               "population_sha256": hashlib.sha256(csv_bytes).hexdigest(),
-              "raw_output_file": (record_prefix / "trilegal_output.dat").as_posix(),
+               "raw_output_file": (record_prefix / raw_name).as_posix(),
               "raw_output_sha256": hashlib.sha256(raw_bytes).hexdigest(), "star_count": count,
               "resolved_source_mask": "applied" if resolved_sources else "unavailable",
               "resolved_source_mask_reason": None if resolved_sources else (
@@ -523,13 +542,10 @@ def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia
         record.update(candidate_id=candidate_id, source="candidate-data")
     if aia is not None:
         record["tls_trust"] = {"ca_source": "certifi+aia-verified-intermediate", "aia_intermediate": aia}
-    # The two data files come first and the query record last: its status and
-    # digests are the group's commit point, so a reader that finds it never
-    # reads a partial population and a crash leaves the old record in force.
-    writer(output / "trilegal_output.dat", raw_bytes)
-    writer(output / "trilegal_cache.csv", csv_bytes)
-    _write_record(output / "trilegal_query.json", writer, record)
-    return output / "trilegal_cache.csv", output / "trilegal_query.json"
+    writer(output / raw_name, raw_bytes)
+    writer(output / population_name, csv_bytes)
+    _write_record(query_path, writer, record)
+    return output / population_name, query_path
 
 
 def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, field_extinction=None,
@@ -622,6 +638,11 @@ def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, 
                                             field_extinction=field_extinction,
                                             resolved_sources=resolved_sources,
                                             candidate_id=candidate_id, record_prefix=record_prefix, writer=writer)
+    except OSError as exc:
+        # The query still names its original generation, and the remote job
+        # remains pollable after a local failure.
+        retain_failure(exc, "local-commit", submitted, url)
+        raise
     except Exception as exc:
         retain_failure(exc, "population", submitted, url)
         # These bytes failed local validation; the provider's job is over, so

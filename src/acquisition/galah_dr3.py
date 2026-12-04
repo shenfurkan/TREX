@@ -694,7 +694,12 @@ def galah_dr3_associations(
 
 
 def fetch_galah_gaia_neighborhood(output_dir, service, source_ids):
-    """Retain completed forward and reverse Gaia cross-matches for GALAH DR3."""
+    """Retain completed forward and reverse Gaia cross-matches for GALAH DR3.
+
+    A direction that does not complete is promoted into the outer record with
+    its own name and typed transport/provider cause; the caller must not collapse
+    it into a generic "GALAH unavailable".
+    """
     output_dir = Path(output_dir)
     ids = [_gaia_identifier(value) for value in source_ids]
     if len(ids) != len(set(ids)):
@@ -703,6 +708,15 @@ def fetch_galah_gaia_neighborhood(output_dir, service, source_ids):
     forward_record, forward, failure = query_gaia_neighborhood(output_dir, service, "dr3_source_id", ids, retrieval_id)
     record = {"status": "unavailable", "forward": forward_record}
     if forward is None:
+        detail = forward_record.get("reason") or _failure_detail(failure)
+        record.update(
+            failed_direction="forward",
+            reason=f"forward Gaia DR3-to-DR2 neighbourhood unavailable: {detail}",
+        )
+        if failure is not None:
+            record["backend"] = failure.endpoint
+        if "network_failure" in forward_record:
+            record["network_failure"] = forward_record["network_failure"]
         return record, None, None, failure
     try:
         dr2_ids = list(dict.fromkeys(_gaia_identifier(row["dr2_source_id"]) for row in forward))
@@ -712,11 +726,20 @@ def fetch_galah_gaia_neighborhood(output_dir, service, source_ids):
     reverse_record, reverse, failure = query_gaia_neighborhood(output_dir, service, "dr2_source_id", dr2_ids, retrieval_id)
     record["reverse"] = reverse_record
     if reverse is None:
+        detail = reverse_record.get("reason") or _failure_detail(failure)
+        record.update(
+            failed_direction="reverse",
+            reason=f"reverse Gaia DR2-to-DR3 neighbourhood unavailable: {detail}",
+        )
+        if failure is not None:
+            record["backend"] = failure.endpoint
+        if "network_failure" in reverse_record:
+            record["network_failure"] = reverse_record["network_failure"]
         return record, None, None, failure
     try:
         validated_neighbourhood_pair(ids, forward, reverse)
     except (ValueError, KeyError, TypeError) as exc:
-        record["reason"] = f"{type(exc).__name__}: {exc}"
+        record["reason"] = f"bidirectional Gaia neighbourhood association invalid: {type(exc).__name__}: {exc}"
         return record, None, None, None
     record["status"] = "available" if ids else "not-needed"
     return record, forward, reverse, None

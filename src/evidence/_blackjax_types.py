@@ -141,6 +141,35 @@ class NativeStoppingCheck:
     max_live_loglikelihood_relative: float
 
 
+class NativeStageSeconds(NamedTuple):
+    """Host wall-clock decomposition of one BlackJAX driver segment, in seconds.
+
+    ``scope`` is ``"whole-run"`` when the segment began at initialization, or
+    ``"recovery-segment"`` when a checkpoint supplied earlier work whose timing
+    is unavailable. ``initialization_likelihood`` covers only evaluations the
+    driver dispatches outside a slice. ``live_preparation`` covers stopping
+    checks, live assembly and the covariance/threshold guards. ``proposal``
+    covers key splits, parent selection and direction factors.
+    ``slice_transition_inclusive`` covers each complete constrained-slice call
+    and therefore INCLUDES its compiled, slice-internal likelihood evaluations;
+    no host metering of those exists that would not change the sampled
+    trajectory. ``finalization`` covers evidence weights and the compression
+    simulation. ``other`` is ``sampler_total`` minus the five disjoint stages:
+    replacement commit, volume accounting, history retention and checkpoint
+    cadence. All fields are observation only and never enter a key, counter or
+    state.
+    """
+
+    scope: str
+    initialization_likelihood: float | None = None
+    live_preparation: float | None = None
+    proposal: float | None = None
+    slice_transition_inclusive: float | None = None
+    finalization: float | None = None
+    other: float | None = None
+    sampler_total: float | None = None
+
+
 @dataclass(frozen=True)
 class NativeEvidenceResult:
     """NestedEvidenceResult-compatible diagnostics plus auditable raw history.
@@ -206,6 +235,9 @@ class NativeEvidenceResult:
     external_log_evidence_shift: float = 0.0
     quadrature: str = "geometric-volume-riemann-plus-equal-live"
     slice_execution: str = "scalar-device-loop"
+    # Host-observed disjoint stage totals; ``None`` only for a result built
+    # before this field existed. See ``NativeStageSeconds`` for inclusion rules.
+    stage_seconds: NativeStageSeconds | None = None
     direction_metric: str = "fixed-isotropic"
     speculative_expansions: int = 0
     batched_initialization: bool = False

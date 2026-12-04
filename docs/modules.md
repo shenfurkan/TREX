@@ -357,7 +357,7 @@ inference.
 | `acquire_field_context(...)` | `trex.acquisition.field` | Retain TIC and Gaia responses and their association |
 | `acquire_tic_neighbors(...)` | `trex.acquisition.field` | Retain TIC and Gaia rows for each resolved neighbour |
 | `acquire_host_tables(...)` | `trex.acquisition.neighbor_tables` | Retain Gaia, StarHorse and SHBoost host records |
-| `acquire_metallicity(...)` | `trex.acquisition.metallicity` | Acquire the ordered APOGEE, GALAH, GSP-Spec and SHBoost composition |
+| `acquire_metallicity(...)` | `trex.acquisition.metallicity` | Acquire ordered composition, including LAMOST DR4 for a target with Gaia astrometry |
 | `acquire_background_population(...)` | `trex.acquisition.background_population` | Get a TRILEGAL population, or the recorded fallback |
 | `read_roman_effective_area(...)`, `read_roman_zero_points(...)` | `trex.acquisition.passbands` | Validate a Roman/WFI per-SCA effective-area or zero-point table |
 | `read_plato_transmission(...)`, `read_svo_response(...)` | `trex.acquisition.passbands` | Validate a PLATO transmission column or a local SVO VOTable; no band conversion |

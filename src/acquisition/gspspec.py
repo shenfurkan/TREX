@@ -9,11 +9,12 @@ from uuid import uuid4
 
 from trex.runtime.logging import host_logger
 
+from .gaia_release import gaia_table
 from .identity import gaia_identifier
 from .storage import write_bytes
 from .votable import parse_votable_bytes
 
-GSP_SPEC_TABLE = "gaiadr3.astrophysical_parameters"
+GSP_SPEC_TABLE = gaia_table("astrophysical_parameters")
 GSP_SPEC_COLUMNS = (
     "source_id", "teff_gspspec", "teff_gspspec_lower", "teff_gspspec_upper",
     "logg_gspspec", "logg_gspspec_lower", "logg_gspspec_upper",
