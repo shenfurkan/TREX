@@ -60,10 +60,18 @@ def verified_aia_intermediate(leaf_pem, fetch_issuer, roots_pem, *, hostname=Non
     from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
     from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
-    try:
-        leaf = x509.load_pem_x509_certificate(leaf_pem.encode("ascii"))
-    except (UnicodeError, ValueError) as exc:
-        raise TrilegalUnavailableError(f"served leaf certificate is unreadable: {exc}") from exc
+    import warnings
+
+    # OpenSSL warns while loading a peer certificate whose serial is not
+    # positive. The serial is not a trust input here; the signature chain and
+    # hostname are verified below, so keep the notice from flooding the stage
+    # record and pin it to this one parse.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=r".*serial number which wasn't positive.*")
+        try:
+            leaf = x509.load_pem_x509_certificate(leaf_pem.encode("ascii"))
+        except (UnicodeError, ValueError) as exc:
+            raise TrilegalUnavailableError(f"served leaf certificate is unreadable: {exc}") from exc
     try:
         access = leaf.extensions.get_extension_for_oid(ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
     except x509.ExtensionNotFound as exc:
@@ -74,7 +82,12 @@ def verified_aia_intermediate(leaf_pem, fetch_issuer, roots_pem, *, hostname=Non
     if not urls:
         raise TrilegalUnavailableError("leaf certificate lists no caIssuers URL")
     try:
-        roots = x509.load_pem_x509_certificates(roots_pem)
+        # A root bundle is parsed with the same OpenSSL rule; a non-positive
+        # serial is informational and not a trust input, so keep it out of the
+        # stage record here too.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r".*serial number which wasn't positive.*")
+            roots = x509.load_pem_x509_certificates(roots_pem)
         if hostname is None:
             names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
             hostname = names.get_values_for_type(x509.DNSName)[0]
@@ -88,10 +101,14 @@ def verified_aia_intermediate(leaf_pem, fetch_issuer, roots_pem, *, hostname=Non
             payload = fetch_issuer(url)
             if not isinstance(payload, bytes) or len(payload) > MAX_ISSUER_BYTES:
                 raise TrilegalUnavailableError("caIssuers certificate exceeds the size bound or is not bytes")
-            try:
-                intermediate = x509.load_der_x509_certificate(payload)
-            except ValueError:
-                intermediate = x509.load_pem_x509_certificate(payload)
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore", message=r".*serial number which wasn't positive.*"
+                )
+                try:
+                    intermediate = x509.load_der_x509_certificate(payload)
+                except ValueError:
+                    intermediate = x509.load_pem_x509_certificate(payload)
             verifier.verify(leaf, [intermediate])
         except (TrilegalUnavailableError, ValueError, VerificationError, requests.RequestException) as exc:
             failures.append(f"{url}: {type(exc).__name__}: {exc}")

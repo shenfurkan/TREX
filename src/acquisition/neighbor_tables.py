@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from .gaia_release import gaia_table
@@ -44,6 +44,51 @@ STARHORSE_COLUMNS = (
 # SHBoost is queried one source at a time: the AIP service rejects its IN-list
 # queries with HTTP 400 (then the UWS asynchronous endpoint is tried).
 NEIGHBOR_QUERY_CHUNK_SIZE = 40
+
+# CDS/VizieR V/160/shboost is the same SHBoost 2024 release as the AIP table
+# (Khalatyan et al. 2024, A&A 691, A98, Table A.1, doi:10.1051/0004-6361/202451427;
+# CDS V/160 tableset). Its s_* columns are the same xgboost-distribution standard
+# deviations as the AIP *_std fields, and q_* the same [0/1] output flags
+# (0 = within the paper's threshold) as xgb_*_outputflag; mass is in Msun,
+# logTeff in log10 K, logg in log10 cgs and AV/bprp0/mg0 in mag. Aliasing restores
+# the canonical names so the one validator and retention format own both providers.
+VIZIER_SHBOOST_TAP_URL = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync"
+VIZIER_SHBOOST_COLUMNS = {
+    "source_id": "GaiaDR3",
+    "xgbdist_mass_mean": "Massmean",
+    "xgbdist_mass_std": "s_Massmean",
+    "xgbdist_logg_mean": "loggmean",
+    "xgbdist_logg_std": "s_loggmean",
+    "xgbdist_logteff_mean": "logTeffmean",
+    "xgbdist_logteff_std": "s_logTeffmean",
+    "xgbdist_met_mean": "Metmean",
+    "xgbdist_met_std": "s_Metmean",
+    "xgbdist_av_mean": "AVmean",
+    "xgb_inputflag": "InputFlag",
+    "xgb_mass_outputflag": "q_Mass",
+    "xgb_logg_outputflag": "q_logg",
+    "xgb_logteff_outputflag": "q_logTeff",
+    "xgb_met_outputflag": "q_Met",
+    "bprp0": '"(BP-RP)0"',
+    "mg0": "GMAG0",
+}
+
+
+def _vizier_shboost_url(columns, source_ids):
+    """ADQL sync URL aliasing the CDS V/160 columns to the canonical names."""
+    fields = []
+    for name in columns:
+        try:
+            source = VIZIER_SHBOOST_COLUMNS[name]
+        except KeyError as exc:
+            raise ValueError(f"no CDS V/160 column for requested SHBoost field {name!r}") from exc
+        fields.append(f"{source} AS {name}")
+    query = ('SELECT {0} FROM "V/160/shboost" WHERE GaiaDR3 IN ({1})'
+             .format(", ".join(fields), ", ".join(source_ids)))
+    return VIZIER_SHBOOST_TAP_URL + "?" + urlencode(
+        {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query},
+        quote_via=quote,
+    )
 
 
 def _neighbor_rows(body, table, columns, source_ids):
@@ -230,7 +275,11 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
         for backend_name, base_url in backends:
             if backend_name in unavailable_backends:
                 continue
-            url = base_url + "?" + arguments
+            # The CDS mirror publishes different column names; its URL aliases
+            # them back to the canonical AIP names so validation and retention
+            # remain one path.
+            url = (_vizier_shboost_url(columns, chunk) if backend_name == "vizier-shboost"
+                   else base_url + "?" + arguments)
             accepted_backend = backend_name
             before = len(service.transport_failures)
             body = service._http_get_bytes(url, "application/xml")
@@ -256,7 +305,8 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
                 split_chunk = True
                 break
             # A read timeout and an HTTP 400 refusal both fail the sync connection, not the query.
-            if (body is None and table == SHBOOST_TABLE and attempt_failure is not None
+            if (body is None and table == SHBOOST_TABLE and backend_name != "vizier-shboost"
+                    and attempt_failure is not None
                     and (attempt_failure.category == "read_timeout"
                          or (attempt_failure.category == "http_status" and attempt_failure.http_status == 400))
                     and async_fetch):
@@ -407,7 +457,7 @@ def acquire_host_tables(output_dir, service, source_ids):
         ("starhorse", STARHORSE_EDR3_TABLE, STARHORSE_COLUMNS, f"starhorse_{retrieval_id}.xml",
          (("gaia-aip", service.AIP_GAIA_TAP_URL),), starhorse_entry),
         ("shboost", SHBOOST_TABLE, SHBOOST_COLUMNS, f"host_shboost_{retrieval_id}.xml",
-         (("gaia-aip", service.AIP_GAIA_TAP_URL),), shboost_entry),
+         (("gaia-aip", service.AIP_GAIA_TAP_URL), ("vizier-shboost", VIZIER_SHBOOST_TAP_URL)), shboost_entry),
     )
     for label, table, columns, name, backends, normalize in tables:
         query = (retained.get("queries") or {}).get(label) if retained is not None else None

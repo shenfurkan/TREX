@@ -168,6 +168,8 @@ def _host_service(monkeypatch, unavailable=None, malformed=None):
         query = parse_qs(urlsplit(url).query)["QUERY"][0]
         columns, rest = query.removeprefix("SELECT ").split(" FROM ")
         table = rest.split(" WHERE ")[0]
+        if table == '"V/160/shboost"':
+            table = nt.SHBOOST_TABLE
         calls.append(table)
         if table == unavailable:
             service.transport_failures.append(transport.AcquisitionFailure(
@@ -175,7 +177,8 @@ def _host_service(monkeypatch, unavailable=None, malformed=None):
             return None
         if table == malformed:
             return b"<html>maintenance</html>"
-        body = _votable(columns.replace(" ", "").split(","), rows[table])
+        names = [field.split(" AS ")[-1].strip() for field in columns.split(",")]
+        body = _votable(names, rows[table])
         bodies[table] = body
         return body
 
@@ -314,6 +317,50 @@ def _votable_rows(columns, rows):
         tr = SubElement(data, "TR")
         for column in columns:
             SubElement(tr, "TD").text = str(row[column])
+    return tostring(root)
+
+
+# Aliased V/160 response fields: canonical name, source type and source unit
+# (CDS V/160 tableset). The values are the same as the AIP table's columns.
+_VIZIER_SHBOOST_RESPONSE_FIELDS = (
+    ("source_id", "long", None),
+    ("xgbdist_mass_mean", "double", "solMass"),
+    ("xgbdist_mass_std", "double", "solMass"),
+    ("xgbdist_logg_mean", "double", "log(cm.s**-2)"),
+    ("xgbdist_logg_std", "double", "log(cm.s**-2)"),
+    ("xgbdist_logteff_mean", "double", "log(K)"),
+    ("xgbdist_logteff_std", "double", "log(K)"),
+    ("xgbdist_met_mean", "double", None),
+    ("xgbdist_met_std", "double", None),
+    ("xgbdist_av_mean", "double", "mag"),
+    ("xgb_inputflag", "char", None),
+    ("xgb_mass_outputflag", "int", None),
+    ("xgb_logg_outputflag", "int", None),
+    ("xgb_logteff_outputflag", "int", None),
+    ("xgb_met_outputflag", "int", None),
+    ("bprp0", "double", "mag"),
+    ("mg0", "double", "mag"),
+)
+
+
+def _vizier_shboost_votable(values):
+    """One-row V/160 response carrying the aliased names and source units."""
+    from xml.etree.ElementTree import Element, SubElement, tostring
+
+    root = Element("VOTABLE", version="1.3", xmlns="http://www.ivoa.net/xml/VOTable/v1.3")
+    resource = SubElement(root, "RESOURCE", type="results")
+    SubElement(resource, "INFO", name="QUERY_STATUS", value="OK")
+    table = SubElement(resource, "TABLE")
+    for name, datatype, unit in _VIZIER_SHBOOST_RESPONSE_FIELDS:
+        field = SubElement(table, "FIELD", name=name, datatype=datatype)
+        if datatype == "char":
+            field.set("arraysize", "21")
+        if unit is not None:
+            field.set("unit", unit)
+    data = SubElement(SubElement(table, "DATA"), "TABLEDATA")
+    tr = SubElement(data, "TR")
+    for name, _, _ in _VIZIER_SHBOOST_RESPONSE_FIELDS:
+        SubElement(tr, "TD").text = str(values[name])
     return tostring(root)
 
 
@@ -583,6 +630,120 @@ def test_a_malformed_new_body_is_retained_but_not_bound(tmp_path):
     rejected = record["rejected_responses"][0]
     assert rejected["source_ids"] == ["123"] and (tmp_path / rejected["path"]).is_file()
     assert record["responses"] == [] and record["source_queries"] == {}
+
+
+def test_shboost_falls_back_to_the_cds_vizier_release_after_aip(tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+
+    from trex.acquisition.host_distributions import shboost_entry, shboost_target_values
+    from trex.acquisition.metallicity import shboost_provenance
+    from trex.acquisition.neighbor_tables import (
+        SHBOOST_COLUMNS, SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, VIZIER_SHBOOST_COLUMNS,
+    )
+
+    # Verified against the CDS V/160 tableset and Khalatyan et al. (2024)
+    # Table A.1: names, units/scales and flag encodings match the AIP table.
+    assert VIZIER_SHBOOST_COLUMNS == {
+        "source_id": "GaiaDR3",
+        "xgbdist_mass_mean": "Massmean",
+        "xgbdist_mass_std": "s_Massmean",
+        "xgbdist_logg_mean": "loggmean",
+        "xgbdist_logg_std": "s_loggmean",
+        "xgbdist_logteff_mean": "logTeffmean",
+        "xgbdist_logteff_std": "s_logTeffmean",
+        "xgbdist_met_mean": "Metmean",
+        "xgbdist_met_std": "s_Metmean",
+        "xgbdist_av_mean": "AVmean",
+        "xgb_inputflag": "InputFlag",
+        "xgb_mass_outputflag": "q_Mass",
+        "xgb_logg_outputflag": "q_logg",
+        "xgb_logteff_outputflag": "q_logTeff",
+        "xgb_met_outputflag": "q_Met",
+        "bprp0": '"(BP-RP)0"',
+        "mg0": "GMAG0",
+    }
+    # Every canonical field the acquisition requests must be aliased from the
+    # CDS table, or a later target/neighbour query would fail only at run time.
+    assert set(SHBOOST_COLUMNS + SHBOOST_TARGET_COLUMNS) <= set(VIZIER_SHBOOST_COLUMNS)
+    assert len(set(VIZIER_SHBOOST_COLUMNS.values())) == len(VIZIER_SHBOOST_COLUMNS)
+
+    values = {
+        "source_id": 123,
+        "xgbdist_mass_mean": 1.2, "xgbdist_mass_std": 0.1,
+        "xgbdist_logg_mean": 4.0, "xgbdist_logg_std": 0.1,
+        "xgbdist_logteff_mean": 3.75, "xgbdist_logteff_std": 0.02,
+        "xgbdist_met_mean": -0.2, "xgbdist_met_std": 0.1,
+        "xgbdist_av_mean": 0.05,
+        "xgb_inputflag": "XP5pGBPRPJHKsW1W2W3W4",
+        "xgb_mass_outputflag": 0, "xgb_logg_outputflag": 0,
+        "xgb_logteff_outputflag": 0, "xgb_met_outputflag": 0,
+        "bprp0": 1.1, "mg0": 4.5,
+    }
+    columns = tuple(name for name, _, _ in _VIZIER_SHBOOST_RESPONSE_FIELDS)
+    assert set(columns) == set(VIZIER_SHBOOST_COLUMNS)
+    requested = []
+
+    def fetch(url, _accept):
+        requested.append(url)
+        if "gaia.aip.de" in url:
+            return b"<html>maintenance</html>"
+        assert "tapvizier" in url
+        return _vizier_shboost_votable(values)
+
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=fetch)
+    record, rows, failure = fetch_neighbor_table(
+        tmp_path, service, table=SHBOOST_TABLE, columns=columns, source_ids=["123"],
+        response_name="shboost.xml",
+        backends=(("gaia-aip", "https://gaia.aip.de/tap/sync"),
+                  ("vizier-shboost", "https://tapvizier.example/tap/sync")),
+    )
+    assert failure is None and rows == [values]
+    assert record["status"] == "available" and record["row_count"] == 1
+    assert record["backend"] == record["source_queries"]["123"]["backend"] == "vizier-shboost"
+    assert [entry["status"] for entry in record["backends"]] == ["unavailable", "available"]
+    query = parse_qs(urlsplit(requested[-1]).query)["QUERY"][0]
+    assert 'FROM "V/160/shboost"' in query
+    for canonical, source in VIZIER_SHBOOST_COLUMNS.items():
+        assert f"{source} AS {canonical}" in query
+
+    row = rows[0]
+    entry = shboost_entry({name: row[name] for name in SHBOOST_COLUMNS})
+    assert entry["values"] == {
+        "xgbdist_mass_mean": 1.2, "xgbdist_mass_std": 0.1,
+        "xgbdist_logg_mean": 4.0, "xgbdist_logg_std": 0.1,
+        "xgbdist_logteff_mean": 3.75, "xgbdist_logteff_std": 0.02,
+        "xgbdist_met_mean": -0.2, "xgbdist_met_std": 0.1,
+        "xgbdist_av_mean": 0.05,
+        "xgb_inputflag": "XP5pGBPRPJHKsW1W2W3W4",
+        "xgb_mass_outputflag": "0", "xgb_logg_outputflag": "0",
+        "xgb_logteff_outputflag": "0", "xgb_met_outputflag": "0",
+    }
+    marginals = entry["distribution"]["marginals"]
+    assert marginals == {"mass_mean": 1.2, "mass_std": 0.1, "logg_mean": 4.0,
+                         "logg_std": 0.1, "logteff_mean": 3.75, "logteff_std": 0.02}
+    # logTeffmean is log10(K); a linear-Teff reading would put these near 3.75 K.
+    assert 4000.0 < min(entry["distribution"]["teff_k"])
+    assert max(entry["distribution"]["teff_k"]) < 7000.0
+    assert 0.5 < min(entry["distribution"]["mass_solar"]) < max(entry["distribution"]["mass_solar"]) < 2.0
+    assert shboost_target_values(row) == {
+        "xgbdist_mass_mean": 1.2, "xgbdist_mass_std": 0.1,
+        "xgbdist_logg_mean": 4.0, "xgbdist_logg_std": 0.1,
+        "xgbdist_logteff_mean": 3.75, "xgbdist_logteff_std": 0.02,
+        "xgbdist_met_mean": -0.2, "xgbdist_met_std": 0.1,
+        "xgbdist_av_mean": 0.05,
+        "xgb_inputflag": "XP5pGBPRPJHKsW1W2W3W4",
+        "xgb_mass_outputflag": "0", "xgb_logg_outputflag": "0",
+        "xgb_logteff_outputflag": "0", "xgb_met_outputflag": "0",
+        "bprp0": 1.1, "mg0": 4.5,
+    }
+
+    source_query = record["source_queries"]["123"]
+    provenance = shboost_provenance("123", entry["values"], source_query, source_query["response"])
+    assert provenance["value_dex"] == -0.2 and provenance["uncertainty_dex"] == 0.1
+    assert provenance["metallicity_output_flag"] == "0"
+    # q_Met = 1 is the paper's "outside the threshold" encoding, not a value.
+    flagged = shboost_entry({**row, "xgb_met_outputflag": 1})
+    assert shboost_provenance("123", flagged["values"], source_query, source_query["response"]) is None
 
 
 def test_malformed_success_body_tries_the_equivalent_second_backend(tmp_path):

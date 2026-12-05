@@ -338,3 +338,18 @@ def test_existing_or_linked_download_destination_is_refused_before_any_request(t
     with pytest.raises(ValueError, match="symlink"):
         service.download("https://example.org/release", link)
     assert existing.read_bytes() == b"cached"
+
+
+def test_esa_tap_sync_queries_use_form_post_even_below_the_uri_threshold():
+    from urllib.parse import parse_qsl
+
+    url = (
+        "https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL"
+        "&FORMAT=votable&QUERY=SELECT%20source_id%20FROM%20gaiadr3.gaia_source"
+    )
+    request = transport.archive_request(url, headers={"Accept": "application/xml"})
+    body = dict(parse_qsl(request.data.decode("ascii")))
+    assert request.full_url == "https://gea.esac.esa.int/tap-server/tap/sync"
+    assert body["QUERY"] == "SELECT source_id FROM gaiadr3.gaia_source"
+    assert body["REQUEST"] == "doQuery"
+    assert request.get_header("Content-type") == "application/x-www-form-urlencoded"

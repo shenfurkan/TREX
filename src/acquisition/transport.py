@@ -75,19 +75,21 @@ def request_user_agent(policy):
 
 
 def archive_request(url, *, headers, data=None):
-    """Build a request; long TAP-sync queries use an equivalent form POST.
+    """Build a request; ESA and long TAP-sync queries use an equivalent form POST.
 
-    TAP 1.1 (2019), section 2.1, supports POST for synchronous queries.
-    The 2 KiB switch avoids intermediary URI limits, not a scientific row
-    limit. Preserve the encoded parameters verbatim and leave other GETs
-    and explicit POST bodies unchanged.
+    TAP 1.1 (2019), section 2.1, supports POST for synchronous queries. The
+    2 KiB switch avoids intermediary URI limits; the ESA host always uses POST
+    because its sync service times out on long GET URLs well below that limit.
+    Preserve the encoded parameters verbatim and leave other GETs and explicit
+    POST bodies unchanged.
     """
-    if data is None and len(url) > 2048:
+    if data is None:
         parsed = urlsplit(url)
         parameters = {key.upper(): value for key, value in parse_qs(parsed.query).items()}
         if (parsed.path.rstrip("/").endswith("/sync")
                 and parameters.get("REQUEST", [""])[0].lower() == "doquery"
-                and "QUERY" in parameters):
+                and "QUERY" in parameters
+                and (len(url) > 2048 or (parsed.hostname or "").lower() == "gea.esac.esa.int")):
             data = parsed.query.encode("ascii")
             url = parsed._replace(query="", fragment="").geturl()
             headers = {**headers, "Content-Type": "application/x-www-form-urlencoded"}
