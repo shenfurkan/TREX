@@ -35,7 +35,7 @@ from uuid import uuid4
 import numpy as np
 from astropy.io import fits
 
-from . import transport
+from . import transport, vizier
 from .gaia_crossmatch import DR2_COUNTERPART_RADIUS_MAS, dr2_counterparts, query_gaia_neighborhood
 from .identity import gaia_identifier as _gaia_identifier
 from .storage import write_bytes, write_json
@@ -313,10 +313,17 @@ def retain_galah_rows(output_dir, rows, metadata, associations):
     output_dir = Path(output_dir)
     batches = []
     for entry in metadata.get("response_batches", []):
-        batch = {key: value for key, value in entry.items() if key != "response_path"}
+        batch = {key: value for key, value in entry.items() if key not in ("response_path", "rejected_responses")}
         if "response_path" in entry:
             batch["response"] = _retain_galah_response(
                 output_dir, entry["uri"], entry["retrieved_utc"], entry["bytes"], entry["response_path"])
+        if entry.get("rejected_responses"):
+            batch["rejected_responses"] = [
+                {**_retain_galah_response(output_dir, item["uri"], item["retrieved_utc"],
+                                          item["bytes"], item["response_path"]),
+                 "backend": item["backend"], "reason": item["reason"]}
+                for item in entry["rejected_responses"]
+            ]
         batches.append(batch)
     raw_response = None
     response_path = metadata.get("response_path")
@@ -358,6 +365,19 @@ def _galah_query(dr2):
     return query, url
 
 
+def _galah_mirror_urls(ids):
+    return {backend: vizier.exact_id_url(endpoint, vizier.GALAH, vizier.GALAH_FIELDS, "source_id", ids)
+            for backend, endpoint in vizier.VIZIER_MIRRORS}
+
+
+def _stage_galah_body(body, backend, uri):
+    descriptor, name = tempfile.mkstemp(prefix="galah_dr3_tap_", suffix=".xml")
+    os.close(descriptor)
+    write_bytes(Path(name), body)
+    return {"uri": uri, "backend": backend, "bytes": len(body), "response_path": name,
+            "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+
+
 def _galah_targeted_rows(release, _dr3_ids, dr2_ids):
     """Query every selected DR2 identifier; an unanswered batch stops the GALAH rung."""
     dr2 = list(dict.fromkeys(_gaia_identifier(value) for value in dr2_ids))
@@ -374,36 +394,46 @@ def _galah_targeted_rows(release, _dr3_ids, dr2_ids):
         batches.append(batch)
         body, record, failure = _galah_dr3_tap_response(release, url, query, deadline)
         release.identity["transport"] = batch["transport"] = record
-        if body is None:
-            detail = record.get("async_error") or _failure_detail(failure)
+        failures = record.setdefault("backend_failures", [])
+        routes = {"datacentral": record.get("result_uri", url), **_galah_mirror_urls(ids)}
+        for backend, uri in routes.items():
+            if backend == "datacentral":
+                attempt = {"backend": backend, "uri": uri, "reason": (
+                    record.get("async_error") or _failure_detail(failure))}
+            else:
+                body, attempt, mirror_failure = transport.catalog_attempt(release.service, backend, uri)
+                failure = mirror_failure or failure
+            if body is None:
+                failures.append(attempt)
+                continue
+            try:
+                answered = parse_galah_response(body, uri=uri)
+                _bind_galah_batch_rows(answered, ids, len(rows))
+            except (ValueError, TypeError, KeyError) as exc:
+                failures.append({"backend": backend, "uri": uri, "reason": str(exc)})
+                batch.setdefault("rejected_responses", []).append({
+                    **_stage_galah_body(body, backend, uri), "reason": str(exc),
+                })
+                failure = AcquisitionFailure(backend, "provider", True, 1, str(exc), None, type(exc).__name__)
+            else:
+                break
+        else:
+            detail = "; ".join(f"{item['backend']}: {item['reason']}" for item in failures)
             raise _GalahTargetedQueryError(
                 f"GALAH targeted query did not complete: {record['classification']} after "
                 f"{record['attempts']} attempt(s) in {record['elapsed_seconds']} s "
-                f"(bounded by {record['bounded_by']}; {detail}); stage the official local release "
-                f"from {GALAH_DR3_URL} with its retrieval receipt, or retry the service",
+                f"(bounded by {record['bounded_by']}; {detail})",
                 failure,
             )
-        descriptor, name = tempfile.mkstemp(prefix="galah_dr3_tap_", suffix=".xml")
-        os.close(descriptor)
-        write_bytes(Path(name), body)
-        batch.update(uri=record.get("result_uri", url), bytes=len(body), response_path=name,
-                     retrieved_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
-        try:
-            answered = parse_galah_response(body)
-        except ValueError as exc:
-            record["classification"] = "invalid-answer"
-            failure = AcquisitionFailure("datacentral.org.au", "provider", True, 1, str(exc), None, type(exc).__name__)
-            raise _GalahTargetedQueryError(f"GALAH targeted response is incomplete: {exc}", failure) from exc
-        try:
-            _bind_galah_batch_rows(answered, ids, len(rows))
-        except ValueError:
-            record["classification"] = "invalid-answer"
-            raise
+        batch.update(_stage_galah_body(body, backend, uri))
         rows.extend(answered)
         batch["status"] = "available"
-        if not answered:
-            record["classification"] = "empty-answer"
-    if len(batches) == 1 and "result_uri" not in batches[0]["transport"]:
+        record["answering_backend"] = backend
+        record["answer_classification"] = "answered" if answered else "empty-answer"
+        if backend == "datacentral":
+            record["classification"] = record["answer_classification"]
+    if (len(batches) == 1 and batches[0]["uri"] == batches[0]["query_uri"]
+            and not batches[0].get("rejected_responses")):
         # Preserve the original single-response contract and old retained receipts.
         only = batches[0]
         release.identity.update(url=only["query_uri"], **{
@@ -417,6 +447,9 @@ def _galah_targeted_rows(release, _dr3_ids, dr2_ids):
 def _bind_galah_batch_rows(rows, ids, offset):
     if any(row["dr2_source_id"] not in ids for row in rows):
         raise ValueError("GALAH targeted response contains an unrequested Gaia source")
+    pairs = [(row["dr2_source_id"], row["sobject_id"]) for row in rows]
+    if len(pairs) != len(set(pairs)):
+        raise ValueError("GALAH targeted response contains a duplicate Gaia/GALAH identity pair")
     for row in rows:
         row["row_index_zero_based"] += offset
 
@@ -445,18 +478,21 @@ def replay_galah_batches(batches, read_body):
         if not isinstance(name, str) or Path(name).name != name or not name.endswith(".xml"):
             raise ValueError("GALAH raw batch path must be a filename beside the row artifact")
         body = read_body(name)
+        backend = batch.get("backend", "datacentral")
+        expected_uri = (details.get("result_uri", query_uri) if backend == "datacentral"
+                        else _galah_mirror_urls(ids).get(backend))
         if (body is None or not len(body) == batch["bytes"] == response["bytes"]
-                or response["uri"] != details.get("result_uri", query_uri)
+                or expected_uri is None or response["uri"] != expected_uri
                 or response["retrieved_utc"] != batch["retrieved_utc"]):
             raise ValueError("GALAH raw batch answer does not match its retained binding")
         total_bytes += len(body)
-        answered = parse_galah_response(body)
+        answered = parse_galah_response(body, uri=expected_uri)
         _bind_galah_batch_rows(answered, ids, len(rows))
         rows.extend(answered)
     return rows, seen, total_bytes
 
 
-def parse_galah_response(body):
+def parse_galah_response(body, *, uri=""):
     """Validate Data Central's native TAP columns and DR2 identities.
 
     Returns rows in response order with zero-based response indices. The
@@ -466,23 +502,26 @@ def parse_galah_response(body):
     columns and incomplete TAP responses raise ValueError. No network or cache
     is used during retained replay.
     """
-    parsed = parse_votable_bytes(body)
-    table = parsed["table"]
-    if set(table.colnames) != set(GALAH_DR3_TARGETED_FIELDS):
-        raise ValueError("GALAH targeted response does not contain exactly the required columns")
-    for key in ("sobject_id", "source_id"):
-        dtype = table[key].dtype
-        if dtype.kind != "i" or dtype.itemsize != 8:
-            raise ValueError("GALAH targeted identity columns must be signed 64-bit integers")
-    for key in ("flag_sp", "flag_fe_h"):
-        if table[key].dtype.kind not in "iu":
-            raise ValueError("GALAH targeted quality flags must be integers")
-    for key in ("fe_h", "e_fe_h", "snr_c3_iraf"):
-        if table[key].dtype.kind != "f":
-            raise ValueError("GALAH targeted abundance and S/N columns must be floating point")
+    if vizier.is_asu(uri):
+        rows = vizier.mapped_votable(body, vizier.GALAH, vizier.GALAH_FIELDS)
+    else:
+        parsed = parse_votable_bytes(body)
+        table = parsed["table"]
+        if set(table.colnames) != set(GALAH_DR3_TARGETED_FIELDS):
+            raise ValueError("GALAH targeted response does not contain exactly the required columns")
+        for key in ("sobject_id", "source_id"):
+            dtype = table[key].dtype
+            if dtype.kind != "i" or dtype.itemsize != 8:
+                raise ValueError("GALAH targeted identity columns must be signed 64-bit integers")
+        for key in ("flag_sp", "flag_fe_h"):
+            if table[key].dtype.kind not in "iu":
+                raise ValueError("GALAH targeted quality flags must be integers")
+        for key in ("fe_h", "e_fe_h", "snr_c3_iraf"):
+            if table[key].dtype.kind != "f":
+                raise ValueError("GALAH targeted abundance and S/N columns must be floating point")
+        rows = [dict(zip(table.colnames, row, strict=True)) for row in parsed["data"]]
     result = []
-    for index, values in enumerate(parsed["data"]):
-        item = dict(zip(table.colnames, values))
+    for index, item in enumerate(rows):
         if any(item[key] is None or isinstance(item[key], bool) or not isinstance(item[key], int)
                for key in ("sobject_id", "source_id", "flag_sp", "flag_fe_h")):
             raise ValueError("GALAH targeted response has a missing, noninteger identity or quality flag")
@@ -495,7 +534,7 @@ def parse_galah_response(body):
                     raise ValueError("GALAH targeted response has a nonnumeric abundance or S/N")
                 value = float(value)
             item[key] = value if value is not None and math.isfinite(value) else None
-        item["dr2_source_id"] = str(item.pop("source_id"))
+        item["dr2_source_id"] = _gaia_identifier(item.pop("source_id"))
         item["dr3_source_id"] = None
         item["row_index_zero_based"] = index
         result.append(item)

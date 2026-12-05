@@ -78,12 +78,12 @@ packaged limb-darkening coefficient table. The AstroImageJ importer is
 
 ## Install
 
-TREX 1.0.1 needs Python 3.12 to 3.14:
+TREX supports Python 3.12 to 3.14. In a fresh environment outside the checkout:
 
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install trex==1.0.1
+python -m pip install "trex>=1.0.0"
 python -m pip check
 ```
 
@@ -97,8 +97,24 @@ scientific path.
 
 ## First run
 
+For a prepared real input directory, check admission before starting inference:
+
 ```bash
-python -m trex.run --help
+python -m trex.doctor /path/to/prepared-input
+python -m trex.run /path/to/prepared-input /path/to/new-result --draws 1000000
+```
+
+Use `trex.run` once the doctor reports `inputs.status: ready`. The doctor
+checks the retained inputs without drawing any samples. If it reports a
+blocker, follow the reported `reason` and `next_action` before running again;
+for example, restore the original background file if its binding cannot be
+verified. If archive acquisition is blocked, use a complete retained scene
+or retry the named provider after service recovers. An incomplete scene
+cannot supply a probability.
+
+To check the installation without a prepared scene:
+
+```bash
 python -m trex.example trex-demo
 ```
 
@@ -153,7 +169,9 @@ A completed run has `status: ok` in `summary.json`. If the evidence is missing,
 insufficient or has not converged, TREX records `failure.json` with a deferred
 status and no FPP or NFPP instead of reporting a number, when a new output can
 be published; an existing output is left untouched, and a checkpoint pause
-leaves no output. A non-`ok` `TrexResult` returned by `run_trex_vetting` is not
+leaves no output. Read the `failure.json` diagnosis before starting a new
+attempt, or resume a pause with the same prepared inputs, settings, and
+checkpoint directory. A non-`ok` `TrexResult` returned by `run_trex_vetting` is not
 written by the command: the target API records it as a failure, so a non-`ok`
 status is not a successful probability. A deferral is a statement about
 convergence, not a probability of zero. A small FPP is not a detection, a

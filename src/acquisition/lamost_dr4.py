@@ -12,11 +12,12 @@ from astropy.coordinates import SkyCoord
 from .gaia_sources import GAIA_DR3_REFERENCE_EPOCH_JYEAR, gaia_position_at_epoch
 from .identity import gaia_identifier
 from .storage import write_bytes, write_json
-from .transport import AcquisitionError
+from .transport import AcquisitionError, catalog_attempt
+from .vizier import CDS_HOST, VIZIER_MIRRORS
 from .votable import parse_votable_bytes
 
 CATALOG = "V/153/stellar4"
-_HOSTS = ("vizier.cfa.harvard.edu", "vizier.cds.unistra.fr")
+_ROUTES = (*VIZIER_MIRRORS, ("vizier-cds", f"https://{CDS_HOST}/viz-bin/votable"))
 _FIELDS = ("ObsID", "RA1deg", "DE1deg", "FiberType", "n_offset", "snrg", "snri", "[Fe/H]", "e_[Fe/H]")
 # The query must cover the match and ambiguity apertures, including frame and rounding offsets.
 _CONE_ARCSEC = 5.0
@@ -59,13 +60,11 @@ def read_lamost_dr4(body, target, neighbors, *, response_name):
         document = ElementTree.fromstring(body)
     except ElementTree.ParseError as exc:
         raise ValueError("LAMOST DR4 response is not a VOTable") from exc
-    if [table.get("name") for table in document.findall(".//{*}TABLE")] != [CATALOG]:
-        raise ValueError(f"expected the original LAMOST DR4 AFGK table {CATALOG}")
     info = {item.get("name"): item.get("value") for item in document.findall("./{*}INFO")}
     uri = info.get("request") or ""
     endpoint = urlsplit(uri)
     params = parse_qs(endpoint.query)
-    if (endpoint.scheme != "https" or endpoint.netloc not in _HOSTS
+    if (endpoint.scheme != "https" or endpoint.hostname not in {urlsplit(route).hostname for _, route in _ROUTES}
             or endpoint.path != "/viz-bin/votable" or params.get("-source") != [CATALOG]
             or params.get("-out.max") != ["unlimited"]):
         raise ValueError("LAMOST DR4 response lacks its full VizieR cone retrieval URL")
@@ -80,7 +79,12 @@ def read_lamost_dr4(body, target, neighbors, *, response_name):
     # The original VizieR execution date is UTC and is published without an offset.
     retrieved = (retrieved.replace(tzinfo=timezone.utc) if retrieved.tzinfo is None else
                  retrieved.astimezone(timezone.utc)).isoformat().replace("+00:00", "Z")
-    result = parse_votable_bytes(body, require_query_status=False)
+    result = parse_votable_bytes(body, require_query_status=False, empty_table_name=CATALOG)
+    if result["table_name"] != CATALOG:
+        raise ValueError(f"expected the original LAMOST DR4 AFGK table {CATALOG}")
+    metadata = {"source_id": source_id, "uri": uri, "retrieved_utc": retrieved, "response": response_name}
+    if result["table"] is None:
+        return {**metadata, "status": "no-association", "reason": "no LAMOST DR4 row within 1 arcsec"}
     columns = result["table"].colnames
     if not set(_FIELDS) <= set(columns):
         raise ValueError("LAMOST DR4 response lacks native identity, quality or [Fe/H] columns")
@@ -90,7 +94,6 @@ def read_lamost_dr4(body, target, neighbors, *, response_name):
         position = _coordinate(row["RA1deg"], row["DE1deg"], "fk5")
         if center.separation(position).arcsec <= _MATCH_ARCSEC:
             matches.append((row, position))
-    metadata = {"source_id": source_id, "uri": uri, "retrieved_utc": retrieved, "response": response_name}
     if not matches:
         return {**metadata, "status": "no-association", "reason": "no LAMOST DR4 row within 1 arcsec"}
     if len(matches) != 1:
@@ -132,38 +135,49 @@ def acquire_lamost_dr4(output_dir, transport, target, neighbors, *, retained_res
     center = _target_j2000(target)
     output = Path(output_dir)
     stem = f"lamost_dr4_{uuid4().hex}"
-    response = f"{stem}.vot"
     parameters = {"-source": CATALOG, "-c": f"{center.ra.deg} {center.dec.deg}", "-c.rs": str(_CONE_ARCSEC),
                   "-out.all": "1", "-out.max": "unlimited"}
-    uri = f"https://{_HOSTS[0]}/viz-bin/votable?" + urlencode(parameters, quote_via=quote)
     record = {"status": "unavailable", "source_id": gaia_identifier(target["source_id"])}
     failure = None
     if retained_response is None:
-        record["requested_uri"] = uri
-        before = len(transport.transport_failures)
-        try:
-            body = transport.get_bytes(uri, "application/x-votable+xml")
-        except AcquisitionError as exc:  # The transport can explicitly refuse the request.
-            body = None
-            record["reason"] = str(exc)
-        if body is None:
-            record.setdefault("reason", "LAMOST DR4 provider returned no response")
-            if len(transport.transport_failures) > before:
-                failure = transport.transport_failures[-1]
+        failures = record["backend_failures"] = []
+        for backend, endpoint in _ROUTES:
+            uri = endpoint + "?" + urlencode(parameters, quote_via=quote)
+            try:
+                body, attempt, route_failure = catalog_attempt(transport, backend, uri, "application/x-votable+xml")
+            except AcquisitionError as exc:
+                # A local policy refusal applies to the whole acquisition.
+                record["reason"] = str(exc)
+                break
+            if body is not None:
+                response = f"{stem}_{backend}.vot"
+                write_bytes(output / response, body)
+                try:
+                    record.update(read_lamost_dr4(body, target, neighbors, response_name=response), backend=backend)
+                except ValueError as exc:
+                    attempt.update(status="unavailable", reason=str(exc), response=response)
+                else:
+                    failure = None
+                    break
+            failure = route_failure or failure
+            failures.append(attempt)
+        else:
+            record["reason"] = "; ".join(f"{item['backend']}: {item['reason']}" for item in failures)
+            if failure is not None:
                 record["network_failure"] = failure.to_manifest()
     else:
         try:
             body = Path(retained_response).read_bytes()
         except OSError as exc:
-            body = None
             record["reason"] = f"cannot read the retained LAMOST DR4 response: {exc}"
-    if body is not None:
-        write_bytes(output / response, body)
-        record["response"] = response
-        try:
-            record.update(read_lamost_dr4(body, target, neighbors, response_name=response))
-        except ValueError as exc:
-            record["reason"] = str(exc)
+        else:
+            response = f"{stem}.vot"
+            write_bytes(output / response, body)
+            record["response"] = response
+            try:
+                record.update(read_lamost_dr4(body, target, neighbors, response_name=response))
+            except ValueError as exc:
+                record["reason"] = str(exc)
     record["record_path"] = f"{stem}.json"
     write_json(output / record["record_path"], record)
     return record, failure

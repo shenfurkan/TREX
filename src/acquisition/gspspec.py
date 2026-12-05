@@ -11,7 +11,10 @@ from trex.runtime.logging import host_logger
 
 from .gaia_release import gaia_table
 from .identity import gaia_identifier
+from .neighbor_tables import neighbor_backends
 from .storage import write_bytes
+from .transport import catalog_attempt
+from . import vizier
 from .votable import parse_votable_bytes
 
 GSP_SPEC_TABLE = gaia_table("astrophysical_parameters")
@@ -40,9 +43,15 @@ GSP_SPEC_FLAG_LIMITS = (
 )
 
 
-def parse_gspspec_table(body: bytes) -> list[dict[str, Any]]:
+def parse_gspspec_table(body: bytes, *, uri="") -> list[dict[str, Any]]:
     """Read every GSP-Spec row from a complete VOTable."""
     try:
+        if vizier.is_asu(uri):
+            rows = vizier.mapped_votable(body, vizier.GAIA_AP,
+                                         {name: vizier.GAIA_AP_FIELDS[name] for name in GSP_SPEC_COLUMNS})
+            for row in rows:
+                row["source_id"] = gaia_identifier(row["source_id"])
+            return rows
         parsed = parse_votable_bytes(body)
     except Exception as exc:
         host_logger(__name__).warning("GSP-Spec response was not a complete VOTable: %s", exc)
@@ -57,10 +66,10 @@ def parse_gspspec_table(body: bytes) -> list[dict[str, Any]]:
     return rows
 
 
-def parse_gspspec(body: bytes, source_ids: list[str]) -> list[dict[str, Any]]:
+def parse_gspspec(body: bytes, source_ids: list[str], *, uri="") -> list[dict[str, Any]]:
     """Read exact-source GSP-Spec rows; reject unrequested or repeated identities."""
     requested = {gaia_identifier(value) for value in source_ids}
-    rows = parse_gspspec_table(body)
+    rows = parse_gspspec_table(body, uri=uri)
     if any(row["source_id"] not in requested for row in rows):
         raise ValueError("GSP-Spec response contains an unrequested Gaia source")
     if len({row["source_id"] for row in rows}) != len(rows):
@@ -68,10 +77,12 @@ def parse_gspspec(body: bytes, source_ids: list[str]) -> list[dict[str, Any]]:
     return rows
 
 
-def fetch_gspspec(output_dir: Path, service: Any, source_ids: list[str]):
+def fetch_gspspec(output_dir: Path, service: Any, source_ids: list[str], *, cone=None):
     """Retain every completed exact-source response; failure is never an empty result."""
     output_dir = Path(output_dir)
     ids = [gaia_identifier(value) for value in source_ids]
+    if len(ids) != len(set(ids)):
+        raise ValueError("GSP-Spec source identities must be unique")
     record = {"table": GSP_SPEC_TABLE, "columns": list(GSP_SPEC_COLUMNS),
               "status": "available" if ids else "not-needed", "responses": [], "source_queries": {}}
     if not ids:
@@ -85,38 +96,41 @@ def fetch_gspspec(output_dir: Path, service: Any, source_ids: list[str]):
         )
         arguments = urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query})
         chunk_rows, failure = None, None
-        for mirror, backend in enumerate((service.ESA_GAIA_TAP_URL, service.AIP_GAIA_TAP_URL)):
-            url = backend + "?" + arguments
-            before = len(service.transport_failures)
-            body = service._http_get_bytes(url, "application/xml")
+        for mirror, (backend, endpoint) in enumerate(neighbor_backends(service, GSP_SPEC_TABLE, cone=cone)):
+            url = (vizier.exact_id_url(endpoint, vizier.GAIA_AP,
+                                       {name: vizier.GAIA_AP_FIELDS[name] for name in GSP_SPEC_COLUMNS},
+                                        "source_id", chunk, cone=cone)
+                   if vizier.is_asu(endpoint) else endpoint + "?" + arguments)
+            body, attempt, attempt_failure = catalog_attempt(service, backend, url)
             if body is not None:
                 retrieved_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 suffix = "" if mirror == 0 else f"_mirror{mirror}"
                 name = f"gspspec_{retrieval_id}_part{index:02d}{suffix}.xml"
                 write_bytes(output_dir / name, body)
-                artifact = {"path": name, "uri": url, "retrieved_utc": retrieved_utc, "chunk": index}
+                artifact = {"path": name, "uri": url, "retrieved_utc": retrieved_utc, "chunk": index,
+                            "backend": backend}
                 record["responses"].append(artifact)
                 try:
-                    chunk_rows = parse_gspspec(body, chunk)
+                    chunk_rows = parse_gspspec(body, chunk, uri=url)
                 except (ValueError, KeyError, TypeError) as exc:
                     record.setdefault("backend_failures", []).append({
                         **artifact, "reason": f"{type(exc).__name__}: {exc}",
                     })
                     continue
                 break
-            if len(service.transport_failures) > before:
-                failure = service.transport_failures[-1]
-                if not failure.retryable:
-                    break
+            failure = attempt_failure or failure
+            record.setdefault("backend_failures", []).append({**attempt, "chunk": index})
         if chunk_rows is None:
-            record.update(status="unavailable", reason=f"GSP-Spec query failed for batch {index}")
+            details = "; ".join(f"{item['backend']}: {item['reason']}" for item in record["backend_failures"]
+                                if item["chunk"] == index)
+            record.update(status="unavailable", reason=f"GSP-Spec query failed for batch {index}: {details}")
             if failure is not None:
                 record["network_failure"] = failure.to_manifest()
             return record, None, failure
         rows.extend(chunk_rows)
         for source_id in chunk:
             record["source_queries"][source_id] = {
-                "uri": url, "retrieved_utc": retrieved_utc, "chunk": index,
+                "uri": url, "retrieved_utc": retrieved_utc, "chunk": index, "backend": backend,
                 "response": artifact["path"],
             }
     record["row_count"] = len(rows)

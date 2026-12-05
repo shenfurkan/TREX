@@ -73,7 +73,7 @@ def test_overflow_refuses_the_result_but_retains_response(tmp_path):
     assert next(tmp_path.glob("gaia_cone_*.xml")).read_bytes() == body
 
 
-def test_access_denial_does_not_fall_through_to_another_backend(tmp_path):
+def test_access_denial_defers_after_all_same_release_hosts_fail(tmp_path):
     calls = []
     service = _transport(None)
 
@@ -86,7 +86,11 @@ def test_access_denial_does_not_fall_through_to_another_backend(tmp_path):
     service._http_get_bytes = denied
     with pytest.raises(AcquisitionError) as exc:
         fetch_gaia_sources(1.0, 2.0, 60.0, tmp_path, service)
-    assert len(calls) == 1 and not exc.value.retryable and exc.value.network_failure.http_status == 403
+    assert len(calls) == 5 and not exc.value.retryable and exc.value.network_failure.http_status == 403
+    record = json.loads((tmp_path / "gaia_cone_query.json").read_text())
+    assert [item["backend"] for item in record["failures"]] == [
+        "esa-tap", "vizier-cfa", "vizier-idia", "gaia-aip", "gaia-ari",
+    ]
 
 
 def test_proper_motion_moves_at_declared_epoch_and_requires_both_components():
@@ -195,16 +199,19 @@ def test_boolean_gaia_values_are_not_numeric_measurements():
 
 
 def test_a_malformed_first_body_tries_the_second_mirror(tmp_path):
-    bodies = [b"<html>truncated</html>", _response()]
     calls = []
 
     def retrieve(url, accept):
         calls.append(url)
-        return bodies.pop(0)
+        if url.startswith("https://esa.example/"):
+            return b"<html>truncated</html>"
+        if url.startswith("https://aip.example/"):
+            return _response()
+        return None
 
     service = _transport(retrieve)
     rows, record = fetch_gaia_sources(1.0, 2.0, 60.0, tmp_path, service)
-    assert len(calls) == 2 and calls[0].startswith("https://esa.example/") and calls[1].startswith("https://aip.example/")
+    assert len(calls) == 4 and calls[0].startswith("https://esa.example/") and calls[-1].startswith("https://aip.example/")
     assert rows[0]["source_id"] == "9000000000000000001" and record["status"] == "available"
     names = [item["path"] for item in record["responses"]]
     assert names[0].endswith("_00.xml") and names[1].endswith("_01.xml")
@@ -212,13 +219,13 @@ def test_a_malformed_first_body_tries_the_second_mirror(tmp_path):
     assert (tmp_path / "gaia_cone_query.json").is_file()
 
 
-def test_two_malformed_bodies_are_a_retryable_provider_failure(tmp_path):
+def test_malformed_bodies_on_all_hosts_are_a_retryable_provider_failure(tmp_path):
     service = _transport(lambda *_: b"<html>truncated</html>")
     with pytest.raises(AcquisitionError, match="incomplete or invalid") as raised:
         fetch_gaia_sources(1.0, 2.0, 60.0, tmp_path, service)
     assert raised.value.retryable
     record = json.loads((tmp_path / "gaia_cone_query.json").read_text())
-    assert record["status"] == "unavailable" and len(record["responses"]) == 2
+    assert record["status"] == "unavailable" and len(record["responses"]) == 5
 
 
 def test_an_unexpected_row_parser_defect_is_not_a_retryable_provider_failure(tmp_path, monkeypatch):

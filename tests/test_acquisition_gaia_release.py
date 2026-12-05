@@ -39,7 +39,8 @@ class _Service:
         return None
 
     def queries(self):
-        return [parse_qs(urlsplit(url).query)["QUERY"][0] for url in self.urls]
+        parameters = [parse_qs(urlsplit(url).query) for url in self.urls]
+        return [query["QUERY"][0] for query in parameters if "QUERY" in query]
 
 
 def test_roles_resolve_to_the_reviewed_dr3_tables():

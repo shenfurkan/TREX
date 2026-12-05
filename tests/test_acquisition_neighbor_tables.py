@@ -25,7 +25,7 @@ def test_neighbor_table_retains_complete_votable(tmp_path):
     assert response["uri"].startswith("https://") and response["retrieved_utc"].endswith("Z")
 
 
-def test_neighbor_table_access_denial_never_falls_through(tmp_path, monkeypatch):
+def test_neighbor_table_access_denial_defers_after_both_hosts_fail(tmp_path, monkeypatch):
     calls = []
 
     def denied(request, timeout):
@@ -38,7 +38,8 @@ def test_neighbor_table_access_denial_never_falls_through(tmp_path, monkeypatch)
         tmp_path, service, table="gaia.table", columns=("source_id",), source_ids=["123"],
         response_name="response.xml", backends=(("esa", "https://esa.example/tap"),
                                                   ("aip", "https://aip.example/tap")))
-    assert len(calls) == 1 and record["status"] == "unavailable" and rows is None
+    assert len(calls) == 2 and record["status"] == "unavailable" and rows is None
+    assert record["failed_backends"] == ["esa", "aip"]
     assert failure.http_status == 403 and not failure.retryable
 
 

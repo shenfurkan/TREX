@@ -43,13 +43,12 @@ def apogee_provenance(source_id: str, selected: Mapping[str, Any], query: Mappin
     }
 
 
-def galah_provenance(source_id: str, selected: Mapping[str, Any], query: Mapping[str, Any],
-                     artifact: Mapping[str, Any]):
+def galah_provenance(source_id: str, selected: Mapping[str, Any], artifact: Mapping[str, Any]):
     row = selected["row"]
     release = artifact["release"]
-    if release.get("row_space") in ("votable_response", "votable_batches"):
-        response = next(item for item in query["forward"]["responses"]
-                        if source_id in item["source_ids"] and item.get("status", "available") == "available")
+    if release.get("row_space") == "votable_batches":
+        response = next(batch["response"] for batch in artifact["batches"]
+                        if row["dr2_source_id"] in batch["source_ids"] and batch["status"] == "available")
         uri, retrieved = response["uri"], response["retrieved_utc"]
     else:
         uri, retrieved = release["url"], release["retrieved_utc"]
@@ -173,7 +172,7 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
         for source_id, selected in associations.items():
             if selected["status"] == "available":
                 measured[source_id] = {
-                    "provenance": galah_provenance(source_id, selected, galah_record, artifact)}
+                    "provenance": galah_provenance(source_id, selected, artifact)}
             else:
                 galah_record["source_reasons"][source_id] = selected["reason"]
         remaining = [value for value in source_ids if value not in measured]
@@ -198,7 +197,7 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
     return queries, measured, None
 
 
-def acquire_high_rungs(output_dir, cache_dir, service, source_ids):
+def acquire_high_rungs(output_dir, cache_dir, service, source_ids, *, cone=None):
     """Acquire APOGEE, GALAH and GSP-Spec without a pipeline workspace."""
     from .apogee_dr17 import fetch_apogee_dr17
     from .galah_dr3 import fetch_galah_gaia_neighborhood, galah_dr3_rows, galah_shared_release, retain_galah_rows
@@ -211,12 +210,12 @@ def acquire_high_rungs(output_dir, cache_dir, service, source_ids):
         fetch_crossmatch=lambda ids: fetch_galah_gaia_neighborhood(output_dir, service, ids),
         read_galah=galah_dr3_rows,
         retain_galah=lambda rows, identity, associations: retain_galah_rows(output_dir, rows, identity, associations),
-        fetch_gspspec=lambda ids: fetch_gspspec(output_dir, service, ids),
+        fetch_gspspec=lambda ids: fetch_gspspec(output_dir, service, ids, cone=cone),
     )
 
 
 def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=None, neighbors=(),
-                        target_metallicity=None, lamost_response=None):
+                         target_metallicity=None, lamost_response=None, cone=None):
     """Acquire raw-bound composition, using LAMOST before SHBoost for a Gaia target.
 
     An admissible supplied measurement or explicit original response resolves the
@@ -231,14 +230,17 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
 
     from .host_distributions import shboost_target_values
     from .lamost_dr4 import acquire_lamost_dr4
-    from .neighbor_tables import SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, fetch_neighbor_table
+    from .neighbor_tables import SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, fetch_neighbor_table, neighbor_backends
     from .storage import write_json
+    from .vizier import gaia_field_cone
 
     output = Path(output_dir)
     ids = [gaia_identifier(value) for value in source_ids]
     if len(ids) != len(set(ids)):
         raise ValueError("metallicity source identities must be unique")
     target_id = gaia_identifier(target.get("source_id")) if target is not None else None
+    if cone is None and target is not None:
+        cone = gaia_field_cone(target, neighbors)
     if target_id is not None and target_id not in ids:
         raise ValueError("target must be among the metallicity source identities")
     if target is None and (target_metallicity is not None or lamost_response is not None):
@@ -271,7 +273,7 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
     queries = {}
     failure = None
     if unresolved:
-        queries, high_rungs, failure = acquire_high_rungs(output, Path(cache_dir), service, unresolved)
+        queries, high_rungs, failure = acquire_high_rungs(output, Path(cache_dir), service, unresolved, cone=cone)
         measured.update(high_rungs)
     result["queries"] = queries
     if failure is not None or any(record.get("status") == "unavailable" for record in queries.values()):
@@ -299,14 +301,17 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
         return result
     shboost_query, rows, failure = fetch_neighbor_table(
         output, service, table=SHBOOST_TABLE, columns=SHBOOST_TARGET_COLUMNS, source_ids=remaining,
-        response_name=f"metallicity_shboost_{uuid4().hex}.xml", backends=(("gaia-aip", service.AIP_GAIA_TAP_URL),))
+        response_name=f"metallicity_shboost_{uuid4().hex}.xml",
+        backends=neighbor_backends(service, SHBOOST_TABLE, cone=cone), cone=cone)
     result["shboost"] = shboost_query
     if rows is None:
         result["status"] = "unavailable"
         if failure is not None:
             result["network_failure"] = failure.to_manifest()
         write_json(output / record_name, result)
-        error = AcquisitionError("SHBoost metallicity query unavailable", retryable=bool(failure and failure.retryable))
+        error = AcquisitionError(
+            f"SHBoost metallicity query unavailable: {shboost_query['reason']}; record: {output / record_name}",
+            retryable=bool(failure and failure.retryable))
         error.network_failure = failure
         raise error
     by_id = {gaia_identifier(row["source_id"]): row for row in rows}

@@ -78,7 +78,7 @@ def test_explicit_download_failure_preserves_only_its_own_transport_diagnostic(t
     assert not list(tmp_path.iterdir())
 
 
-def test_targeted_service_failure_stops_the_real_metallicity_consumer_without_fallback(
+def test_targeted_service_failure_stops_the_ladder_after_both_mirrors_fail(
         tmp_path, _zeroed_galah_backoff):
     from trex.acquisition.apogee_dr17 import APOGEE_DR17_COLUMNS
     from trex.acquisition.metallicity import acquire_metallicity
@@ -99,6 +99,8 @@ def test_targeted_service_failure_stops_the_real_metallicity_consumer_without_fa
         if url.startswith(GALAH_DR3_TAP_URL):
             service.transport_failures.append(failure)
             return None
+        if "/viz-bin/votable" in url:
+            return None
         return _crossmatch_response([(888, 999, 0.1, 0.01, True)])
 
     service = SimpleNamespace(_http_get_bytes=retrieve, transport_failures=[],
@@ -107,7 +109,7 @@ def test_targeted_service_failure_stops_the_real_metallicity_consumer_without_fa
     with pytest.raises(AcquisitionError, match="higher-priority.*connect_timeout") as exc:
         acquire_metallicity(tmp_path / "out", tmp_path / "cache", service, ["888"])
     galah_calls = [url for url, _accept in calls if url.startswith(GALAH_DR3_TAP_URL)]
-    assert len(galah_calls) == 3 and len(calls) == 7 and exc.value.retryable
+    assert len(galah_calls) == 3 and len(calls) == 9 and exc.value.retryable
     assert _zeroed_galah_backoff == [2.0, 4.0]
     assert exc.value.network_failure is failure
     [record_path] = (tmp_path / "out").glob("metallicity_query_*.json")
@@ -119,6 +121,9 @@ def test_targeted_service_failure_stops_the_real_metallicity_consumer_without_fa
     assert transport_record["attempts"] == 3 and transport_record["bounded_by"] == "attempts"
     assert transport_record["budget_seconds"] == GALAH_DR3_TAP_BUDGET_SECONDS
     assert transport_record["last_failure"]["category"] == "connect_timeout"
+    assert [item["backend"] for item in transport_record["backend_failures"]] == [
+        "datacentral", "vizier-cfa", "vizier-idia",
+    ]
     assert record["queries"]["apogee"]["row_count"] == 0
     # The outage defers the ladder; it is never answered by a lower rung.
     assert "gspspec" not in record["queries"] and "shboost" not in record
@@ -325,6 +330,10 @@ def test_read_timeout_uses_uws_and_retains_batch_outcomes(tmp_path, monkeypatch,
     running = False
 
     def sync(request, *, timeout):
+        if "/viz-bin/votable" in request.full_url:
+            from urllib.error import HTTPError
+
+            raise HTTPError(request.full_url, 503, "unavailable", {}, None)
         if parse_qs(urlsplit(request.full_url).query)["QUERY"][0].endswith("IN (81)"):
             class TimedOut(BytesIO):
                 headers = {}
@@ -443,7 +452,7 @@ def test_slow_outage_stops_at_the_wall_budget_before_the_attempt_bound(tmp_path,
     with pytest.raises(ValueError, match="outage.*bounded by budget") as exc:
         galah_dr3_rows(release, [], ["456"])
     record = identity["transport"]
-    assert calls == [0.0, 6.0] and record["attempts"] == 2
+    assert calls == [0.0, 6.0, 12.0, 18.0] and record["attempts"] == 2
     assert record["bounded_by"] == "budget" and record["classification"] == "outage"
     assert record["elapsed_seconds"] == 12.0 and record["budget_seconds"] == 10.0
     assert exc.value.network_failure is failure
@@ -473,7 +482,8 @@ def test_rejected_or_untrusted_request_is_not_retried(
     with pytest.raises(ValueError, match=expected) as exc:
         galah_dr3_rows(release, [], ["456"])
     record = identity["transport"]
-    assert len(calls) == 1 and record["classification"] == expected
+    assert len(calls) == 3 and record["classification"] == expected
+    assert sum(url.startswith(GALAH_DR3_TAP_URL) for url in calls) == 1
     assert record["attempts"] == 1 and record["bounded_by"] == "classification"
     assert record["last_failure"]["retryable"] is False
     assert exc.value.network_failure is failure and _zeroed_galah_backoff == []
@@ -592,13 +602,11 @@ def test_targeted_service_refuses_malformed_or_unrequested_responses(tmp_path, b
     release, identity = galah_shared_release(tmp_path, service)
     with pytest.raises(ValueError, match=message) as exc:
         galah_dr3_rows(release, ["123"], ["456"])
-    if message == "unrequested":
-        assert not hasattr(exc.value, "network_failure")
-    else:
-        assert exc.value.network_failure.retryable
+    assert exc.value.network_failure.retryable
     retained = retain_galah_rows(tmp_path, None, identity, {})["batches"][0]
     assert retained["status"] == "unavailable"
-    assert (tmp_path / retained["response"]["path"]).read_bytes() == body
+    assert [entry["backend"] for entry in retained["rejected_responses"]] == ["datacentral", "vizier-cfa", "vizier-idia"]
+    assert all((tmp_path / entry["path"]).read_bytes() == body for entry in retained["rejected_responses"])
 
 
 def test_targeted_service_reaches_the_real_consumer_with_a_bound_raw_response(tmp_path):
@@ -699,12 +707,12 @@ def test_galah_crossmatch_forward_failure_keeps_direction_backend_and_cause(tmp_
                               ESA_GAIA_TAP_URL="https://esa.example/tap", AIP_GAIA_TAP_URL="https://aip.example/tap")
     record, forward, reverse, failure = fetch_galah_gaia_neighborhood(tmp_path, service, ["123"])
     assert forward is None and reverse is None and failure is service.transport_failures[-1]
-    assert record["failed_direction"] == "forward" and record["backend"] == "aip.example"
+    assert record["failed_direction"] == "forward" and record["backend"] == "gaia.ari.uni-heidelberg.de"
     assert "forward Gaia DR3-to-DR2 neighbourhood unavailable" in record["reason"]
     assert "connect_timeout" in record["reason"] and "aip.example timeout" in record["reason"]
     assert record["forward"]["responses"] == []
     assert record["forward"]["network_failure"]["category"] == "connect_timeout"
-    assert record["forward"]["network_failure"]["endpoint"] == "aip.example"
+    assert record["forward"]["network_failure"]["endpoint"] == "gaia.ari.uni-heidelberg.de"
 
 
 def test_galah_crossmatch_reverse_failure_keeps_direction_after_a_valid_forward(tmp_path):
@@ -726,7 +734,7 @@ def test_galah_crossmatch_reverse_failure_keeps_direction_after_a_valid_forward(
     assert record["forward"]["status"] == "available"
     artifact = record["forward"]["responses"][0]
     assert artifact["status"] == "available" and (tmp_path / artifact["path"]).is_file(), record
-    assert record["failed_direction"] == "reverse" and record["backend"] == "aip.example"
+    assert record["failed_direction"] == "reverse" and record["backend"] == "gaia.ari.uni-heidelberg.de"
     assert "reverse Gaia DR2-to-DR3 neighbourhood unavailable" in record["reason"]
     assert "read_timeout" in record["reason"]
 
@@ -758,7 +766,7 @@ def test_gaia_neighbourhood_failure_reaches_the_metallicity_refusal(tmp_path):
     [record_path] = (tmp_path / "out").glob("metallicity_query_*.json")
     galah = json.loads(record_path.read_text())["queries"]["galah"]
     assert galah["status"] == "unavailable" and galah["failed_direction"] == "forward"
-    assert galah["backend"] == "aip.example" and "connect_timeout" in galah["reason"]
+    assert galah["backend"] == "gaia.ari.uni-heidelberg.de" and "connect_timeout" in galah["reason"]
     assert "gspspec" not in json.loads(record_path.read_text())["queries"]
 
 

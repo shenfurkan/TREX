@@ -1,12 +1,14 @@
 """Parse complete TAP responses without losing native catalogue identifiers."""
 
 from io import BytesIO
+from xml.etree import ElementTree
 
 import numpy as np
 from astropy.io.votable import parse
 
 
-def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True) -> dict:
+def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True,
+                        empty_table_name: str | None = None) -> dict:
     """Return the single complete result table of a VOTable response.
 
     Raises ``ValueError`` for a non-``OK`` (or, when ``require_query_status``,
@@ -44,6 +46,13 @@ def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True) 
         raise ValueError("archive returned an error, overflow or schema warning: " + "; ".join(problems))
 
     tables = list(document.iter_tables())
+    # An ASU reply without a TABLE is only evidence of absence when the
+    # response explicitly identifies the requested resource and reports zero.
+    if not tables and empty_table_name is not None:
+        for resource in document.resources:
+            if (resource.name == empty_table_name
+                    and [info.value for info in resource.infos if info.name == "matches"] == ["0"]):
+                return {"data": [], "table": None, "table_name": empty_table_name}
     if len(tables) != 1:
         raise ValueError(f"archive response must contain exactly one result table, got {len(tables)}")
     element = tables[0]
@@ -57,6 +66,12 @@ def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True) 
         # VizieR reports its own match count; a smaller table means a truncated response.
         if info.name == "matches" and int(info.value) != len(rows):
             raise ValueError(f"VizieR reports {int(info.value)} matching rows but the response has {len(rows)}")
+    if (empty_table_name is not None and not rows
+            and not any(info.name == "matches" and info.value == "0" for info in infos)):
+        # A metadata-only ASU reply can describe a real table without running the query.
+        raw_table = ElementTree.fromstring(raw_bytes).find(".//{*}TABLE")
+        if raw_table is None or raw_table.find("{*}DATA") is None:
+            raise ValueError(f"VizieR {empty_table_name} did not return data or report zero matches")
 
     names = [field.name for field in element.fields]
     if len(set(names)) != len(names):
@@ -67,6 +82,7 @@ def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True) 
     return {
         "data": rows,
         "table": element.to_table(use_names_over_ids=True),
+        "table_name": element.name,
         "field_refs": {field.name: field.ref for field in element.fields},
         "coordinate_systems": {
             system.ID: {"system": system.system, "epoch": system.epoch}

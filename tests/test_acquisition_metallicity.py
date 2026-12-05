@@ -49,7 +49,7 @@ def test_standalone_metallicity_queries_shboost_only_for_unresolved_sources(tmp_
     from trex.acquisition import metallicity, neighbor_tables
 
     higher = {"123": {"provenance": {"source": "apogee-dr17"}}}
-    monkeypatch.setattr(metallicity, "acquire_high_rungs", lambda *_: ({}, higher, None))
+    monkeypatch.setattr(metallicity, "acquire_high_rungs", lambda *_, **_kwargs: ({}, higher, None))
     row = {"source_id": "456", "xgbdist_met_mean": 0.2, "xgbdist_met_std": 0.1,
            "xgbdist_logg_mean": 4.0, "xgb_inputflag": "XP5pGBPRPJHKsW1W2W3W4", "xgb_met_outputflag": "0"}
 
@@ -71,7 +71,8 @@ def test_high_priority_outage_never_falls_through_to_shboost(tmp_path, monkeypat
     from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
 
     failure = AcquisitionFailure("example.org", "http_status", False, 1, "HTTP 403", 403, "HTTPError")
-    monkeypatch.setattr(metallicity, "acquire_high_rungs", lambda *_: ({"apogee": {"status": "unavailable"}}, {}, failure))
+    monkeypatch.setattr(metallicity, "acquire_high_rungs",
+                        lambda *_, **_kwargs: ({"apogee": {"status": "unavailable"}}, {}, failure))
     monkeypatch.setattr(neighbor_tables, "fetch_neighbor_table", lambda *_args, **_kwargs: pytest.fail("unexpected fallback"))
     with pytest.raises(AcquisitionError, match="higher-priority") as exc:
         acquire_metallicity(tmp_path / "out", tmp_path / "cache", object(), ["123"])
@@ -163,7 +164,7 @@ def test_every_measured_source_needs_no_shboost_query(tmp_path, monkeypatch):
     from trex.acquisition import metallicity, neighbor_tables
 
     measured = {"123": {"provenance": {"source": "apogee-dr17"}}}
-    monkeypatch.setattr(metallicity, "acquire_high_rungs", lambda *_: ({}, measured, None))
+    monkeypatch.setattr(metallicity, "acquire_high_rungs", lambda *_, **_kwargs: ({}, measured, None))
     monkeypatch.setattr(neighbor_tables, "fetch_neighbor_table", lambda *_args, **_kwargs: pytest.fail("unexpected SHBoost query"))
     result = acquire_metallicity(tmp_path / "out", tmp_path / "cache", object(), ["123"])
     assert result["status"] == "available" and result["shboost"] == {"status": "not-needed"}

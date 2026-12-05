@@ -9,8 +9,8 @@ else:
 
     _showwarning = warnings.showwarning
     try:
-        from trex.app.doctor import group_failures, inspect_inputs, main as main, probe_mast
+        from trex.app.doctor import group_failures, inspect_inputs, main as main, probe_catalogs, probe_mast
     finally:
         warnings.showwarning = _showwarning
 
-    __all__ = ["group_failures", "inspect_inputs", "probe_mast"]
+    __all__ = ["group_failures", "inspect_inputs", "probe_catalogs", "probe_mast"]

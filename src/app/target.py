@@ -310,7 +310,8 @@ class target:
     @classmethod
     def from_tic(cls, ID, sectors, *, output_dir, depth_ppm, cache_dir=None, policy=None,
                  search_radius_arcsec=60.0, trilegal_population=None,
-                 contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None, **binding):
+                 contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None,
+                 aperture_tpfs=None, target_coordinates=None, **binding):
         """Acquire the scene for TIC ``ID`` from public archives, then bind it.
 
         Every archive response is retained under the new ``output_dir`` (see
@@ -326,6 +327,8 @@ class target:
         binds unresolved companions.
         ``target_metallicity`` supplies an admissible composition record;
         otherwise TREX acquires it, optionally replaying ``lamost_response``.
+        An embedding caller can bind the original SPOC aperture FITS per sector
+        and its ICRS target position (degrees, declared Julian year).
         """
         from trex.acquisition.scene import acquire_target_scene
 
@@ -333,7 +336,8 @@ class target:
                                      cache_dir=cache_dir, policy=policy, search_radius_arcsec=search_radius_arcsec,
                                      trilegal_population=trilegal_population,
                                      contrast_curve=contrast_curve, contrast_band=contrast_band,
-                                     target_metallicity=target_metallicity, lamost_response=lamost_response)
+                                     target_metallicity=target_metallicity, lamost_response=lamost_response,
+                                     aperture_tpfs=aperture_tpfs, target_coordinates=target_coordinates)
         # The acquired scene already carries the curve, and scene_acquisition.json states it.
         return cls.from_scene(scene, depth_ppm=depth_ppm, **binding)
 

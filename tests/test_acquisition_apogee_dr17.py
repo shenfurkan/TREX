@@ -18,8 +18,10 @@ def _row(source_id):
 
 def test_apogee_csv_requires_the_complete_expected_rows_and_exact_ids():
     source_id = "6000000000000000001"
-    rows = parse_apogee_dr17(HEADER + _row(source_id) * 2, [source_id], 2)
-    assert [row["gaiaedr3_source_id"] for row in rows] == [source_id, source_id]
+    rows = parse_apogee_dr17(HEADER + _row(source_id), [source_id], 1)
+    assert [row["gaiaedr3_source_id"] for row in rows] == [source_id]
+    with pytest.raises(ValueError, match="duplicate"):
+        parse_apogee_dr17(HEADER + _row(source_id) * 2, [source_id], 2)
     assert parse_apogee_dr17(HEADER, [source_id], 0) == []
     with pytest.raises(ValueError, match="count query"):
         parse_apogee_dr17(HEADER, [source_id], 1)
@@ -68,7 +70,9 @@ def test_apogee_batches_retain_complete_raw_responses(tmp_path):
 @pytest.mark.parametrize("failure", ["transport", "truncated-count", "truncated-rows"])
 def test_apogee_incomplete_responses_are_not_empty(tmp_path, failure):
     def retrieve(url, _accept):
-        query = parse_qs(urlsplit(url).query)["cmd"][0]
+        query = parse_qs(urlsplit(url).query).get("cmd", [""])[0]
+        if not query:
+            return None
         if query.startswith("SELECT COUNT"):
             return b"#Table1\nrow_count\n" if failure == "truncated-count" else b"#Table1\nrow_count\n1\n"
         return None if failure == "transport" else HEADER

@@ -14,8 +14,9 @@ from astropy.time import Time
 from .gaia_release import gaia_table
 from .identity import gaia_identifier
 from .storage import write_bytes, write_json
-from .transport import AcquisitionError
+from .transport import AcquisitionError, AcquisitionTransport, catalog_attempt
 from .votable import parse_votable_bytes
+from . import vizier
 from .tpf import BTJD_REFERENCE_BJD
 
 # Positions, proper motions and epoch for target matching; magnitudes and fluxes
@@ -280,51 +281,57 @@ def fetch_gaia_sources(ra_deg, dec_deg, radius_arcsec, output_dir, transport):
               "responses": [], "failures": []}
     parse_error = None
     wrong_release = None
-    for backend in (transport.ESA_GAIA_TAP_URL, transport.AIP_GAIA_TAP_URL):
-        url = backend + "?" + arguments
-        before = len(transport.transport_failures)
-        body = transport._http_get_bytes(url, "application/xml")
+    routes = (
+        ("esa-tap", transport.ESA_GAIA_TAP_URL + "?" + arguments),
+        *((name, vizier.asu_url(endpoint, vizier.GAIA_SOURCE, vizier.GAIA_SOURCE_FIELDS.values(),
+                                cone=(ra_deg, dec_deg, radius_arcsec))) for name, endpoint in vizier.VIZIER_MIRRORS),
+        ("gaia-aip", transport.AIP_GAIA_TAP_URL + "?" + arguments),
+        ("gaia-ari", AcquisitionTransport.ARI_GAIA_TAP_URL + "?" + arguments),
+    )
+    failure = None
+    for backend, url in routes:
+        body, attempt, attempt_failure = catalog_attempt(transport, backend, url)
         if body is None:
-            if len(transport.transport_failures) > before:
-                failure = transport.transport_failures[-1]
-                record["failures"].append(failure.to_manifest())
-                if not failure.retryable:
-                    break
+            failure = attempt_failure or failure
+            record["failures"].append(attempt)
             continue
         name = f"gaia_cone_{retrieval_id}_{len(record['responses']):02d}.xml"
         # Retained even when parsing or row validation fails.
         write_bytes(output / name, body)
-        response = {"path": name, "uri": url,
+        response = {"path": name, "uri": url, "backend": backend,
                     "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
         record["responses"].append(response)
         try:
-            rows = _complete_rows(body)
+            rows = (_vizier_cone_rows(body, ra_deg, dec_deg, radius_arcsec)
+                    if vizier.is_asu(url) else _complete_rows(body))
         except GaiaReleaseError as exc:
             wrong_release = exc
             response["reason"] = f"{type(exc).__name__}: {exc}"
+            record["failures"].append({**attempt, "status": "unavailable", "reason": response["reason"]})
             continue
         except (ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
             # An HTTP 200 with a truncated or malformed table: the other mirror may answer completely.
             # These are the archive parser's and row admission's malformed-input
             # exceptions; an unexpected defect must not become a retryable outage.
-            parse_error = exc
+            if parse_error is None:
+                parse_error = exc
             response["reason"] = f"{type(exc).__name__}: {exc}"
+            record["failures"].append({**attempt, "status": "unavailable", "reason": response["reason"]})
             continue
-        record.update(status="available", row_count=len(rows))
+        record.update(status="available", row_count=len(rows), backend=backend)
         write_json(output / GAIA_CONE_QUERY_FILE, record)
         return rows, record
-    if wrong_release is not None and not any(not item["retryable"] for item in record["failures"]):
+    if wrong_release is not None:
         record.update(status="unavailable", reason=f"{type(wrong_release).__name__}: {wrong_release}")
         write_json(output / GAIA_CONE_QUERY_FILE, record)
         raise AcquisitionError(
             f"Gaia cone response is not the admitted DR3 release: {wrong_release}", retryable=False) from wrong_release
-    if parse_error is not None and not any(not item["retryable"] for item in record["failures"]):
+    if parse_error is not None:
         record.update(status="unavailable", reason=f"{type(parse_error).__name__}: {parse_error}")
         write_json(output / GAIA_CONE_QUERY_FILE, record)
         raise AcquisitionError("Gaia cone response is incomplete or invalid", retryable=True) from parse_error
     record.update(status="unavailable", reason="no Gaia backend returned a complete response")
     write_json(output / GAIA_CONE_QUERY_FILE, record)
-    failure = transport.transport_failures[-1] if transport.transport_failures else None
     error = AcquisitionError(record["reason"], retryable=bool(failure and failure.retryable))
     error.network_failure = failure
     raise error
@@ -339,7 +346,26 @@ def _complete_rows(body):
     dtype = table["source_id"].dtype
     if dtype.kind != "i" or dtype.itemsize != 8:
         raise ValueError("Gaia source identifiers must be signed 64-bit integers")
-    rows = [dict(zip(GAIA_SOURCE_COLUMNS, row)) for row in parsed["data"]]
+    return _validated_cone_rows([dict(zip(GAIA_SOURCE_COLUMNS, row)) for row in parsed["data"]])
+
+
+def _vizier_cone_rows(body, ra_deg, dec_deg, radius_arcsec):
+    rows = vizier.mapped_votable(body, vizier.GAIA_SOURCE, vizier.GAIA_SOURCE_FIELDS)
+    if not rows:
+        return rows
+    # I/355 publishes RA_ICRS/DE_ICRS at J2016 and has no ref_epoch column.
+    center = SkyCoord(ra_deg, dec_deg, unit="deg")
+    coords = SkyCoord([row["ra"] for row in rows], [row["dec"] for row in rows], unit="deg")
+    for row, separation in zip(rows, coords.separation(center).arcsec, strict=True):
+        # The ASU output rounds coordinates; only allow half a last printed
+        # decimal in each direction at the cone boundary.
+        if separation > radius_arcsec + vizier.GAIA_COORDINATE_ROUNDING_ARCSEC:
+            raise ValueError("VizieR returned a Gaia source outside the requested cone")
+        row.update(ref_epoch=GAIA_DR3_REFERENCE_EPOCH_JYEAR, sep_arcsec=float(separation))
+    return _validated_cone_rows(sorted(rows, key=lambda row: row["sep_arcsec"]))
+
+
+def _validated_cone_rows(rows):
     identities = []
     for row in rows:
         try:

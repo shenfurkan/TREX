@@ -27,7 +27,7 @@ def test_http_failures_obey_retry_policy(monkeypatch, status, expected_calls, re
     assert len(waits) == expected_calls - 1 and failure.http_status == status
 
 
-def test_gspspec_does_not_fall_through_after_access_denial(tmp_path, monkeypatch):
+def test_gspspec_tries_each_same_release_host_after_access_denial(tmp_path, monkeypatch):
     calls = []
 
     def fail(request, timeout):
@@ -37,7 +37,8 @@ def test_gspspec_does_not_fall_through_after_access_denial(tmp_path, monkeypatch
     monkeypatch.setattr(transport, "urlopen", fail)
     service = transport.AcquisitionTransport(transport.NetworkPolicy(True))
     record, rows, failure = fetch_gspspec(tmp_path, service, ["123"])
-    assert len(calls) == 1 and rows is None and record["status"] == "unavailable"
+    assert len(calls) == 3 and rows is None and record["status"] == "unavailable"
+    assert [attempt["backend"] for attempt in record["backend_failures"]] == ["esa-tap", "gaia-aip", "gaia-ari"]
     assert failure.http_status == 403 and not failure.retryable
 
 

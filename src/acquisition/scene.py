@@ -12,6 +12,7 @@ population. A missing required observation raises instead of being defaulted.
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from functools import cache as memoize
@@ -24,10 +25,12 @@ from astropy.coordinates import SkyCoord
 from trex.app.scene import TargetScene, _metallicity_record, measured_contrast_curve, with_measured_contrast_curve
 from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC
 
-from .aperture import acquire_catalog_aperture, aperture_reach_arcsec, colourless_aperture_upper_fraction
-from .tpf import acquire_tpf_products, load_tpf
+from .aperture import (_catalog_aperture_reach, acquire_catalog_aperture, colourless_aperture_upper_fraction,
+                       load_catalog_aperture_geometry)
+from .tpf import acquire_tpf_products
 from .field import FIELD_CONTEXT_FILE, TIC_NEIGHBORS_QUERY_FILE, acquire_field_context
 from .gaia_sources import GAIA_CONE_QUERY_FILE
+from .identity import exact_identifier
 from .tic import TIC_TARGET_QUERY_FILE
 from .host_physics import select_host_physics
 from .metallicity import acquire_metallicity
@@ -37,6 +40,7 @@ from .neighbor_tables import acquire_host_tables
 from .scene_values import resolve_neighbor_properties
 from .storage import write_json
 from .transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
+from .vizier import gaia_field_cone
 from .background_population import (acquire_background_population, field_attenuation_envelope, is_fallback_record,
                                     record_simulates_target_field)
 
@@ -239,7 +243,8 @@ def _separations_from_target(target, neighbors):
 
 def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=None, policy=None,
                          search_radius_arcsec=DEFAULT_SEARCH_RADIUS_ARCSEC, trilegal_population=None,
-                         contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None):
+                         contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None,
+                         aperture_tpfs=None, target_coordinates=None):
     """Acquire every scene input for ``tic_id`` and return the validated ``TargetScene``.
 
     ``depth_ppm`` is the measured transit depth that decides which faint
@@ -267,6 +272,12 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     ``target_metallicity`` optionally supplies a validated composition record in
     dex. Otherwise TREX obtains composition itself, or uses ``lamost_response``
     (the original VizieR VOTable) for the target and retains a copy.
+    ``aperture_tpfs`` maps each requested integer sector to the original SPOC
+    FITS file defining the observed light curve's aperture. The mask, WCS and
+    observation epoch bind resume; if omitted, TREX retrieves its own SPOC files.
+    ``target_coordinates`` is an optional (ICRS RA deg, Dec deg, Julian year)
+    cone centre and Gaia target match at the caller's stated epoch. The caller
+    binds the position to the supplied TIC and observations.
     """
     if (isinstance(depth_ppm, bool) or not isinstance(depth_ppm, (int, float)) or not math.isfinite(depth_ppm)
             or not 0 < depth_ppm < 1e6):
@@ -278,9 +289,31 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             or not math.isfinite(search_radius_arcsec) or search_radius_arcsec <= 0):
         raise ValueError("search_radius_arcsec must be a positive finite number")
     output = Path(output_dir)
-    request = {"tic_id": int(tic_id), "sectors": sectors, "depth_ppm": float(depth_ppm),
+    request = {"tic_id": int(exact_identifier(tic_id, "TIC ID")), "sectors": sectors, "depth_ppm": float(depth_ppm),
                "radius": float(search_radius_arcsec),
                "trilegal_population": None if trilegal_population is None else str(trilegal_population)}
+    if target_coordinates is not None:
+        ra, dec, epoch = target_coordinates
+        if (any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                for value in (ra, dec, epoch)) or not 0 <= ra < 360 or not -90 <= dec <= 90):
+            raise ValueError("target_coordinates must contain finite ICRS degrees and Julian year")
+        request["target_coordinates"] = [float(ra), float(dec), float(epoch)]
+    if aperture_tpfs is not None:
+        if (not isinstance(aperture_tpfs, Mapping) or set(aperture_tpfs) != set(sectors)
+                or any(type(sector) is not int for sector in aperture_tpfs)):
+            raise ValueError("aperture_tpfs must give one original SPOC TPF for each requested integer sector")
+        products, geometry, aperture_inputs = [], {}, []
+        for sector in sectors:
+            path = Path(aperture_tpfs[sector]).absolute()
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"sector {sector} aperture TPF must be a regular file")
+            product = {"sector": sector, "path": str(path), "origin": "caller-supplied-spoc"}
+            products.append(product)
+            aperture, header, epoch = geometry[sector] = load_catalog_aperture_geometry(path, tic_id, sector)
+            aperture_inputs.append({**product, "mask": aperture.tolist(), "wcs_header": header.tostring(),
+                                    "observation_epoch_jyear": epoch})
+        # A replaced file at the same path cannot silently change the scene geometry.
+        request["aperture_inputs"] = aperture_inputs
     if target_metallicity is not None:
         value = target_metallicity.get("value_dex") if isinstance(target_metallicity, dict) else None
         request["target_metallicity"] = _metallicity_record(target_metallicity, value)
@@ -318,26 +351,30 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     # The Gaia cone must reach every star whose PSF can light a sector's SPOC aperture,
     # so the TPFs come first and widen the requested radius when needed. Retained
     # products pass the acquisition owner's identity, completeness and sector checks.
-    products = acquire_tpf_products(tic_id, sectors, output / "aperture", transport)
-    reach = max(aperture_reach_arcsec(load_tpf(output / "aperture" / product["path"], tic_id, product["sector"]))
-                for product in products)
+    if aperture_tpfs is None:
+        products = acquire_tpf_products(tic_id, sectors, output / "aperture", transport)
+        geometry = {product["sector"]: load_catalog_aperture_geometry(
+            output / "aperture" / product["path"], tic_id, product["sector"]) for product in products}
+    reach = max(_catalog_aperture_reach(header, mask) for mask, header, _epoch in geometry.values())
     cone_radius = max(float(search_radius_arcsec), reach)
     field = _load_field(output / "field", tic_id)
     if field is not None:
         tic, target, neighbors, field_queries = field
     else:
         tic, target, neighbors, field_queries = acquire_field_context(
-            tic_id, output / "field", search_radius_arcsec=cone_radius, policy=policy)
+            tic_id, output / "field", search_radius_arcsec=cone_radius, policy=policy,
+            target_coordinates=request.get("target_coordinates"))
     tic_record = field_queries["tic_neighbors"]
-    # The cone is centred on the TIC J2000 position; a neighbour's separation is from the
-    # target's own Gaia DR3 position at the same catalogue epoch (target proper motion excluded).
+    # The cone and the scene separation may have different epochs; measure separations
+    # between the Gaia DR3 source positions at their common catalogue epoch.
     neighbors = _separations_from_target(target, neighbors)
     target_id = target["source_id"]
     neighbor_ids = [neighbor["source_id"] for neighbor in neighbors]
     source_ids = [target_id, *neighbor_ids]
+    cone = gaia_field_cone(target, neighbors)
     host = _find_available(output / "host", "host_tables_*.json", source_ids)
     if host is None:
-        host = acquire_host_tables(output / "host", transport, source_ids)
+        host = acquire_host_tables(output / "host", transport, source_ids, cone=cone)
     target = with_astrophysical_parameters(target, host["sources"][target_id].get("gaia"))
     neighbors = [with_astrophysical_parameters(n, host["sources"][n["source_id"]].get("gaia")) for n in neighbors]
     physics = select_host_physics(target, tic)
@@ -347,7 +384,7 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     aperture = _available_record(output / "aperture" / "aperture_scene.json")
     if aperture is None:
         aperture = acquire_catalog_aperture(tic_id, sectors, target, neighbors, output / "aperture", transport,
-                                            products=products)
+                                            products=products, geometry=geometry)
     fractions = {source_id: [] for source_id in source_ids}
     upper_fractions = {}
     tess_photometry = {}
@@ -384,7 +421,8 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     if metallicity is None:
         metallicity = acquire_metallicity(
             output / "metallicity", cache, transport, source_ids, target=target, neighbors=neighbors,
-            target_metallicity=request.get("target_metallicity"), lamost_response=request.get("lamost_response"))
+            target_metallicity=request.get("target_metallicity"), lamost_response=request.get("lamost_response"),
+            cone=cone)
     target_metallicity = metallicity["sources"][target_id]
     if target_metallicity["status"] != "measured":
         raise AcquisitionError("target metallicity unavailable: " + str(target_metallicity.get("reason")))

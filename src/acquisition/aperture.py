@@ -237,14 +237,19 @@ def aperture_reach_arcsec(cube):
     less than the 4-sigma one-dimensional Gaussian tail (3e-5) of its flux into
     the aperture.
     """
+    mask = pipeline_aperture_mask(cube["aperture"], np.asarray(cube["flux"]).shape[1:])
+    return _catalog_aperture_reach(cube["aperture_header"], mask)
+
+
+def _catalog_aperture_reach(header, mask):
     from astropy.wcs import WCS
     from astropy.wcs.utils import proj_plane_pixel_scales
 
-    wcs = equatorial_celestial_wcs(WCS(cube["aperture_header"]))
+    wcs = equatorial_celestial_wcs(WCS(header))
     if wcs is None:
         raise ApertureSceneError("TPF aperture WCS is not a two-axis equatorial celestial WCS")
     x_target, y_target = (float(value) - 1.0 for value in wcs.wcs.crpix)
-    rows, columns = np.nonzero(pipeline_aperture_mask(cube["aperture"], np.asarray(cube["flux"]).shape[1:]))
+    rows, columns = np.nonzero(mask)
     if rows.size == 0:
         raise ApertureSceneError("SPOC pipeline aperture is empty")
     farthest = float(np.max(np.hypot(columns - x_target, rows - y_target))) + 0.5 * math.sqrt(2.0)
@@ -719,7 +724,24 @@ def acquire_aperture_images(tic_id, sectors, target, neighbors, transit_masks, o
     return result
 
 
-def acquire_catalog_aperture(tic_id, sectors, target, neighbors, output_dir, transport, products=None):
+def load_catalog_aperture_geometry(path, tic_id, sector):
+    """Read the SPOC bit-1 [row, column] mask, FITS WCS and median BTJD_TDB epoch.
+
+    The returned epoch is a Julian year. Only the aperture geometry survives
+    the call, so multiple sectors do not keep all TPF cubes in memory.
+    """
+    from .gaia_sources import observation_epoch_jyear
+    from .tpf import load_tpf
+
+    cube = load_tpf(path, tic_id, sector)
+    aperture = pipeline_aperture_mask(cube["aperture"], np.asarray(cube["flux"]).shape[1:])
+    epoch = observation_epoch_jyear(cube["time"])
+    if epoch is None:
+        raise AcquisitionError(f"sector {sector} has no finite observation epoch")
+    return aperture, cube["aperture_header"], epoch
+
+
+def acquire_catalog_aperture(tic_id, sectors, target, neighbors, output_dir, transport, products=None, *, geometry=None):
     """Giacalone et al. (2021) catalog flux-ratio scene on retained SPOC TPF apertures and WCS.
 
     Every Gaia source is projected at the sector's observation epoch through the
@@ -729,8 +751,7 @@ def acquire_catalog_aperture(tic_id, sectors, target, neighbors, output_dir, tra
     calibration supports it.
     """
     from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
-    from .gaia_sources import observation_epoch_jyear
-    from .tpf import acquire_tpf_products, load_tpf
+    from .tpf import acquire_tpf_products
 
     output = Path(output_dir)
     sources = [target, *neighbors]
@@ -743,12 +764,10 @@ def acquire_catalog_aperture(tic_id, sectors, target, neighbors, output_dir, tra
     if not products:
         raise AcquisitionError("no SPOC target-pixel sector is available for the catalog aperture scene")
     for product in products:
-        cube = load_tpf(output / product["path"], tic_id, product["sector"])
-        aperture = pipeline_aperture_mask(cube["aperture"], np.asarray(cube["flux"]).shape[1:])
-        epoch = observation_epoch_jyear(cube["time"])
-        if epoch is None:
-            raise AcquisitionError(f"sector {product['sector']} has no finite observation epoch")
-        positions = source_positions(cube["aperture_header"], target, neighbors, epoch)
+        sector = product["sector"]
+        aperture, header, epoch = (load_catalog_aperture_geometry(output / product["path"], tic_id, sector)
+                                   if geometry is None else geometry[sector])
+        positions = source_positions(header, target, neighbors, epoch)
         contributions, total = catalog_source_contributions(
             aperture, positions, magnitudes, relative_fluxes, product["sector"])
         sector_record = {"sector": product["sector"], "raw_tpf": product,

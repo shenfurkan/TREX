@@ -187,14 +187,19 @@ def _check_gaia_scope(rows, identifiers):
 
 def fetch_tic_cone(ra_deg, dec_deg, radius_arcsec, output_dir, transport):
     """Retain a complete TIC cone, using degrees for MAST's radius parameter."""
+    payload = tic_cone_request(ra_deg, dec_deg, radius_arcsec)
+    return _fetch_tic_rows(payload, output_dir, transport, "tic_cone", "TIC cone query")
+
+
+def tic_cone_request(ra_deg, dec_deg, radius_arcsec):
+    """Return the MAST TIC cone request for ICRS degrees and an arcsec radius."""
     values = (ra_deg, dec_deg, radius_arcsec)
     if (any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
             for value in values) or not 0 <= ra_deg < 360 or not -90 <= dec_deg <= 90 or radius_arcsec <= 0):
         raise ValueError("TIC cone requires finite ICRS coordinates and a positive radius in arcsec")
-    payload = {"service": TIC_CONE_SERVICE,
-               "params": {"ra": ra_deg, "dec": dec_deg, "radius": radius_arcsec / 3600.0},
-               "format": "json", "pagesize": 50000}
-    return _fetch_tic_rows(payload, output_dir, transport, "tic_cone", "TIC cone query")
+    return {"service": TIC_CONE_SERVICE,
+            "params": {"ra": ra_deg, "dec": dec_deg, "radius": radius_arcsec / 3600.0},
+            "format": "json", "pagesize": 50000}
 
 
 def _fetch_tic_rows(payload, output_dir, transport, name, label, *, check=None):

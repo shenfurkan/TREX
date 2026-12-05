@@ -12,6 +12,7 @@ from .transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
 
 FIELD_CONTEXT_FILE = "field_context.json"
 TIC_NEIGHBORS_QUERY_FILE = "tic_neighbors_query.json"
+TIC_GAIA_MATCH_RADIUS_ARCSEC = 2.0
 # TIC v8 positions are J2000 and Gaia DR3 neighbours' at J2016; the TIC cone
 # reaches this far beyond the farthest neighbour so proper motion between the
 # two epochs cannot push a neighbour's TIC row out of it [arcsec].
@@ -23,30 +24,38 @@ def _require_policy(policy):
         raise TypeError("policy must be a NetworkPolicy")
 
 
-def acquire_field_context(tic_id, output_dir, *, search_radius_arcsec, policy):
+def acquire_field_context(tic_id, output_dir, *, search_radius_arcsec, policy, target_coordinates=None):
     """Retain TIC and Gaia responses and their unique epoch-matched association.
 
     ``search_radius_arcsec`` must cover the observed aperture footprint; it is
     supplied explicitly rather than treating an arbitrary cone as complete.
     TIC v8 coordinates are at epoch J2000 (Stassun et al. 2019, Sect. 2).
+    An observing caller may supply its own target position (ICRS degrees and
+    Julian year) for the Gaia cone and identity match.
     """
     _require_policy(policy)
     output = Path(output_dir)
     transport = AcquisitionTransport(policy)
     tic, tic_query = fetch_tic_target(tic_id, output, transport)
-    try:
-        ra, dec = tic["ra"], tic["dec"]
-    except KeyError as exc:
-        # The TIC response itself was retained as available; the unusable row is recorded here.
-        write_json(output / FIELD_CONTEXT_FILE, {"status": "unavailable", "tic_id": str(tic.get("ID")),
-                                                 "reason": "TIC target row lacks ICRS coordinates"})
-        raise AcquisitionError("TIC target row lacks ICRS coordinates") from exc
+    if target_coordinates is None:
+        try:
+            ra, dec = tic["ra"], tic["dec"]
+        except KeyError as exc:
+            # The available TIC row is unusable as the sole position evidence.
+            write_json(output / FIELD_CONTEXT_FILE, {"status": "unavailable", "tic_id": str(tic.get("ID")),
+                                                     "reason": "TIC target row lacks ICRS coordinates"})
+            raise AcquisitionError("TIC target row lacks ICRS coordinates") from exc
+        epoch, position_source = 2000.0, "TIC v8 J2000 (Stassun et al. 2019, Sect. 2)"
+    else:
+        ra, dec, epoch = target_coordinates
+        position_source = "caller-supplied ICRS position"
     rows, gaia_query = fetch_gaia_sources(ra, dec, search_radius_arcsec, output, transport)
-    target, neighbors = normalize_and_match_gaia(rows, ra, dec, 2000.0, match_radius_arcsec=2.0)
+    target, neighbors = normalize_and_match_gaia(
+        rows, ra, dec, epoch, match_radius_arcsec=TIC_GAIA_MATCH_RADIUS_ARCSEC)
     tic_neighbors = acquire_tic_neighbors(target, neighbors, output, policy=policy, centre=(ra, dec),
                                           transport=transport)
-    association = {"status": "available", "tic_id": str(tic["ID"]), "target_coordinate_epoch_jyear": 2000.0,
-                   "target_coordinate_source": "TIC v8 J2000 (Stassun et al. 2019, Sect. 2)",
+    association = {"status": "available", "tic_id": str(tic["ID"]), "target_coordinate_epoch_jyear": epoch,
+                   "target_coordinate_source": position_source,
                    "search_radius_arcsec": search_radius_arcsec, "target": target, "neighbors": neighbors,
                    "tic_query": TIC_TARGET_QUERY_FILE, "gaia_query": GAIA_CONE_QUERY_FILE,
                    "tic_neighbors_query": TIC_NEIGHBORS_QUERY_FILE}
@@ -61,7 +70,7 @@ def acquire_tic_neighbors(target, neighbors, output_dir, *, policy, centre=None,
     ambiguous Gaia association is retained as unavailable and never guessed.
 
     ``centre`` is the ICRS (ra, dec) [deg] the neighbours' ``separation_arcsec``
-    is measured from (the TIC J2000 target position in ``acquire_field_context``);
+    is measured from (the Gaia cone centre in ``acquire_field_context``);
     the TIC cone uses the same centre. Without it the target row's position is
     used. ``transport`` reuses the caller's ``AcquisitionTransport``.
     """

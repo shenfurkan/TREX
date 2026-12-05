@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urlparse
 from .gaia_release import gaia_table
 from .identity import gaia_identifier as _gaia_identifier
 from .storage import write_bytes
-from .transport import AcquisitionFailure
+from .transport import AcquisitionFailure, AcquisitionTransport, catalog_attempt
 from .votable import parse_votable_bytes
 
 # Gaia DR3 documentation 1.3, section 16.3: true counterparts fall within ~100 mas,
@@ -104,6 +104,12 @@ def _parsed_rows(body, field, chunk):
     rows = [dict(zip(DR2_NEIGHBOURHOOD_COLUMNS, row)) for row in parsed["data"]]
     if any(_gaia_identifier(row[field]) not in chunk for row in rows):
         raise ValueError("Gaia neighbourhood returned an unrequested source")
+    pairs = [tuple(_gaia_identifier(row[name]) for name in DR2_NEIGHBOURHOOD_COLUMNS[:2]) for row in rows]
+    if len(pairs) != len(set(pairs)):
+        raise ValueError("Gaia neighbourhood returned a duplicate DR3/DR2 pair")
+    # Validate distance, magnitude and propagation before declaring this host
+    # successful, including for reverse queries where DR2 IDs define the scope.
+    dr2_counterparts(rows, list({dr3 for dr3, _ in pairs}))
     return rows
 
 
@@ -111,7 +117,7 @@ def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id
     """Query and retain complete Gaia DR3/DR2 cross-match responses.
 
     ``field`` is the column the identifiers are matched on (``dr3_source_id`` or
-    ``dr2_source_id``). Each batch tries the ESA archive, then the AIP mirror;
+    ``dr2_source_id``). Each batch tries the ESA archive, then AIP and ARI;
     a mirror is also tried when the first answers HTTP 200 with an incomplete
     or malformed VOTable, and every received body is retained. Each response's
     status distinguishes accepted rows from failed bodies kept for diagnosis,
@@ -119,12 +125,14 @@ def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id
     ``(record, rows, failure)``; ``rows`` is None when no mirror gave a complete
     answer, with ``failure`` describing the last one (a malformed answer is a
     retryable provider failure). ``service`` provides ``_http_get_bytes``,
-    ``transport_failures`` and the two TAP URLs.
+    ``transport_failures`` and the configured ESA and AIP TAP URLs.
     """
     if field not in DR2_NEIGHBOURHOOD_COLUMNS[:2]:
         raise ValueError("Gaia neighbourhood queries match dr3_source_id or dr2_source_id")
     output_dir = Path(output_dir)
     source_ids = [_gaia_identifier(value) for value in source_ids]
+    if len(source_ids) != len(set(source_ids)):
+        raise ValueError("Gaia neighbourhood source identities must be unique")
     record = {"table": GAIA_DR3_NEIGHBOURHOOD_TABLE, "release": GAIA_DR3_RELEASE,
               "status": "available" if source_ids else "not-needed", "responses": [], "source_ids": source_ids}
     if not source_ids:
@@ -132,40 +140,42 @@ def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id
     rows = []
     for index, start in enumerate(range(0, len(source_ids), GAIA_IDS_PER_QUERY)):
         chunk = source_ids[start:start + GAIA_IDS_PER_QUERY]
-        query = "SELECT {0} FROM {1} WHERE {2} IN ({3})".format(
+        query = "SELECT {0} FROM {1} WHERE {2} IN ({3}) ORDER BY dr3_source_id, dr2_source_id".format(
             ", ".join(DR2_NEIGHBOURHOOD_COLUMNS), GAIA_DR3_NEIGHBOURHOOD_TABLE, field, ", ".join(chunk))
         arguments = urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query})
-        chunk_rows, failure, reason = None, None, f"Gaia {field} query failed for batch {index}"
-        for mirror, backend in enumerate((service.ESA_GAIA_TAP_URL, service.AIP_GAIA_TAP_URL)):
-            url = backend + "?" + arguments
-            before = len(service.transport_failures)
-            body = service._http_get_bytes(url, "application/xml")
+        chunk_rows, failure = None, None
+        routes = (("esa-tap", service.ESA_GAIA_TAP_URL), ("gaia-aip", service.AIP_GAIA_TAP_URL),
+                  ("gaia-ari", AcquisitionTransport.ARI_GAIA_TAP_URL))
+        for mirror, (backend, endpoint) in enumerate(routes):
+            url = endpoint + "?" + arguments
+            body, attempt, attempt_failure = catalog_attempt(service, backend, url)
             if body is None:
-                if len(service.transport_failures) > before:
-                    failure = service.transport_failures[-1]
-                    reason = ("Gaia {0} query failed for batch {1}: {2}: {3}".format(
-                        field, index, failure.category, failure.reason))
-                    if not failure.retryable:
-                        break
+                failure = attempt_failure or failure
+                record.setdefault("backend_failures", []).append({**attempt, "chunk": index})
                 continue
             name = f"gaia_dr2_neighbourhood_{retrieval_id}_{field}_part{index:02d}_mirror{mirror}.xml"
             write_bytes(output_dir / name, body)
             record["responses"].append({
-                "path": name, "uri": url,
+                "path": name, "uri": url, "backend": backend,
                 "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "source_ids": chunk,
             })
             try:
                 chunk_rows = _parsed_rows(body, field, chunk)
                 record["responses"][-1]["status"] = "available"
+                record["backend"] = backend
                 break
             except (ValueError, KeyError, TypeError, RuntimeError) as exc:
                 reason = f"{type(exc).__name__}: {exc}"
                 record["responses"][-1].update(status="unavailable", reason=reason)
-                failure = AcquisitionFailure(urlparse(backend).hostname or backend, "provider", True, 1,
+                record.setdefault("backend_failures", []).append(
+                    {**attempt, "status": "unavailable", "reason": reason, "chunk": index})
+                failure = AcquisitionFailure(urlparse(endpoint).hostname or endpoint, "provider", True, 1,
                                              reason, None, type(exc).__name__)
         if chunk_rows is None:
-            record.update(status="unavailable", reason=reason)
+            detail = "; ".join(f"{item['backend']}: {item['reason']}" for item in record["backend_failures"]
+                                if item["chunk"] == index)
+            record.update(status="unavailable", reason=f"Gaia {field} query failed for batch {index}: {detail}")
             if failure is not None:
                 record["network_failure"] = failure.to_manifest()
             return record, None, failure

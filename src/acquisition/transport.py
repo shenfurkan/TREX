@@ -189,6 +189,29 @@ def sleep_before_retry(seconds):
     time.sleep(seconds)
 
 
+def catalog_attempt(service, backend, url, accept="application/xml"):
+    """Read one equivalent-catalogue route and retain this request's diagnostic.
+
+    Retryability governs repeating the same request, not trying another host.
+    A missing body without a transport diagnostic still counts as a failed route.
+    """
+    before = len(service.transport_failures)
+    body = service._http_get_bytes(url, accept)
+    attempt = {"backend": backend, "uri": url, "status": "available"}
+    failure = None
+    if body is None:
+        if len(service.transport_failures) > before:
+            failure = service.transport_failures[-1]
+            manifest = getattr(failure, "to_manifest", None)
+            if manifest is None:
+                attempt["message"] = failure.message()
+            else:
+                attempt.update(manifest())
+        attempt.update(status="unavailable", reason=(
+            f"{failure.category}: {attempt['message']}" if failure is not None else "no response"))
+    return body, attempt, failure
+
+
 def mast_error_reason(payload):
     """The provider's reason when a MAST JSON payload reports ``status: ERROR``, else None."""
     if not isinstance(payload, dict) or payload.get("status") != "ERROR":
@@ -233,6 +256,7 @@ class AcquisitionTransport:
     """
 
     ESA_GAIA_TAP_URL = "https://gea.esac.esa.int/tap-server/tap/sync"
+    ARI_GAIA_TAP_URL = "https://gaia.ari.uni-heidelberg.de/dr3_tap/sync"
     AIP_GAIA_TAP_URL = "https://gaia.aip.de/tap/sync"
     fetch_tap_async = fetch_tap_async
 
