@@ -107,8 +107,10 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
     """Run ordered high-rung lookups using the caller's artifact boundary.
 
     Each completed rung's record carries ``source_reasons``: why each source it
-    examined has no admitted measurement there. A rung that cannot complete stops
-    the ladder (never an empty catalogue answer). The GALAH rung also carries the
+    examined has no admitted measurement there. A rung that cannot complete is
+    recorded ``unavailable`` and the ladder continues with the next rung (operator
+    concession 2026-12-06: an outage no longer defers the scene); the returned
+    failure is the last transport failure, ``None`` when every rung completed. The GALAH rung also carries the
     targeted query's ``transport`` record (budget, attempts, elapsed seconds,
     stopping bound and failure classification) when it resolved through the live service.
     Returns ``(queries, measured, failure)``.
@@ -121,25 +123,28 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
         raise ValueError("metallicity source identities must be unique")
     queries: dict[str, Any] = {}
     measured: dict[str, dict[str, Any]] = {}
+    last_failure = None
     apogee_record, apogee_rows, failure = fetch_apogee(source_ids)
     queries["apogee"] = apogee_record
     if apogee_rows is None:
-        return queries, measured, failure
-    apogee_record["source_reasons"] = {}
-    for source_id, selected in apogee_dr17_associations(source_ids, apogee_rows).items():
-        if selected["status"] == "available":
-            measured[source_id] = {"provenance": apogee_provenance(source_id, selected, apogee_record)}
-        else:
-            apogee_record["source_reasons"][source_id] = selected["reason"]
+        last_failure = failure
+    else:
+        apogee_record["source_reasons"] = {}
+        for source_id, selected in apogee_dr17_associations(source_ids, apogee_rows).items():
+            if selected["status"] == "available":
+                measured[source_id] = {"provenance": apogee_provenance(source_id, selected, apogee_record)}
+            else:
+                apogee_record["source_reasons"][source_id] = selected["reason"]
 
     remaining = [value for value in source_ids if value not in measured]
     queries["galah"] = {"status": "not-needed"}
-    if remaining:
+    def galah_rung(remaining):
+        """Run the GALAH rung; return its transport failure, ``None`` when it completed."""
         try:
             release, release_identity = open_galah()
         except (AcquisitionError, OSError, ValueError) as exc:  # download/provider/cache failures defer
             queries["galah"] = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
-            return queries, measured, getattr(exc, "network_failure", None)
+            return getattr(exc, "network_failure", None)
         neighborhood, forward, reverse, failure = fetch_crossmatch(remaining)
         galah_record = {
             "status": neighborhood["status"],
@@ -151,7 +156,7 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
         }
         queries["galah"] = galah_record
         if forward is None or reverse is None:
-            return queries, measured, failure
+            return failure
         try:
             rows = read_galah(release, remaining, sorted({row["dr2_source_id"] for row in forward}))
             associations = galah_dr3_associations(remaining, rows, forward, reverse)
@@ -161,7 +166,7 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
                 galah_record["transport"] = transport_record
             if release_identity.get("response_batches") or release_identity.get("response_path"):
                 galah_record.update(retain_galah(None, release_identity, {}))
-            return queries, measured, getattr(exc, "network_failure", None)
+            return getattr(exc, "network_failure", None)
         artifact = retain_galah(rows, release_identity, associations)
         if (transport_record := release_identity.get("transport")) is not None:
             galah_record["transport"] = transport_record
@@ -175,14 +180,18 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
                     "provenance": galah_provenance(source_id, selected, artifact)}
             else:
                 galah_record["source_reasons"][source_id] = selected["reason"]
-        remaining = [value for value in source_ids if value not in measured]
+        return None
+
+    if remaining and (galah_failure := galah_rung(remaining)) is not None:
+        last_failure = galah_failure
+    remaining = [value for value in source_ids if value not in measured]
 
     queries["gspspec"] = {"status": "not-needed"}
     if remaining:
         gspspec_record, rows, failure = fetch_gspspec(remaining)
         queries["gspspec"] = gspspec_record
         if rows is None:
-            return queries, measured, failure
+            return queries, measured, failure or last_failure
         # fetch_gspspec refuses repeated source ids, so one row per source.
         by_id = {row["source_id"]: row for row in rows}
         gspspec_record["source_reasons"] = {}
@@ -194,7 +203,7 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
             else:
                 gspspec_record["source_reasons"][source_id] = (
                     "no GSP-Spec row" if row is None else "outside the published GSP-Spec selection")
-    return queries, measured, None
+    return queries, measured, last_failure
 
 
 def acquire_high_rungs(output_dir, cache_dir, service, source_ids, *, cone=None):
@@ -248,6 +257,7 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
     record_name = f"metallicity_query_{uuid4().hex}.json"
     result = {"status": "in-progress", "source_ids": ids, "record_path": record_name}
     measured = {}
+    lamost_gap = []
 
     def resolve_lamost(response=None):
         lamost, failure = acquire_lamost_dr4(output, service, target, neighbors, retained_response=response)
@@ -255,6 +265,12 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
         status = lamost["status"]
         if status == "measured":
             measured[target_id] = {"provenance": lamost["provenance"]}
+        elif status != "no-association" and response is None:
+            # A live LAMOST outage or refusal no longer stops SHBoost (operator
+            # concession 2026-12-06); it is named on the result instead.
+            lamost_gap.append(f"lamost: {lamost.get('reason') or status}")
+            if failure is not None:
+                result["lamost_network_failure"] = failure.to_manifest()
         elif status != "no-association" or response is not None:
             result["status"] = "unavailable"
             write_json(output / record_name, result)
@@ -277,17 +293,10 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
         measured.update(high_rungs)
     result["queries"] = queries
     if failure is not None or any(record.get("status") == "unavailable" for record in queries.values()):
-        result["status"] = "unavailable"
+        # A rung outage is recorded and the lower rungs still run (operator
+        # concession 2026-12-06); compose_metallicity names it on every value.
         if failure is not None:
             result["network_failure"] = failure.to_manifest()
-        write_json(output / record_name, result)
-        reasons = "; ".join(f"{name}: {record.get('reason', record.get('network_failure', 'unavailable'))}"
-                            for name, record in queries.items() if record.get("status") == "unavailable")
-        error = AcquisitionError(
-            f"higher-priority metallicity query unavailable ({reasons}); record: {output / record_name}",
-            retryable=bool(failure and failure.retryable))
-        error.network_failure = failure
-        raise error
     if target_id is not None and target_id not in measured:
         if target.get("pmra_mas_per_year") is None or target.get("pmdec_mas_per_year") is None:
             result["lamost"] = {"status": "not-queried", "reason": "missing Gaia proper motion"}
@@ -296,7 +305,7 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
     remaining = [source_id for source_id in ids if source_id not in measured]
     if not remaining:
         result.update(status="available", shboost={"status": "not-needed"},
-                      sources=compose_metallicity(ids, queries, measured, {}))
+                      sources=compose_metallicity(ids, queries, measured, {}, lamost_gap))
         write_json(output / record_name, result)
         return result
     shboost_query, rows, failure = fetch_neighbor_table(
@@ -320,7 +329,7 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
         source_query = shboost_query["source_queries"].get(source_id, {})
         row = by_id.get(source_id)
         inputs[source_id] = (shboost_target_values(row), source_query, source_query.get("response"), "target")
-    result["sources"] = compose_metallicity(ids, queries, measured, inputs)
+    result["sources"] = compose_metallicity(ids, queries, measured, inputs, lamost_gap)
     if result["sources"].get(target_id, {}).get("status") == "unavailable" and "lamost" in result:
         result["sources"][target_id]["reason"] += "; LAMOST DR4: " + result["lamost"]["reason"]
     result["status"] = "available"
@@ -328,34 +337,32 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
     return result
 
 
-def compose_metallicity(source_ids, queries, measured, shboost):
+def compose_metallicity(source_ids, queries, measured, shboost, extra_incomplete=()):
     """Return each source's admitted provenance or its explicit unavailable reason.
 
     ``shboost`` maps a source id to ``(values, query, response, columns)``. The
-    reason names, per rung, why this source was not admitted there. An incomplete
-    higher rung prevents lower-rung selection, but does not erase earlier measurements.
+    reason names, per rung, why this source was not admitted there. A rung that
+    could not complete no longer blocks a lower rung (operator concession
+    2026-12-06); every result then names the unavailable rungs in
+    ``ladder_incomplete``, so a lower-rung measurement is never presented as the
+    ordered ladder's own choice.
     """
     results: dict[str, dict[str, Any]] = {}
+    incomplete = [
+        f"{name}: {record.get('reason') or 'query unavailable'}"
+        for name in ("apogee", "galah", "gspspec")
+        if (record := queries.get(name) or {}).get("status") == "unavailable"
+    ] + list(extra_incomplete)
+    note = {"ladder_incomplete": incomplete} if incomplete else {}
     for source_id in source_ids:
         if source_id in measured:
-            results[source_id] = {"status": "measured", **measured[source_id]}
-            continue
-        incomplete = [
-            f"{name}: {record.get('reason') or 'query unavailable'}"
-            for name in ("apogee", "galah", "gspspec")
-            if (record := queries.get(name) or {}).get("status") == "unavailable"
-        ]
-        if incomplete:
-            results[source_id] = {
-                "status": "unavailable",
-                "reason": "ordered metallicity acquisition incomplete; " + "; ".join(incomplete),
-            }
+            results[source_id] = {"status": "measured", **measured[source_id], **note}
             continue
         values, query, response, columns = shboost.get(source_id, (None, None, None, "neighbour"))
         provenance = None if values is None else shboost_provenance(
             source_id, values, query or {}, response, columns)
         if provenance is not None:
-            results[source_id] = {"status": "measured", "provenance": provenance}
+            results[source_id] = {"status": "measured", "provenance": provenance, **note}
             continue
         rejected = []
         for name in ("apogee", "galah", "gspspec"):
@@ -371,5 +378,6 @@ def compose_metallicity(source_ids, queries, measured, shboost):
                 rejected.append(name + ": no admitted measurement (quality/association)")
         if values is not None:
             rejected.append("shboost-xp: quality flags, uncertainty or response binding")
-        results[source_id] = {"status": "unavailable", "reason": "; ".join(rejected + [ANDRAE_LIMITATION])}
+        results[source_id] = {"status": "unavailable",
+                              "reason": "; ".join(incomplete + rejected + [ANDRAE_LIMITATION]), **note}
     return results

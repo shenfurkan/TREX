@@ -144,10 +144,13 @@ class _TransitingPlanetIntegrand:
         self.nsamples = nsamples
         # One bound integrand owns one observation set: validate it and build
         # the exposure/phase-bin grid here, not on every draw.
-        self.prepared = prepare_observations(
+        # Joint observations own their per-dataset exposure and validate their own
+        # data in ``evaluate``; the single-light-curve grid exists only without them.
+        self.prepared = None if joint_observations is not None else prepare_observations(
             time, flux, sigma, exptime_days, nsamples=nsamples,
             bin_integration_days=bin_integration_days)
-        self.time, self.flux, self.sigma = self.prepared.time, self.prepared.flux, self.prepared.sigma
+        if self.prepared is not None:
+            self.time, self.flux, self.sigma = self.prepared.time, self.prepared.flux, self.prepared.sigma
         self.use_flat_priors = use_flat_priors
         self.population = population
         self.n_dimensions = n_dimensions
@@ -403,10 +406,13 @@ class _EclipsingPairIntegrand:
         self.bin_integration_days = bin_integration_days
         self.nsamples = nsamples
         # Both eclipses share this one validated exposure/phase-bin grid.
-        self.prepared = prepare_observations(
+        # Joint observations own their per-dataset exposure and validate their own
+        # data in ``evaluate``; the single-light-curve grid exists only without them.
+        self.prepared = None if joint_observations is not None else prepare_observations(
             time, flux, sigma, exptime_days, nsamples=nsamples,
             bin_integration_days=bin_integration_days)
-        self.time, self.flux, self.sigma = self.prepared.time, self.prepared.flux, self.prepared.sigma
+        if self.prepared is not None:
+            self.time, self.flux, self.sigma = self.prepared.time, self.prepared.flux, self.prepared.sigma
         self.population = population
         self.n_dimensions = n_dimensions
         self.hosted = bool(hosted)

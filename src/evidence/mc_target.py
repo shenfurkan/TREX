@@ -307,10 +307,15 @@ def resolved_neighbor_host(
         measure.marginal_median("mass_solar") if measure is not None and neighbor.get("M_s") is None else neighbor["M_s"],
         "neighbor mass", positive=True,
     )
-    R_n = _validate_scalar(
-        measure.marginal_median("radius_solar") if measure is not None and neighbor.get("R_s") is None else neighbor["R_s"],
-        "neighbor radius", positive=True,
-    )
+    if measure is not None and neighbor.get("R_s") is None:
+        # A continuous (mass, log g) measure has no radius median; use the
+        # radius at the marginal medians (radius is monotone in both) as the
+        # representative point. Draws still integrate the full measure.
+        radius_value = (measure.resolve([0.5, 0.5, 0.5])[1] if measure.marginals is not None
+                        else measure.marginal_median("radius_solar"))
+    else:
+        radius_value = neighbor["R_s"]
+    R_n = _validate_scalar(radius_value, "neighbor radius", positive=True)
     physical = {}
     if stellar_light is None:
         if measure is None:

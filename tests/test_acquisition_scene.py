@@ -81,7 +81,7 @@ def fake_setup(tmp_path, calls, trilegal_fails=False, reach_arcsec=45.0, field_s
         write_json(Path(output_dir) / "tpf_products.json", {"status": "available", "products": products})
         return products
 
-    def fake_field(tic_id, output_dir, *, search_radius_arcsec, policy):
+    def fake_field(tic_id, output_dir, *, search_radius_arcsec, policy, target_coordinates=None):
         calls.append(("field", search_radius_arcsec))
         output = Path(output_dir)
         output.mkdir(parents=True, exist_ok=True)
@@ -94,7 +94,7 @@ def fake_setup(tmp_path, calls, trilegal_fails=False, reach_arcsec=45.0, field_s
         return tic_row, dict(TARGET), [dict(NEIGHBOR1), dict(NEIGHBOR2)], {
             "tic": {}, "gaia": {}, "tic_neighbors": {"status": "available", "neighbors": {}}}
 
-    def fake_host(output_dir, service, source_ids):
+    def fake_host(output_dir, service, source_ids, cone=None):
         calls.append("host")
         output = Path(output_dir)
         output.mkdir(parents=True, exist_ok=True)
@@ -109,7 +109,7 @@ def fake_setup(tmp_path, calls, trilegal_fails=False, reach_arcsec=45.0, field_s
         write_json(output / "host_tables_fake.json", record)
         return record
 
-    def fake_aperture(tic_id, sectors, target, neighbors, output_dir, transport, products=None):
+    def fake_aperture(tic_id, sectors, target, neighbors, output_dir, transport, products=None, geometry=None):
         assert products is not None, "the scene must reuse the TPFs it already retained"
         calls.append("aperture")
         sources = [target, *neighbors]
@@ -153,8 +153,10 @@ def fake_setup(tmp_path, calls, trilegal_fails=False, reach_arcsec=45.0, field_s
         write_json(output / "trilegal_query.json", record)
         return population, output / "trilegal_query.json"
 
-    return {"acquire_tpf_products": fake_tpf, "load_tpf": lambda path, tic_id, sector: {"sector": sector},
-            "aperture_reach_arcsec": lambda cube: reach_arcsec,
+    # The scene reads only each sector's mask, WCS header and epoch; the reach is faked from them.
+    return {"acquire_tpf_products": fake_tpf,
+            "load_catalog_aperture_geometry": lambda path, tic_id, sector: ([[True]], {"sector": sector}, 2019.5),
+            "_catalog_aperture_reach": lambda header, mask: reach_arcsec,
             "acquire_field_context": fake_field, "acquire_host_tables": fake_host,
             "acquire_catalog_aperture": fake_aperture, "acquire_metallicity": fake_metallicity,
             "acquire_background_population": fake_trilegal}
@@ -365,7 +367,7 @@ def test_colourless_neighbour_bound_reaches_characterization_and_evidence(tmp_pa
     original_host = fakes["acquire_host_tables"]
     original_aperture = fakes["acquire_catalog_aperture"]
 
-    def host_with_starhorse(output_dir, service, source_ids):
+    def host_with_starhorse(output_dir, service, source_ids, cone=None):
         record = original_host(output_dir, service, source_ids)
         record["sources"][NEIGHBOR2_ID] = {
             "gaia": gaia,
@@ -374,7 +376,7 @@ def test_colourless_neighbour_bound_reaches_characterization_and_evidence(tmp_pa
         write_json(Path(output_dir) / "host_tables_fake.json", record)
         return record
 
-    def aperture_with_bound(tic_id, sectors, target, neighbors, output_dir, transport, products=None):
+    def aperture_with_bound(tic_id, sectors, target, neighbors, output_dir, transport, products=None, geometry=None):
         record = original_aperture(tic_id, sectors, target, neighbors, output_dir, transport, products=products)
         rows = record["sectors"][0]["source_contributions"]
         positions = [
@@ -427,7 +429,7 @@ def test_aperture_flux_fractions_must_cover_every_requested_sector(tmp_path, mon
     fakes = fake_setup(tmp_path, calls)
     original_aperture = fakes["acquire_catalog_aperture"]
 
-    def one_sector_only(tic_id, sectors, target, neighbors, output_dir, transport, products=None):
+    def one_sector_only(tic_id, sectors, target, neighbors, output_dir, transport, products=None, geometry=None):
         record = original_aperture(tic_id, sectors, target, neighbors, output_dir, transport, products=products)
         record["sectors"] = record["sectors"][:1]
         return record

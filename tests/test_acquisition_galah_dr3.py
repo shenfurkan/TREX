@@ -78,7 +78,7 @@ def test_explicit_download_failure_preserves_only_its_own_transport_diagnostic(t
     assert not list(tmp_path.iterdir())
 
 
-def test_targeted_service_failure_stops_the_ladder_after_both_mirrors_fail(
+def test_targeted_service_failure_is_recorded_and_the_lower_rungs_still_run(
         tmp_path, _zeroed_galah_backoff):
     from trex.acquisition.apogee_dr17 import APOGEE_DR17_COLUMNS
     from trex.acquisition.metallicity import acquire_metallicity
@@ -106,12 +106,13 @@ def test_targeted_service_failure_stops_the_ladder_after_both_mirrors_fail(
     service = SimpleNamespace(_http_get_bytes=retrieve, transport_failures=[],
                               ESA_GAIA_TAP_URL="https://esa.example/tap", AIP_GAIA_TAP_URL="https://aip.example/tap",
                               download=lambda *_: pytest.fail("implicit bulk download"))
-    with pytest.raises(AcquisitionError, match="higher-priority.*connect_timeout") as exc:
+    # The GALAH outage no longer stops the ladder (operator concession
+    # 2026-12-06); this fake answers no lower rung, so SHBoost ends it.
+    with pytest.raises(AcquisitionError, match="SHBoost metallicity query unavailable"):
         acquire_metallicity(tmp_path / "out", tmp_path / "cache", service, ["888"])
     galah_calls = [url for url, _accept in calls if url.startswith(GALAH_DR3_TAP_URL)]
-    assert len(galah_calls) == 3 and len(calls) == 9 and exc.value.retryable
+    assert len(galah_calls) == 3
     assert _zeroed_galah_backoff == [2.0, 4.0]
-    assert exc.value.network_failure is failure
     [record_path] = (tmp_path / "out").glob("metallicity_query_*.json")
     record = json.loads(record_path.read_text())
     galah = record["queries"]["galah"]
@@ -125,8 +126,8 @@ def test_targeted_service_failure_stops_the_ladder_after_both_mirrors_fail(
         "datacentral", "vizier-cfa", "vizier-idia",
     ]
     assert record["queries"]["apogee"]["row_count"] == 0
-    # The outage defers the ladder; it is never answered by a lower rung.
-    assert "gspspec" not in record["queries"] and "shboost" not in record
+    # The outage is recorded and the lower rungs were still asked.
+    assert "gspspec" in record["queries"] and record["shboost"]["status"] == "unavailable"
     assert not (tmp_path / "cache/GALAH_DR3_main_allstar_v2.fits").exists()
 
 
@@ -193,7 +194,9 @@ def test_staged_release_reaches_the_real_consumer_or_records_schema_failure(tmp_
                               ESA_GAIA_TAP_URL="https://esa.example/tap", AIP_GAIA_TAP_URL="https://aip.example/tap",
                               download=lambda *_: pytest.fail("staged release downloaded again"))
     if not valid_schema:
-        with pytest.raises(AcquisitionError, match="lacks required"):
+        # The schema refusal is recorded; the lower rungs then run and this
+        # fake answers none of them (operator concession 2026-12-06).
+        with pytest.raises(AcquisitionError, match="SHBoost metallicity query unavailable"):
             acquire_metallicity(output, cache, service, ["888"])
     else:
         result = acquire_metallicity(output, cache, service, ["888"])
@@ -205,7 +208,7 @@ def test_staged_release_reaches_the_real_consumer_or_records_schema_failure(tmp_
         payload = json.loads((output / artifact["path"]).read_text())
         assert payload["release"] == identity
         assert payload["rows"][0]["row_index_zero_based"] == 3
-    assert len(calls) == 4
+    assert len(calls) == 4 or not valid_schema
     [record_path] = output.glob("metallicity_query_*.json")
     record = json.loads(record_path.read_text())
     galah = record["queries"]["galah"]
@@ -214,7 +217,9 @@ def test_staged_release_reaches_the_real_consumer_or_records_schema_failure(tmp_
     for role in ("forward", "reverse"):
         response = galah[role]["responses"][0]
         assert (output / response["path"]).read_bytes().startswith(b"<VOTABLE")
-    assert record.get("shboost", {}).get("status", "not-needed") == "not-needed"
+    assert record.get("shboost", {}).get("status", "not-needed") == ("not-needed" if valid_schema else "unavailable")
+    if not valid_schema:
+        assert "lacks required" in galah["reason"]
 
 
 def test_targeted_service_returns_exact_rows_and_retains_the_raw_response(tmp_path):
@@ -585,17 +590,17 @@ def _targeted_response(rows, fields=_FIELDS):
 
 
 @pytest.mark.parametrize("body, message", [
-    (b"<html>not a votable</html>", "incomplete"),
+    (b"<html>not a votable</html>", "did not complete"),
     (b'''<VOTABLE version="1.3" xmlns="http://www.ivoa.net/xml/VOTable/v1.3">
     <RESOURCE type="results"><INFO name="QUERY_STATUS" value="ERROR">table not found</INFO>
-    </RESOURCE></VOTABLE>''', "incomplete"),
+    </RESOURCE></VOTABLE>''', "did not complete"),
     (_targeted_response([(2, 0, 0, 0.1, 0.1, 40.0)], fields=_FIELDS_WITHOUT_SOBJECT),
      "required columns"),
     (_targeted_response([(1, "123.0", 0, 0, 0.1, 0.1, 40.0)], fields=_FIELDS_FLOAT_SOURCE),
      "64-bit"),
     (_targeted_response([(1, 999, 0, 0, 0.1, 0.1, 40.0)]), "unrequested"),
     (_targeted_response([]).replace(b"</RESOURCE>", b'<INFO name="QUERY_STATUS" value="OVERFLOW"/></RESOURCE>'),
-     "incomplete"),
+     "did not complete"),
 ])
 def test_targeted_service_refuses_malformed_or_unrequested_responses(tmp_path, body, message):
     service = SimpleNamespace(_http_get_bytes=lambda *_: body, transport_failures=[])
@@ -759,15 +764,18 @@ def test_gaia_neighbourhood_failure_reaches_the_metallicity_refusal(tmp_path):
     service = SimpleNamespace(transport_failures=[], _http_get_bytes=retrieve,
                               ESA_GAIA_TAP_URL="https://esa.example/tap", AIP_GAIA_TAP_URL="https://aip.example/tap",
                               download=lambda *_: pytest.fail("implicit bulk download"))
-    with pytest.raises(AcquisitionError) as raised:
+    # Every host times out: the GALAH refusal is recorded and the ladder ends
+    # at SHBoost (operator concession 2026-12-06).
+    with pytest.raises(AcquisitionError, match="SHBoost metallicity query unavailable") as raised:
         acquire_metallicity(tmp_path / "out", tmp_path / "cache", service, ["888"])
-    assert "forward Gaia DR3-to-DR2 neighbourhood unavailable" in str(raised.value)
-    assert "connect_timeout" in str(raised.value) and raised.value.retryable
+    assert raised.value.retryable
     [record_path] = (tmp_path / "out").glob("metallicity_query_*.json")
-    galah = json.loads(record_path.read_text())["queries"]["galah"]
+    record = json.loads(record_path.read_text())
+    galah = record["queries"]["galah"]
     assert galah["status"] == "unavailable" and galah["failed_direction"] == "forward"
+    assert "forward Gaia DR3-to-DR2 neighbourhood unavailable" in galah["reason"]
     assert galah["backend"] == "gaia.ari.uni-heidelberg.de" and "connect_timeout" in galah["reason"]
-    assert "gspspec" not in json.loads(record_path.read_text())["queries"]
+    assert "gspspec" in record["queries"]
 
 
 def _release(path):

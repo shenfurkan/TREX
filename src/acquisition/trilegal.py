@@ -369,13 +369,19 @@ def _write_record(path, writer, payload):
     writer(Path(path), (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8"))
 
 
-def _submission_record(ra_deg, dec_deg, submitted, output_url, *, status="submitted", field_extinction=None):
+def _submission_record(ra_deg, dec_deg, submitted, output_url, *, status="submitted", field_extinction=None,
+                       aia=None):
     """Describe a submitted job so a rerun can poll it instead of resubmitting."""
-    return {"status": status, "schema_version": 1, "model": "trilegal", "trilegal_version": "1.6",
-            "form_url": FORM_URL, "output_url": output_url, "recorded_utc": _utc_now(),
-            "ra_deg": ra_deg, "dec_deg": dec_deg, "simulated_area_sq_deg": 0.1,
-            **_field_fields(ra_deg, dec_deg), "field_extinction": field_extinction,
-            "submitted_form": [[name, value] for name, value in submitted]}
+    record = {"status": status, "schema_version": 1, "model": "trilegal", "trilegal_version": "1.6",
+              "form_url": FORM_URL, "output_url": output_url, "recorded_utc": _utc_now(),
+              "ra_deg": ra_deg, "dec_deg": dec_deg, "simulated_area_sq_deg": 0.1,
+              **_field_fields(ra_deg, dec_deg), "field_extinction": field_extinction,
+              "submitted_form": [[name, value] for name, value in submitted]}
+    if aia is not None:
+        # A resumed poll must keep the trust provenance of the session that
+        # actually submitted the job, not depend on the next session's bundle.
+        record["tls_trust"] = {"ca_source": "certifi+aia-verified-intermediate", "aia_intermediate": aia}
+    return record
 
 
 def _retained_submission(path, ra_deg, dec_deg):
@@ -463,7 +469,10 @@ def query_trilegal(session, overrides, *, timeout, poll, post_timeout=SUBMISSION
             output_url = retained["output_url"]
             stage = "polling"
             text = poll(session, output_url)
-            return submitted, output_url, text, getattr(session, "exonym_aia_intermediate", None)
+            trust = retained.get("tls_trust")
+            return submitted, output_url, text, (
+                trust.get("aia_intermediate") if isinstance(trust, dict) else
+                getattr(session, "exonym_aia_intermediate", None))
         page = session.get(FORM_URL, timeout=timeout, stream=True, allow_redirects=False)
         page_text = _response_text(page, max_response_bytes, "form page")
         stage = "form"
@@ -479,7 +488,8 @@ def query_trilegal(session, overrides, *, timeout, poll, post_timeout=SUBMISSION
         output_url = result_url(url, response_text)
         if request_path is not None:
             _write_record(request_path, writer, _submission_record(
-                ra_deg, dec_deg, submitted, output_url, field_extinction=field_extinction))
+                ra_deg, dec_deg, submitted, output_url, field_extinction=field_extinction,
+                aia=getattr(session, "exonym_aia_intermediate", None)))
         stage = "polling"
         host_logger(__name__).info("TRILEGAL job submitted; polling its result")
         text = poll(session, output_url)
@@ -601,7 +611,9 @@ def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, 
             try:
                 try:
                     submitted, url, raw, aia = query(create_session(policy))
-                except requests.exceptions.SSLError as exc:
+                except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as exc:
+                    # A proxy or adapter may wrap the same certificate failure in
+                    # ConnectionError; the certificate marker decides, never the type alone.
                     if not _certificate_failure(exc):
                         raise
                     session = create_aia_completed_session(urlparse(FORM_URL).hostname, policy)
@@ -632,7 +644,7 @@ def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, 
     # crash between polling and publication resumes this same job.
     if not request_path.is_file():
         _write_record(request_path, writer, _submission_record(
-            ra_deg, dec_deg, submitted, url, field_extinction=field_extinction))
+            ra_deg, dec_deg, submitted, url, field_extinction=field_extinction, aia=aia))
     try:
         population, query = retain_trilegal(output_dir, ra_deg, dec_deg, submitted, url, raw, aia,
                                             field_extinction=field_extinction,
@@ -649,10 +661,10 @@ def acquire_trilegal(ra_deg, dec_deg, output_dir, policy, *, query_runner=None, 
         # mark it completed to let the next attempt submit anew instead of
         # polling the same rejected result for ever.
         _write_record(request_path, writer, _submission_record(
-            ra_deg, dec_deg, submitted, url, status="completed", field_extinction=field_extinction))
+            ra_deg, dec_deg, submitted, url, status="completed", field_extinction=field_extinction, aia=aia))
         raise
     _write_record(request_path, writer, _submission_record(
-        ra_deg, dec_deg, submitted, url, status="completed", field_extinction=field_extinction))
+        ra_deg, dec_deg, submitted, url, status="completed", field_extinction=field_extinction, aia=aia))
     stage_path = output / STAGE_RECORD_FILE_NAME
     if stage_path.is_file():
         stage_path.unlink()

@@ -717,7 +717,9 @@ def galah_dr3_associations(
         # The live Data Central table carries only the Gaia DR2 source_id; a
         # missing DR3 identity is resolved by the bidirectional neighbourhood
         # check below, not by trusting either side alone.
-        if (row.get("dr3_source_id") not in (None, source_id) or row["dr2_source_id"] != dr2_id
+        # The allstar value may arrive numeric; compare canonical identifiers.
+        dr3_value = row.get("dr3_source_id")
+        if ((dr3_value is not None and _gaia_identifier(dr3_value) != source_id) or row["dr2_source_id"] != dr2_id
                 or len(reverse_close) != 1 or reverse_close[0]["dr3_source_id"] != source_id):
             results[source_id] = {"status": "unavailable", "reason": "ambiguous GALAH DR2-to-DR3 association"}
             continue

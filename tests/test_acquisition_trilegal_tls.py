@@ -19,6 +19,9 @@ def test_the_post_is_not_retried_but_get_is():
     assert retries.total == 3 and retries.status_forcelist == [429, 500, 502, 503, 504]
     assert retries.allowed_methods is not None and "POST" not in retries.allowed_methods
     assert "GET" in retries.allowed_methods
+    # A TLS trust failure is deterministic and must reach the AIA completion at
+    # once, not spend the attempt budget on the same certificate answer.
+    assert retries.other == 0
     session.close()
 
 
@@ -130,7 +133,7 @@ def test_an_issuer_payload_over_the_size_bound_is_refused(monkeypatch):
 
     def verification(leaf, fetch_issuer, _roots, *, hostname):
         assert leaf == "leaf" and hostname == "example.org"
-        return fetch_issuer(ISSUER_URL), ISSUER_URL
+        return fetch_issuer(ISSUER_URL), {"caissuers_url": ISSUER_URL}
 
     monkeypatch.setattr(trilegal_tls, "verified_aia_intermediate", verification)
     monkeypatch.setattr(trilegal_tls.ssl, "get_server_certificate", lambda *_args, **_kwargs: "leaf")

@@ -666,7 +666,9 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
 
     # Update the actual final check's reason, never recompute it using final
     # live evidence or convert a failed transition into convergence.
-    checks[-1] = replace(checks[-1], n_likelihood_calls=total_calls, reason=stop_reason)
+    # A failure before the first stopping check leaves no check to annotate.
+    if checks:
+        checks[-1] = replace(checks[-1], n_likelihood_calls=total_calls, reason=stop_reason)
     result = final_result()
     if stop_reason == "unresolved":
         retain(failed=result)

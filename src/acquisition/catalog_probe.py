@@ -15,7 +15,8 @@ from .apogee_dr17 import (
 from .galah_dr3 import GALAH_DR3_TAP_TABLE, GALAH_DR3_TAP_URL
 from .gspspec import GSP_SPEC_COLUMNS
 from .identity import gaia_identifier
-from .neighbor_tables import GAIA_AP_COLUMNS, SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, STARHORSE_EDR3_TABLE, neighbor_rows
+from .neighbor_tables import (GAIA_AP_COLUMNS, SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, STARHORSE_COLUMNS,
+                              STARHORSE_EDR3_TABLE, neighbor_rows)
 from .tic import MAST_INVOKE_URI, _rows_or_error, tic_cone_request
 from .transport import AcquisitionTransport
 from .votable import parse_votable_bytes
@@ -135,8 +136,15 @@ def probe_requests(ra, dec, radius_arcsec):
              GSP_SPEC_COLUMNS, _DR3_SPEC, ("flags_gspspec",)),
             ("shboost-target", SHBOOST_TABLE, vizier.SHBOOST, vizier.SHBOOST_FIELDS,
              SHBOOST_TARGET_COLUMNS, _SHBOOST, ("xgb_inputflag", "xgb_met_outputflag")),
+            # Production requests the whole StarHorse alias map and GALAH without a cone.
+            ("starhorse", STARHORSE_EDR3_TABLE, vizier.STARHORSE, vizier.STARHORSE_FIELDS,
+             tuple(vizier.STARHORSE_FIELDS),
+             {key: name for key, name in _STARHORSE.items() if name in vizier.STARHORSE_FIELDS},
+             ("sh_outflag", "sh_photoflag")),
+            ("galah", None, vizier.GALAH, vizier.GALAH_FIELDS, tuple(vizier.GALAH_FIELDS), {}, ()),
         ):
-            query = (table, native, {column: aliases[column] for column in columns}, (ra, dec, radius_arcsec))
+            cone = None if native == vizier.GALAH else (ra, dec, radius_arcsec)
+            query = (table, native, {column: aliases[column] for column in columns}, cone)
             requests[f"{host}-exact-{label}"] = ("vizier-exact", endpoint, query, quantities, flags)
     return requests
 
@@ -211,7 +219,15 @@ def read_probe_rows(transport, request, dr3_ids):
         ids = dr3_ids[:8]
         uri = vizier.exact_id_url(endpoint, native, fields, "source_id", ids, cone=cone)
         body = _reply(transport, uri, "application/xml")
-        return fields.keys(), neighbor_rows(body, table, tuple(fields), ids, uri=uri)
+        try:
+            if native == vizier.GALAH:
+                # The probe has DR3 IDs, not GALAH's DR2 keys: zero matches are expected
+                # and still prove the production URL is accepted; an error disproves it.
+                return fields.values(), vizier.mapped_votable(body, native, fields)
+            columns = STARHORSE_COLUMNS if table == STARHORSE_EDR3_TABLE else tuple(fields)
+            return fields.keys(), neighbor_rows(body, table, columns, ids, uri=uri)
+        except ValueError as exc:
+            raise CatalogProbeError(f"{exc} [request {uri}]") from exc
     if protocol == "hats":
         try:
             import lsdb
@@ -228,9 +244,13 @@ def read_probe_rows(transport, request, dr3_ids):
         return frame.columns, frame.to_dict(orient="records")
     args = ({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "MAXREC": _MAX_ROWS, "QUERY": query}
             if protocol == "tap" else query)
-    response = _reply(transport, endpoint + "?" + urlencode(args, quote_via=quote), "application/xml")
+    uri = endpoint + "?" + urlencode(args, quote_via=quote)
+    response = _reply(transport, uri, "application/xml")
     table_name = args.get("-source") if protocol == "vizier" else None
-    parsed = parse_votable_bytes(response, require_query_status=protocol == "tap", empty_table_name=table_name)
+    try:
+        parsed = parse_votable_bytes(response, require_query_status=protocol == "tap", empty_table_name=table_name)
+    except ValueError as exc:
+        raise CatalogProbeError(f"{exc} [request {uri}]") from exc
     if table_name is not None and parsed["table_name"] != table_name:
         raise CatalogProbeError("VizieR returned an unexpected table")
     if parsed["table"] is None:

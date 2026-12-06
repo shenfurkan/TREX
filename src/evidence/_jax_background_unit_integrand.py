@@ -46,8 +46,14 @@ class BackgroundPlanetUnitIntegrand:
             value = getattr(reference, name)
             if isinstance(value, (bool, np.bool_)) or not math.isfinite(float(value)) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive")
-        arrays = [np.asarray(getattr(population, name), dtype=np.float64)
-                  for name in ("tess_mag", "mass_solar", "radius_solar", "teff_k")]
+        # A native-band selection stores tess_mag/target_tess_mag as NaN and keeps
+        # its own band magnitudes, exactly as the scalar ``resolve`` reads them.
+        magnitudes = population.tess_mag if population.selection_mag is None else population.selection_mag
+        depth_mag = (population.target_tess_mag if population.selection_depth_mag is None
+                     else population.selection_depth_mag)
+        arrays = [np.asarray(magnitudes, dtype=np.float64)] + [
+            np.asarray(getattr(population, name), dtype=np.float64)
+            for name in ("mass_solar", "radius_solar", "teff_k")]
         count = arrays[0].size
         if count == 0 or any(value.shape != (count,) or not np.isfinite(value).all() for value in arrays):
             raise ValueError("background columns must be matching finite non-empty one-dimensional arrays")
@@ -63,7 +69,7 @@ class BackgroundPlanetUnitIntegrand:
         self.star_count = count
         self.log_occurrence_weight = float(population.log_occurrence_weight)
         self.field_radius_arcsec = float(population.field_radius_arcsec)
-        delta_mag = arrays[0] - population.target_tess_mag
+        delta_mag = arrays[0] - float(depth_mag)
         ratio = np.power(10.0, POGSON_FLUX_EXPONENT * delta_mag)
         fraction = ratio / (1.0 + ratio)
         if not np.isfinite(fraction).all() or (fraction <= 0.0).any() or (fraction >= 1.0).any():

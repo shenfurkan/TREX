@@ -60,7 +60,20 @@ VIZIER_SHBOOST_COLUMNS = {
 _VIZIER_TABLES = {
     GAIA_DR3_AP_TABLE: (vizier.GAIA_AP, vizier.GAIA_AP_FIELDS),
     SHBOOST_TABLE: (vizier.SHBOOST, vizier.SHBOOST_FIELDS),
+    STARHORSE_EDR3_TABLE: (vizier.STARHORSE, vizier.STARHORSE_FIELDS),
 }
+
+
+def _vizier_neighbor_fields(table, columns):
+    mirror, aliases = _VIZIER_TABLES[table]
+    if table == STARHORSE_EDR3_TABLE and tuple(columns) == STARHORSE_COLUMNS:
+        # Keep the retained AIP projection; the I/354 ReadMe and AIP v1.2
+        # changelog support the consumed fields without the revised colours.
+        return mirror, aliases
+    missing = [name for name in columns if name not in aliases]
+    if missing:
+        raise ValueError(f"{mirror} has no admitted equivalent for columns: {', '.join(missing)}")
+    return mirror, {name: aliases[name] for name in columns}
 
 
 def _vizier_shboost_url(columns, source_ids, endpoint=VIZIER_SHBOOST_TAP_URL):
@@ -89,8 +102,8 @@ def neighbor_rows(body, table, columns, source_ids=None, *, uri=""):
     """
     try:
         if vizier.is_asu(uri):
-            mirror_table, aliases = _VIZIER_TABLES[table]
-            rows = vizier.mapped_votable(body, mirror_table, {name: aliases[name] for name in columns})
+            mirror_table, fields = _vizier_neighbor_fields(table, columns)
+            rows = vizier.mapped_votable(body, mirror_table, fields)
         else:
             parsed = parse_votable_bytes(body)
             if list(parsed["table"].colnames) != list(columns):
@@ -98,15 +111,18 @@ def neighbor_rows(body, table, columns, source_ids=None, *, uri=""):
             rows = [dict(zip(columns, row, strict=True)) for row in parsed["data"]]
     except Exception as exc:
         raise ValueError(f"{table} response failed complete-VOTable validation: {exc}") from exc
-    # CDS integer fields omit leading zeros in these digit-wise quality codes.
-    if vizier.is_asu(uri) and table == GAIA_DR3_AP_TABLE:
+    # Integer fields omit leading zeros in these digit-wise quality codes: CDS
+    # always serves them as integers, and a TAP host may too (the StarHorse
+    # ReadMe declares sh_outflag I4), so any integer is zero-padded.
+    if table in (GAIA_DR3_AP_TABLE, STARHORSE_EDR3_TABLE):
+        flag, width, maximum = ("flags_flame", 2, 22) if table == GAIA_DR3_AP_TABLE else ("sh_outflag", 4, 9999)
         for row in rows:
-            value = row.get("flags_flame")
-            if value is None:
+            value = row.get(flag)
+            if value is None or (type(value) is str and not vizier.is_asu(uri)):
                 continue
-            if type(value) is not int or not 0 <= value <= 22:
-                raise ValueError(f"{table} response has an invalid flags_flame encoding")
-            row["flags_flame"] = f"{value:02d}"
+            if type(value) is not int or not 0 <= value <= maximum:
+                raise ValueError(f"{table} response has an invalid {flag} encoding")
+            row[flag] = f"{value:0{width}d}"
     if "missing" in [identity_status(row["source_id"]) for row in rows]:
         raise ValueError(f"{table} response contains an incomplete row with no source identity")
     try:
@@ -244,7 +260,7 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
     source_ids = [gaia_identifier(value) for value in source_ids]
     if len(source_ids) != len(set(source_ids)):
         raise ValueError("neighbour table source identities must be unique")
-    rows, last_failure, unavailable_backends = [], None, []
+    rows = []
     retained_rows, retained_responses, retained_source_queries, previous = _retained_neighbor_responses(
         output_dir, retained_query, table, columns, source_ids)
     if previous is not None:
@@ -277,17 +293,18 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
         arguments = urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query})
         record["query"] = query
         body = body_rows = None
-        validation_reasons = []
-        transport_failed = False
-        split_chunk = False
+        last_failure = None
+        split_attempt = None
         for backend_name, base_url in backends:
-            if backend_name in unavailable_backends:
-                continue
             # The two ASU mirrors use the same published aliases; TAP uses ADQL.
             if vizier.is_asu(base_url):
-                mirror_table, aliases = _VIZIER_TABLES[table]
-                url = vizier.exact_id_url(base_url, mirror_table, {name: aliases[name] for name in columns},
-                                          "source_id", chunk, cone=cone)
+                try:
+                    mirror_table, fields = _vizier_neighbor_fields(table, columns)
+                except ValueError as exc:
+                    record["backends"].append({"backend": backend_name, "chunk": chunk_index, "uri": base_url,
+                                               "status": "unavailable", "reason": str(exc)})
+                    continue
+                url = vizier.exact_id_url(base_url, mirror_table, fields, "source_id", chunk, cone=cone)
             elif backend_name == "vizier-shboost":
                 url = _vizier_shboost_url(columns, chunk, base_url)
             else:
@@ -299,20 +316,14 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
             # Decisions below use this attempt's failure only, never one left by an earlier chunk.
             if attempt_failure is not None:
                 last_failure = attempt_failure
-                transport_failed = True
-                unavailable_backends.append(backend_name)
-                if backend_name not in record["failed_backends"]:
-                    record["failed_backends"].append(backend_name)
             record["backends"].append(backend)
             if (body is None and table == SHBOOST_TABLE and backend_name == "gaia-aip"
                     and len(chunk) > 1 and attempt_failure is not None
                     and (attempt_failure.category == "read_timeout"
                          or (attempt_failure.category == "http_status" and attempt_failure.http_status == 400))):
-                unavailable_backends.remove(backend_name)
-                chunks.extend([source_id] for source_id in chunk)
-                backend["recovery"] = "retry-exact-source"
-                split_chunk = True
-                break
+                # Try CDS for the whole batch before retrying one source at a time.
+                split_attempt = backend
+                continue
             # A read timeout and an HTTP 400 refusal both fail the sync connection, not the query.
             if (body is None and table == SHBOOST_TABLE and backend_name == "gaia-aip"
                     and attempt_failure is not None
@@ -327,8 +338,6 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
                 else:
                     record["uri"] = async_url
                     accepted_backend = "gaia-aip-async"
-                    if backend_name in unavailable_backends:
-                        unavailable_backends.remove(backend_name)
                     async_record.update(status="available", uri=async_url)
                 record["backends"].append(async_record)
                 backend = async_record
@@ -340,10 +349,7 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
                     body_rows = neighbor_rows(body, table, columns, chunk, uri=record["uri"])
                 except (ValueError, KeyError, TypeError, RuntimeError) as exc:
                     reason = f"{type(exc).__name__}: {exc}"
-                    validation_reasons.append(f"{accepted_backend}: {reason}")
                     backend.update(status="unavailable", reason=reason)
-                    if accepted_backend not in record["failed_backends"]:
-                        record["failed_backends"].append(accepted_backend)
                     rejected_name = "{0}_rejected_chunk{1:02d}_{2}.xml".format(
                         response_name.removesuffix(".xml"), chunk_index, uuid4().hex[:8])
                     write_bytes(output_dir / rejected_name, body)
@@ -355,20 +361,13 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
                 else:
                     record["backend"] = accepted_backend
                     break
-        if split_chunk:
-            continue
         if body is None:
-            record["status"] = "unavailable"
-            if validation_reasons and not transport_failed:
-                record["reason"] = "; ".join(validation_reasons)
-            elif validation_reasons:
-                record["reason"] = "no backend returned a response for chunk {0} ({1}); {2}".format(
-                    chunk_index, ", ".join(record["failed_backends"]) or "none",
-                    "; ".join(validation_reasons))
-            else:
-                record["reason"] = "no backend returned a response for chunk {0} ({1})".format(
-                    chunk_index, ", ".join(record["failed_backends"]) or "none")
-            return record, None, last_failure
+            if split_attempt is not None:
+                split_attempt["recovery"] = "retry-exact-source"
+                chunks.extend([source_id] for source_id in chunk)
+                continue
+            record.update(status="unavailable", reason=f"no backend returned a usable response for chunk {chunk_index}")
+            break
         source_query = {"uri": record["uri"], "backend": record["backend"], "chunk": chunk_index,
                         "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
         name = (response_name if len(chunks) == 1 and not retained_responses
@@ -384,6 +383,13 @@ def fetch_neighbor_table(output_dir, service, *, table, columns, source_ids, res
         if len(record["responses"]) == 1:
             record["response"] = record["responses"][0]
         rows.extend(body_rows)
+    failures = [attempt for attempt in record["backends"] if attempt["status"] == "unavailable"]
+    record["failed_backends"] = list(dict.fromkeys(attempt["backend"] for attempt in failures))
+    if record["status"] == "unavailable":
+        record["reason"] += "; " + "; ".join(
+            f"{attempt['backend']} (chunk {attempt['chunk']}): {attempt['reason']}" for attempt in failures
+        )
+        return record, None, last_failure
     record["status"] = "available"
     record["row_count"] = len(rows)
     return record, rows, None
@@ -438,18 +444,16 @@ def _retained_host_rows(output, query, table, columns, source_ids):
 
 
 def neighbor_backends(service, table, *, cone=None):
-    """Choose only hosts publishing this exact catalogue and release."""
+    """Choose same-release hosts; a cone can constrain ASU but is not required for exact IDs."""
     aip = ("gaia-aip", service.AIP_GAIA_TAP_URL)
-    mirrors = vizier.VIZIER_MIRRORS if cone is not None else ()
+    mirrors = vizier.VIZIER_MIRRORS
     if table == GAIA_DR3_AP_TABLE:
         return (("esa-tap", service.ESA_GAIA_TAP_URL), *mirrors, aip,
                 ("gaia-ari", AcquisitionTransport.ARI_GAIA_TAP_URL))
     if table == SHBOOST_TABLE:
         return (*mirrors, aip, ("vizier-shboost", VIZIER_SHBOOST_TAP_URL))
     if table == STARHORSE_EDR3_TABLE:
-        # VizieR does not identify its StarHorse minor version; v1.2 corrected
-        # colour columns that are part of the requested v1.1 record.
-        return (aip,)
+        return (aip, *mirrors)
     raise ValueError(f"no neighbour backends for {table}")
 
 

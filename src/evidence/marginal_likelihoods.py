@@ -215,8 +215,9 @@ def compute_fpp_nfpp(
     if norm_status == "all_neginf" and zero_sampled:
         return float("nan"), float("nan"), probs, "degenerate_evidence"
     if norm_status != "ok":
-        fpp = 1.0 if norm_status == "all_neginf" else float("nan")
-        return fpp, float("nan"), probs, norm_status
+        # No scenario explains the data: a failed computation, not maximal FPP,
+        # so no number is returned that a consumer could publish.
+        return float("nan"), float("nan"), probs, norm_status
 
     if effective_sample_sizes is not None:
         unconverged = degenerate_evidence_scenarios(values, effective_sample_sizes)

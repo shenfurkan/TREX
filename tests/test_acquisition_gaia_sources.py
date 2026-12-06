@@ -51,7 +51,8 @@ def test_cone_reports_a_non_dr3_reference_epoch_as_a_wrong_release(tmp_path):
     record = json.loads((tmp_path / "gaia_cone_query.json").read_text())
     assert record["status"] == "unavailable" and "GaiaReleaseError" in record["reason"]
     assert "2015.5" in record["reason"] and "incomplete astrometric" not in record["reason"]
-    assert len(record["responses"]) == 2
+    # ESA, both VizieR mirrors, AIP and ARI each serve DR3; every one is asked and retained.
+    assert len(record["responses"]) == 5
     for response in record["responses"]:
         assert (tmp_path / response["path"]).read_bytes() == body
 

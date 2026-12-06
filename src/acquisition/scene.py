@@ -375,6 +375,10 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     host = _find_available(output / "host", "host_tables_*.json", source_ids)
     if host is None:
         host = acquire_host_tables(output / "host", transport, source_ids, cone=cone)
+    missing = [source_id for source_id in source_ids if source_id not in (host.get("sources") or {})]
+    if missing:
+        # A truncated or older retained record must refuse by name, not KeyError.
+        raise AcquisitionError("retained host tables lack sources: " + ", ".join(missing))
     target = with_astrophysical_parameters(target, host["sources"][target_id].get("gaia"))
     neighbors = [with_astrophysical_parameters(n, host["sources"][n["source_id"]].get("gaia")) for n in neighbors]
     physics = select_host_physics(target, tic)

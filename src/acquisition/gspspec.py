@@ -23,6 +23,7 @@ GSP_SPEC_COLUMNS = (
     "logg_gspspec", "logg_gspspec_lower", "logg_gspspec_upper",
     "mh_gspspec", "mh_gspspec_lower", "mh_gspspec_upper", "flags_gspspec",
 )
+_VIZIER_GSP_SPEC_FIELDS = {name: vizier.GAIA_AP_FIELDS[name] for name in GSP_SPEC_COLUMNS}
 
 # Recio-Blanco et al. (2023), A&A 674, A29, Eq. 9 and Table 3,
 # DOI 10.1051/0004-6361/202243750: third-order [M/H] calibration.
@@ -47,8 +48,7 @@ def parse_gspspec_table(body: bytes, *, uri="") -> list[dict[str, Any]]:
     """Read every GSP-Spec row from a complete VOTable."""
     try:
         if vizier.is_asu(uri):
-            rows = vizier.mapped_votable(body, vizier.GAIA_AP,
-                                         {name: vizier.GAIA_AP_FIELDS[name] for name in GSP_SPEC_COLUMNS})
+            rows = vizier.mapped_votable(body, vizier.GAIA_AP, _VIZIER_GSP_SPEC_FIELDS)
             for row in rows:
                 row["source_id"] = gaia_identifier(row["source_id"])
             return rows
@@ -97,9 +97,7 @@ def fetch_gspspec(output_dir: Path, service: Any, source_ids: list[str], *, cone
         arguments = urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable", "QUERY": query})
         chunk_rows, failure = None, None
         for mirror, (backend, endpoint) in enumerate(neighbor_backends(service, GSP_SPEC_TABLE, cone=cone)):
-            url = (vizier.exact_id_url(endpoint, vizier.GAIA_AP,
-                                       {name: vizier.GAIA_AP_FIELDS[name] for name in GSP_SPEC_COLUMNS},
-                                        "source_id", chunk, cone=cone)
+            url = (vizier.exact_id_url(endpoint, vizier.GAIA_AP, _VIZIER_GSP_SPEC_FIELDS, "source_id", chunk, cone=cone)
                    if vizier.is_asu(endpoint) else endpoint + "?" + arguments)
             body, attempt, attempt_failure = catalog_attempt(service, backend, url)
             if body is not None:

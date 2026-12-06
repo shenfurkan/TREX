@@ -680,7 +680,7 @@ def generate_diagnostics(
         result.degenerate = True
         diags.append(TrexDiagnostic(
             name="all-neginf", status="fail",
-            message="All lnZ are -inf. FPP=1.0 is a failed computation.",
+            message="All lnZ are -inf: a failed computation; no FPP is reported.",
         ))
 
     if result.degenerate:

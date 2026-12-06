@@ -7,6 +7,13 @@ import numpy as np
 from astropy.io.votable import parse
 
 
+def _info_summary(infos) -> str:
+    """The provider's INFO name=value (content) entries, bounded for error messages."""
+    parts = [f"{info.name}={info.value}" + (f" ({str(info.content).strip()[:160]})" if info.content else "")
+             for info in infos]
+    return "; ".join(parts)[:800] or "no INFO"
+
+
 def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True,
                         empty_table_name: str | None = None) -> dict:
     """Return the single complete result table of a VOTable response.
@@ -54,7 +61,8 @@ def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True,
                     and [info.value for info in resource.infos if info.name == "matches"] == ["0"]):
                 return {"data": [], "table": None, "table_name": empty_table_name}
     if len(tables) != 1:
-        raise ValueError(f"archive response must contain exactly one result table, got {len(tables)}")
+        raise ValueError(f"archive response must contain exactly one result table, got {len(tables)}"
+                         f" ({_info_summary(infos)})")
     element = tables[0]
     rows = [
         # .item() turns NumPy scalars into Python ints/floats/str; int64 IDs stay exact.
@@ -70,8 +78,17 @@ def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True,
             and not any(info.name == "matches" and info.value == "0" for info in infos)):
         # A metadata-only ASU reply can describe a real table without running the query.
         raw_table = ElementTree.fromstring(raw_bytes).find(".//{*}TABLE")
+        if (raw_table is not None and raw_table.find("{*}DATA") is None and element.name == empty_table_name
+                and any(info.name == "request_date" for info in infos)):
+            # VizieR 7.6 states zero matches by an executed query (request_date,
+            # "Query execution date") on the requested table with no DATA and no
+            # matches INFO (real CfA/IDIA replies, 2026-12-06). A reply that
+            # never ran the query carries no execution date and is still refused.
+            return {"data": [], "table": None, "table_name": empty_table_name}
         if raw_table is None or raw_table.find("{*}DATA") is None:
-            raise ValueError(f"VizieR {empty_table_name} did not return data or report zero matches")
+            # Name the table and INFO the provider sent so a refused reply can be diagnosed.
+            raise ValueError(f"VizieR {empty_table_name} did not return data or report zero matches"
+                             f" (table {element.name!r}; {_info_summary(infos)})")
 
     names = [field.name for field in element.fields]
     if len(set(names)) != len(names):

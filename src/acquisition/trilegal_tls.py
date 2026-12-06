@@ -9,7 +9,8 @@ root; verification is never disabled.
 Session attributes (shared with an embedding supervisor that builds its own
 sessions): ``exonym_ca_source`` names the trust source, and an AIA-completed
 session also carries ``exonym_ca_bundle_path`` (a temporary PEM bundle the
-caller must delete after use) and ``exonym_aia_intermediate`` (provenance).
+caller must delete after use) and ``exonym_aia_intermediate`` (the verified
+certificate, its fingerprint, validity interval and caIssuers locator).
 These attribute names keep their spelling because the supervisor's session
 builder is the producer; renaming them here alone would silently drop its
 trust provenance and leak the temporary bundle.
@@ -17,7 +18,9 @@ trust provenance and leak the temporary bundle.
 dependencies of TREX.
 """
 
+import hashlib
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import ssl
 import tempfile
@@ -48,12 +51,40 @@ def _issuer_url(url):
     return url
 
 
+def _intermediate_provenance(intermediate, url):
+    """Return the verified CA certificate and the facts that identify it.
+
+    The PEM is retained so the record names the exact certificate that completed
+    this chain, not only the URL it came from; the fingerprint and validity
+    interval let a later read detect a different or expired intermediate.
+    """
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    der = intermediate.public_bytes(Encoding.DER)
+    return {
+        "caissuers_url": url,
+        "pem": intermediate.public_bytes(Encoding.PEM).decode("ascii"),
+        "sha256": hashlib.sha256(der).hexdigest(),
+        "subject": intermediate.subject.rfc4514_string(),
+        "issuer": intermediate.issuer.rfc4514_string(),
+        "serial_number": str(intermediate.serial_number),
+        "not_valid_before_utc": intermediate.not_valid_before_utc.isoformat(),
+        "not_valid_after_utc": intermediate.not_valid_after_utc.isoformat(),
+        "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "verification": (
+            "certificate issued the served leaf and chains to a certifi root; "
+            "the request still verifies its own chain and hostname"
+        ),
+    }
+
+
 def verified_aia_intermediate(leaf_pem, fetch_issuer, roots_pem, *, hostname=None):
     """Complete a server chain with cryptography's RFC 5280 path verifier.
 
     The leaf's first DNS SAN is used only when the historical caller omits
     hostname; the subsequent HTTPS handshake still verifies its actual hostname.
-    Issuers are bounded, publisher-restricted, and tried in document order.
+    Issuers are bounded, publisher-restricted, and tried in document order. The
+    second return value is the retained-certificate provenance record.
     """
     from cryptography import x509
     from cryptography.hazmat.primitives.serialization import Encoding
@@ -113,7 +144,7 @@ def verified_aia_intermediate(leaf_pem, fetch_issuer, roots_pem, *, hostname=Non
         except (TrilegalUnavailableError, ValueError, VerificationError, requests.RequestException) as exc:
             failures.append(f"{url}: {type(exc).__name__}: {exc}")
             continue
-        return intermediate.public_bytes(Encoding.PEM), url
+        return intermediate.public_bytes(Encoding.PEM), _intermediate_provenance(intermediate, url)
     raise TrilegalUnavailableError("no permitted caIssuers certificate completes a trusted server chain: "
                                   + "; ".join(failures), category="tls")
 
@@ -133,7 +164,9 @@ def create_session(policy):
         session.verify = True
     session.exonym_ca_source = "certifi" if session.verify is not True else "system-trust-store"
     # POST is not retried: a resent form would start a second TRILEGAL simulation.
-    retry = Retry(total=policy.attempts - 1, backoff_factor=policy.backoff_seconds,
+    # A certificate failure is deterministic, so retrying it would only delay the
+    # verified AIA completion; connect/read/status retries keep their own budgets.
+    retry = Retry(total=policy.attempts - 1, backoff_factor=policy.backoff_seconds, other=0,
                   status_forcelist=[429, 500, 502, 503, 504], allowed_methods=["GET"])
     session.mount("https://", HTTPAdapter(max_retries=retry))
     return session
@@ -181,7 +214,7 @@ def create_aia_completed_session(host, policy):
         except requests.RequestException as exc:
             raise unavailable("caIssuers download failed", exc) from exc
 
-    intermediate, url = verified_aia_intermediate(leaf, fetch_issuer, roots, hostname=host)
+    intermediate, provenance = verified_aia_intermediate(leaf, fetch_issuer, roots, hostname=host)
     descriptor, name = tempfile.mkstemp(suffix=".pem")
     try:
         with os.fdopen(descriptor, "wb") as handle:
@@ -190,7 +223,7 @@ def create_aia_completed_session(host, policy):
         session.verify = name
         session.exonym_ca_source = "certifi+aia-verified-intermediate"
         session.exonym_ca_bundle_path = name
-        session.exonym_aia_intermediate = {"caissuers_url": url}
+        session.exonym_aia_intermediate = provenance
         return session
     except BaseException:
         os.unlink(name)

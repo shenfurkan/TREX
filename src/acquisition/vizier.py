@@ -14,6 +14,7 @@ VIZIER_MIRRORS = (
 )
 VIZIER_MAX_ROWS = 10000
 GAIA_COORDINATE_ROUNDING_ARCSEC = 3600 * 10**-11
+STARHORSE_COORDINATE_ROUNDING_ARCSEC = 3600 * 10**-10
 
 GAIA_SOURCE = "I/355/gaiadr3"
 GAIA_AP = "I/355/paramp"
@@ -50,6 +51,13 @@ GAIA_AP_FIELDS = {
     "mh_gspspec": "[M/H]-S", "mh_gspspec_lower": "b_[M/H]-S", "mh_gspspec_upper": "B_[M/H]-S",
     "flags_gspspec": "Flags",
 }
+STARHORSE_FIELDS = {
+    "source_id": "Source",
+    "mass16": "mass16", "mass50": "mass50", "mass84": "mass84", "teff50": "teff50",
+    "logg16": "logg16", "logg50": "logg50", "logg84": "logg84",
+    "dist16": "dist16", "dist50": "dist50", "dist84": "dist84", "av50": "AV50",
+    "fidelity": "fidelity", "sh_photoflag": "FlagPhoto", "sh_outflag": "FlagOut",
+}
 SHBOOST_FIELDS = {
     "source_id": "GaiaDR3", "xgbdist_mass_mean": "Massmean", "xgbdist_mass_std": "s_Massmean",
     "xgbdist_logg_mean": "loggmean", "xgbdist_logg_std": "s_loggmean",
@@ -73,11 +81,12 @@ _UNITS = {
     "deg": {"deg"}, "mas": {"mas"}, "mas/yr": {"mas/yr", "mas.yr-1", "mas.yr**-1"},
     "e-/s": {"e-/s", "electron/s", "e-.s-1", "e-.s**-1"},
     "um-1": {"1/um", "um-1", "um**-1"}, "mag": {"mag"},
-    "K": {"K"}, "pc": {"pc"}, "Gyr": {"Gyr"},
+    "K": {"K"}, "pc": {"pc"}, "kpc": {"kpc"}, "Gyr": {"Gyr"},
     "Msun": {"Msun", "solMass"}, "Rsun": {"Rsun", "solRad"},
     "logg": {"[cm/s2]", "log(cm/s2)", "log(cm.s-2)", "log(cm.s**-2)", "dex(cm/s2)"},
     "logK": {"[K]", "log(K)", "dex(K)"},
     "dex": {"", "[-]", "dex", "log(-)", "log()", "---", "-"},
+    "dimensionless": {"", "1", "---", "-"},
 }
 _TABLE_UNITS = {
     GAIA_SOURCE: {
@@ -94,6 +103,12 @@ _TABLE_UNITS = {
             ("Mass-Flame", "Msun"), ("Rad-Flame", "Rsun"), ("[M/H]-S", "dex"),
         ) for prefix in ("", "b_", "B_")},
         "Age-Flame": "Gyr", "Dist": "pc",
+    },
+    STARHORSE: {
+        **dict.fromkeys(("mass16", "mass50", "mass84"), "Msun"),
+        **dict.fromkeys(("logg16", "logg50", "logg84"), "logg"),
+        **dict.fromkeys(("dist16", "dist50", "dist84"), "kpc"),
+        "teff50": "K", "AV50": "mag", "fidelity": "dimensionless",
     },
     SHBOOST: {
         **dict.fromkeys(("Massmean", "s_Massmean"), "Msun"),
@@ -120,7 +135,7 @@ def gaia_field_cone(target, neighbors):
     coordinates = [(row.get("ra_deg"), row.get("dec_deg")) for row in (target, *neighbors)]
     if any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)
            for coordinate in coordinates for value in coordinate):
-        # Legacy reports can support exact-ID TAP even if they cannot bound an ASU cone.
+        # Exact-ID queries can still run when a legacy report cannot bound a cone.
         return None
     (ra, dec), *positions = coordinates
     if any(not 0 <= x < 360 or not -90 <= y <= 90 for x, y in coordinates):
@@ -137,14 +152,21 @@ def asu_url(endpoint, table, fields, *, cone=None, constraints=None):
     parameters = {"-source": table, "-out": ",".join(fields), "-out.max": VIZIER_MAX_ROWS}
     if cone is not None:
         ra, dec, radius = cone
-        parameters.update({"-c": f"{ra:.12f} {dec:+.12f}", "-c.rs": radius, "-c.ep": "J2016"})
+        # ASU uses the declination sign to delimit decimal coordinates and a
+        # numeric epoch separate from the equinox (J2016 is not an ASU epoch).
+        parameters.update({"-c": f"{ra:.12f}{dec:+.12f}", "-c.rs": f"{radius:.12f}",
+                           "-c.eq": "J2000", "-c.ep": "2016.0"})
     parameters.update(constraints or {})
     return endpoint + "?" + urlencode(parameters, quote_via=quote)
 
 
 def exact_id_url(endpoint, table, fields, identity, source_ids, *, cone=None):
-    """VizieR ASU numeric alternatives; never send IDs through floating point."""
-    return asu_url(endpoint, table, fields.values(), cone=cone, constraints={fields[identity]: "|".join(source_ids)})
+    """Use ASU's numeric list constraint, keeping each ID as a decimal string."""
+    if table == STARHORSE and cone is not None:
+        # CDS reports coarser Gaia positions for I/354; cover both axes' rounding at the cone edge.
+        ra, dec, radius = cone
+        cone = ra, dec, radius + STARHORSE_COORDINATE_ROUNDING_ARCSEC
+    return asu_url(endpoint, table, fields.values(), cone=cone, constraints={fields[identity]: ",".join(source_ids)})
 
 
 def mapped_votable(body, table, fields, *, identity="source_id"):

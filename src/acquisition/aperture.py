@@ -362,6 +362,8 @@ def equatorial_celestial_wcs(wcs):
 
 def source_positions(wcs_header, target, neighbors, epoch_jyear=None, *, wcs_factory=None):
     """Project source ICRS coordinates into the TPF at its observation epoch."""
+    from astropy.wcs import NoConvergence
+
     if wcs_factory is None:
         from astropy.wcs import WCS
         wcs_factory = WCS
@@ -384,7 +386,9 @@ def source_positions(wcs_header, target, neighbors, epoch_jyear=None, *, wcs_fac
             x_value, y_value = wcs.world_to_pixel_values(ra_deg, dec_deg)
             x_pixel = float(np.asarray(x_value))
             y_pixel = float(np.asarray(y_value))
-        except Exception as exc:
+        except (KeyError, TypeError, ValueError, ArithmeticError, NoConvergence) as exc:
+            # Malformed astrometry or a WCS that cannot invert this position; any
+            # other exception is a defect and propagates unrelabelled.
             raise ApertureSceneError("archival Gaia source {0} cannot be projected into the TPF".format(source_id)) from exc
         if not math.isfinite(x_pixel) or not math.isfinite(y_pixel):
             raise ApertureSceneError("archival Gaia source {0} has non-finite TPF coordinates".format(source_id))

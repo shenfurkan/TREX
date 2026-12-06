@@ -102,6 +102,14 @@ def _parsed_rows(body, field, chunk):
         if dtype.kind != "i" or dtype.itemsize != 8:
             raise ValueError("Gaia neighbourhood identifiers must be signed 64-bit integers")
     rows = [dict(zip(DR2_NEIGHBOURHOOD_COLUMNS, row)) for row in parsed["data"]]
+    # ESA serves proper_motion_propagation as boolean; ARI (DaCHS) as a short
+    # 0/1 flag with -32768 as null. Only an exact 0 or 1 is read as the flag;
+    # null or any other value stays non-boolean and is refused below.
+    if parsed["table"]["proper_motion_propagation"].dtype.kind in "iu":
+        for row in rows:
+            flag = row["proper_motion_propagation"]
+            if not isinstance(flag, bool) and flag in (0, 1):
+                row["proper_motion_propagation"] = bool(flag)
     if any(_gaia_identifier(row[field]) not in chunk for row in rows):
         raise ValueError("Gaia neighbourhood returned an unrequested source")
     pairs = [tuple(_gaia_identifier(row[name]) for name in DR2_NEIGHBOURHOOD_COLUMNS[:2]) for row in rows]

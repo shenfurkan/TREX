@@ -76,23 +76,24 @@ def test_neighbourhood_query_accepts_a_string_output_dir_and_retains_the_body(tm
 
 
 def test_neighbourhood_query_reports_unrequested_ids_separately_from_incomplete(tmp_path):
-    service, calls = _service([_votable(dr3_id=999), _votable(dr3_id=999)])
+    service, calls = _service([_votable(dr3_id=999), _votable(dr3_id=999), _votable(dr3_id=999)])
     record, rows, failure = query_gaia_neighborhood(tmp_path, service, "dr3_source_id", [123], "rid")
     assert rows is None and record["status"] == "unavailable"
     assert "unrequested source" in record["reason"] and "unexpected columns" not in record["reason"]
     assert failure.category == "provider" and "unrequested source" in failure.reason
-    assert len(calls) == 2 and len(record["responses"]) == 2
+    assert len(calls) == 3 and len(record["responses"]) == 3
     assert all(item["status"] == "unavailable" for item in record["responses"])
 
 
 def test_neighbourhood_query_reports_a_wrong_release_schema(tmp_path):
     body = _votable().replace(b'name="angular_distance"', b'name="distance_pc"')
-    service, calls = _service([body, body])
+    # ESA, AIP and ARI serve the same release, so each is asked before the query fails.
+    service, calls = _service([body, body, body])
     record, rows, failure = query_gaia_neighborhood(tmp_path, service, "dr3_source_id", [123], "rid")
     assert rows is None and record["status"] == "unavailable"
     assert "wrong release or schema" in record["reason"] and "unrequested" not in record["reason"]
     assert failure.category == "provider" and "wrong release or schema" in failure.reason
-    assert len(calls) == 2 and len(record["responses"]) == 2
+    assert len(calls) == 3 and len(record["responses"]) == 3
 
 
 def test_a_malformed_first_body_tries_the_mirror(tmp_path):
@@ -108,10 +109,11 @@ def test_a_malformed_first_body_tries_the_mirror(tmp_path):
 
 
 def test_two_malformed_bodies_are_a_retryable_provider_failure(tmp_path):
-    service, calls = _service([b"<html>truncated</html>", b"<html>also truncated</html>"])
+    service, calls = _service([b"<html>truncated</html>", b"<html>also truncated</html>",
+                               b"<html>truncated again</html>"])
     record, rows, failure = query_gaia_neighborhood(tmp_path, service, "dr3_source_id", [123], "rid")
     assert rows is None and record["status"] == "unavailable"
-    assert len(calls) == 2 and len(record["responses"]) == 2
+    assert len(calls) == 3 and len(record["responses"]) == 3
     assert all(item["status"] == "unavailable" for item in record["responses"])
     assert failure.category == "provider" and failure.retryable
     assert "incomplete" in failure.reason.lower() or "unexpected" in failure.reason.lower()

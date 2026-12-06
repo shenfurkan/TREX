@@ -417,6 +417,8 @@ def select_neighbor_properties(neighbor, source_id, tic_record=None, gaia_record
     evaluations.extend(supplemental_evaluations)
     if supplemental is not None:
         return supplemental, None, evaluations
+    if not isinstance(gaia_record, dict) or not isinstance(gaia_record.get("neighbors", {}), dict):
+        raise ValueError("retained Gaia neighbour record is malformed")
     entry = gaia_record.get("neighbors", {}).get(source_id, {})
     shboost = entry.get("shboost")
     if shboost is not None:

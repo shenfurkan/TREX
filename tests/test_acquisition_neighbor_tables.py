@@ -1,4 +1,4 @@
-"""Synthetic complete and failed archive-table transport contracts."""
+"""Archive-table transport contracts and offline replay of retained responses."""
 
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -25,21 +25,27 @@ def test_neighbor_table_retains_complete_votable(tmp_path):
     assert response["uri"].startswith("https://") and response["retrieved_utc"].endswith("Z")
 
 
-def test_neighbor_table_access_denial_defers_after_both_hosts_fail(tmp_path, monkeypatch):
+def test_neighbor_table_access_denial_defers_after_both_hosts_fail(tmp_path):
+    from unittest.mock import patch
+
     calls = []
 
     def denied(request, timeout):
         calls.append(request.full_url)
         raise HTTPError(request.full_url, 403, "forbidden", {}, None)
 
-    monkeypatch.setattr(transport, "urlopen", denied)
     service = transport.AcquisitionTransport(transport.NetworkPolicy(True))
-    record, rows, failure = fetch_neighbor_table(
-        tmp_path, service, table="gaia.table", columns=("source_id",), source_ids=["123"],
-        response_name="response.xml", backends=(("esa", "https://esa.example/tap"),
-                                                  ("aip", "https://aip.example/tap")))
+    with patch.object(transport, "urlopen", autospec=True, side_effect=denied):
+        record, rows, failure = fetch_neighbor_table(
+            tmp_path, service, table="gaia.table", columns=("source_id",), source_ids=["123"],
+            response_name="response.xml", backends=(("esa", "https://esa.example/tap"),
+                                                     ("aip", "https://aip.example/tap")))
     assert len(calls) == 2 and record["status"] == "unavailable" and rows is None
     assert record["failed_backends"] == ["esa", "aip"]
+    assert record["reason"] == (
+        "no backend returned a usable response for chunk 0; "
+        "esa (chunk 0): http_status: HTTP 403: forbidden; aip (chunk 0): http_status: HTTP 403: forbidden"
+    )
     assert failure.http_status == 403 and not failure.retryable
 
 
@@ -166,6 +172,8 @@ def _host_service(monkeypatch, unavailable=None, malformed=None):
     calls, bodies = [], {}
 
     def fetch(url, _accept):
+        if nt.vizier.is_asu(url):
+            return None
         query = parse_qs(urlsplit(url).query)["QUERY"][0]
         columns, rest = query.removeprefix("SELECT ").split(" FROM ")
         table = rest.split(" WHERE ")[0]
@@ -272,14 +280,38 @@ def test_host_resume_refuses_changed_or_misbound_retained_evidence(tmp_path, mon
     assert calls == []
 
 
-def test_unverified_starhorse_mirror_is_not_used_on_outage(tmp_path, monkeypatch):
+def test_starhorse_outage_tries_both_mirrors_without_unused_columns(tmp_path):
+    from unittest.mock import patch
+    from urllib.parse import parse_qs, urlsplit
+
     from trex.acquisition import neighbor_tables as nt
 
-    service, calls, _ = _host_service(monkeypatch, nt.STARHORSE_EDR3_TABLE)
-    with pytest.raises(transport.AcquisitionError, match="gaia.aip.de"):
-        nt.acquire_host_tables(tmp_path, service, ["123"])
-    # VizieR's rounded values / changed colour release are not an admitted fallback.
-    assert calls == [nt.GAIA_DR3_AP_TABLE, nt.STARHORSE_EDR3_TABLE]
+    service = transport.AcquisitionTransport(transport.NetworkPolicy(True, attempts=1))
+    cone = (20.0, -5.0, 60.0)
+    table = nt.STARHORSE_EDR3_TABLE
+    with patch.object(transport, "urlopen", autospec=True, side_effect=HTTPError("", 502, "Bad Gateway", {}, None)):
+        record, rows, failure = fetch_neighbor_table(
+            tmp_path, service, table=table, columns=nt.STARHORSE_COLUMNS,
+            source_ids=["6552346035980010112", "6552346035979609088"],
+            response_name="starhorse.xml", backends=nt.neighbor_backends(service, table), cone=cone,
+        )
+    assert rows is None
+    assert record["status"] == "unavailable"
+    assert record["failed_backends"] == ["gaia-aip", "vizier-cfa", "vizier-idia"]
+    assert failure.http_status == 502
+    for attempt in record["backends"][1:]:
+        query = parse_qs(urlsplit(attempt["uri"]).query)
+        assert query["-source"] == ["I/354/starhorse2021"]
+        assert query["Source"] == ["6552346035980010112,6552346035979609088"]
+        assert query["-c"] == ["20.000000000000-5.000000000000"]
+        assert query["-c.eq"] == ["J2000"] and query["-c.ep"] == ["2016.0"]
+        assert float(query["-c.rs"][0]) == pytest.approx(60.00000036, abs=1e-12, rel=0)
+        assert query["-out"] == [
+            (
+                "Source,mass16,mass50,mass84,teff50,logg16,logg50,logg84,dist16,dist50,dist84,AV50,"
+                "fidelity,FlagPhoto,FlagOut"
+            )
+        ]
 
 
 def test_host_resume_reparses_raw_values_and_keeps_missing_rows_missing(tmp_path, monkeypatch):
@@ -557,7 +589,10 @@ def test_neighbor_table_failed_resume_keeps_retained_responses_and_exact_failure
         backends=(("aip", "https://gaia.aip.de/tap"),), retained_query=retained)
     assert rows is None and failure is not None and failure.retryable
     assert record["status"] == "unavailable"
-    assert record["reason"] == "no backend returned a response for chunk 1 (aip)"
+    assert record["reason"] == (
+        "no backend returned a usable response for chunk 1; "
+        "aip (chunk 1): read_timeout: the provider did not answer in time"
+    )
     assert record["responses"] == retained["responses"]
     assert record["source_queries"] == retained["source_queries"]
     assert record["retained_from"]["reason"] == retained["reason"]
@@ -619,7 +654,9 @@ def test_a_multi_source_response_is_reused_for_a_requested_subset(tmp_path):
         tmp_path, service, table="gaia.table", columns=columns, source_ids=["123"],
         response_name="response.xml", backends=(("esa", "https://example.org/tap"),), retained_query=retained)
     assert failure is None and rows == [{"source_id": 123, "value": 0.25}]
-    assert set(record["source_queries"]) == {"123"} and record["responses"] == retained["responses"]
+    assert set(record["source_queries"]) == {"123"}
+    # The reused response keeps the IDs its original request asked for, not the narrowed subset.
+    assert record["responses"] == [{**retained["responses"][0], "source_ids": ["123", "456"]}]
 
 
 def test_a_malformed_new_body_is_retained_but_not_bound(tmp_path):
@@ -633,14 +670,15 @@ def test_a_malformed_new_body_is_retained_but_not_bound(tmp_path):
     assert record["responses"] == [] and record["source_queries"] == {}
 
 
-def test_shboost_falls_back_to_the_cds_vizier_release_after_aip(tmp_path):
+def test_shboost_falls_back_to_cds_tap_after_both_asu_mirrors_and_aip(tmp_path):
     from urllib.parse import parse_qs, urlsplit
 
     from trex.acquisition.host_distributions import shboost_entry, shboost_target_values
     from trex.acquisition.metallicity import shboost_provenance
     from trex.acquisition.neighbor_tables import (
-        SHBOOST_COLUMNS, SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, VIZIER_SHBOOST_COLUMNS,
+        SHBOOST_COLUMNS, SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, VIZIER_SHBOOST_COLUMNS, neighbor_backends,
     )
+    from trex.acquisition.vizier import is_asu
 
     # Verified against the CDS V/160 tableset and Khalatyan et al. (2024)
     # Table A.1: names, units/scales and flag encodings match the AIP table.
@@ -686,26 +724,31 @@ def test_shboost_falls_back_to_the_cds_vizier_release_after_aip(tmp_path):
 
     def fetch(url, _accept):
         requested.append(url)
+        if is_asu(url):
+            return None
         if "gaia.aip.de" in url:
             return b"<html>maintenance</html>"
         assert "tapvizier" in url
         return _vizier_shboost_votable(values)
 
-    service = SimpleNamespace(transport_failures=[], _http_get_bytes=fetch)
+    service = SimpleNamespace(transport_failures=[], _http_get_bytes=fetch,
+                              AIP_GAIA_TAP_URL=transport.AcquisitionTransport.AIP_GAIA_TAP_URL)
     record, rows, failure = fetch_neighbor_table(
         tmp_path, service, table=SHBOOST_TABLE, columns=columns, source_ids=["123"],
         response_name="shboost.xml",
-        backends=(("gaia-aip", "https://gaia.aip.de/tap/sync"),
-                  ("vizier-shboost", "https://tapvizier.example/tap/sync")),
+        backends=neighbor_backends(service, SHBOOST_TABLE),
     )
     assert failure is None and rows == [values]
     assert record["status"] == "available" and record["row_count"] == 1
     assert record["backend"] == record["source_queries"]["123"]["backend"] == "vizier-shboost"
-    assert [entry["status"] for entry in record["backends"]] == ["unavailable", "available"]
+    assert record["failed_backends"] == ["vizier-cfa", "vizier-idia", "gaia-aip"]
+    asu_query = parse_qs(urlsplit(requested[0]).query)
+    assert asu_query["-source"] == ["V/160/shboost"] and asu_query["GaiaDR3"] == ["123"]
     query = parse_qs(urlsplit(requested[-1]).query)["QUERY"][0]
     assert 'FROM "V/160/shboost"' in query
     for canonical, source in VIZIER_SHBOOST_COLUMNS.items():
         assert f"{source} AS {canonical}" in query
+
 
     row = rows[0]
     entry = shboost_entry({name: row[name] for name in SHBOOST_COLUMNS})
@@ -745,6 +788,47 @@ def test_shboost_falls_back_to_the_cds_vizier_release_after_aip(tmp_path):
     # q_Met = 1 is the paper's "outside the threshold" encoding, not a value.
     flagged = shboost_entry({**row, "xgb_met_outputflag": 1})
     assert shboost_provenance("123", flagged["values"], source_query, source_query["response"]) is None
+
+
+def test_replay_retained_catalog_responses():
+    import json
+    import os
+    from pathlib import Path
+
+    from trex.acquisition import neighbor_tables as nt
+    from trex.acquisition.gspspec import parse_gspspec
+
+    host_record = os.environ.get("TREX_REPLAY_HOST_RECORD")
+    metallicity_record = os.environ.get("TREX_REPLAY_METALLICITY_RECORD")
+    if not host_record and not metallicity_record:
+        pytest.skip("set TREX_REPLAY_HOST_RECORD and TREX_REPLAY_METALLICITY_RECORD to replay real catalog bytes")
+    assert host_record and metallicity_record, "replay requires the retained host and metallicity query records"
+    host_path, metallicity_path = Path(host_record), Path(metallicity_record)
+    host = json.loads(host_path.read_bytes())
+    metallicity = json.loads(metallicity_path.read_bytes())
+
+    for label, table, columns in (
+        ("gaia", nt.GAIA_DR3_AP_TABLE, nt.GAIA_AP_COLUMNS),
+        ("starhorse", nt.STARHORSE_EDR3_TABLE, nt.STARHORSE_COLUMNS),
+        ("shboost", nt.SHBOOST_TABLE, nt.SHBOOST_COLUMNS),
+    ):
+        query = host["queries"][label]
+        rows = nt._retained_host_rows(host_path.parent, query, table, columns, host["source_ids"])
+        assert len(rows) == query["row_count"], label
+
+    shboost = metallicity["shboost"]
+    rows = nt._retained_host_rows(metallicity_path.parent, shboost, nt.SHBOOST_TABLE, nt.SHBOOST_TARGET_COLUMNS,
+                                  metallicity["source_ids"])
+    assert len(rows) == shboost["row_count"]
+
+    gspspec = metallicity["queries"]["gspspec"]
+    rows = []
+    for response in gspspec["responses"]:
+        name = response["path"]
+        ids = [sid for sid, binding in gspspec["source_queries"].items() if binding["response"] == name]
+        assert ids, name
+        rows.extend(parse_gspspec((metallicity_path.parent / name).read_bytes(), ids, uri=response["uri"]))
+    assert len(rows) == gspspec["row_count"]
 
 
 def test_malformed_success_body_tries_the_equivalent_second_backend(tmp_path):

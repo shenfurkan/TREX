@@ -66,19 +66,6 @@ def test_standalone_metallicity_queries_shboost_only_for_unresolved_sources(tmp_
     assert json.loads((tmp_path / "out" / result["record_path"]).read_text()) == result
 
 
-def test_high_priority_outage_never_falls_through_to_shboost(tmp_path, monkeypatch):
-    from trex.acquisition import metallicity, neighbor_tables
-    from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
-
-    failure = AcquisitionFailure("example.org", "http_status", False, 1, "HTTP 403", 403, "HTTPError")
-    monkeypatch.setattr(metallicity, "acquire_high_rungs",
-                        lambda *_, **_kwargs: ({"apogee": {"status": "unavailable"}}, {}, failure))
-    monkeypatch.setattr(neighbor_tables, "fetch_neighbor_table", lambda *_args, **_kwargs: pytest.fail("unexpected fallback"))
-    with pytest.raises(AcquisitionError, match="higher-priority") as exc:
-        acquire_metallicity(tmp_path / "out", tmp_path / "cache", object(), ["123"])
-    assert exc.value.network_failure.http_status == 403 and not exc.value.retryable
-
-
 def test_select_high_rungs_canonicalizes_ids_before_any_rung():
     from trex.acquisition.metallicity import select_high_rungs
 
@@ -86,12 +73,22 @@ def test_select_high_rungs_canonicalizes_ids_before_any_rung():
 
     def fetch_apogee(ids):
         seen.extend(ids)
-        return {"status": "unavailable"}, None, None
+        return {"status": "unavailable", "reason": "APOGEE down"}, None, None
 
+    def fetch_gspspec(ids):
+        seen.extend(ids)
+        return {"status": "unavailable", "reason": "GSP-Spec down"}, None, None
+
+    def open_galah():
+        raise OSError("GALAH down")
+
+    # A rung that cannot complete is recorded and the next rung still runs.
     queries, measured, failure = select_high_rungs(
-        ["000123"], fetch_apogee=fetch_apogee, open_galah=pytest.fail, fetch_crossmatch=pytest.fail,
-        read_galah=pytest.fail, retain_galah=pytest.fail, fetch_gspspec=pytest.fail)
-    assert seen == ["123"] and measured == {} and failure is None
+        ["000123"], fetch_apogee=fetch_apogee, open_galah=open_galah, fetch_crossmatch=pytest.fail,
+        read_galah=pytest.fail, retain_galah=pytest.fail, fetch_gspspec=fetch_gspspec)
+    assert seen == ["123", "123"] and measured == {} and failure is None
+    assert [queries[name]["status"] for name in ("apogee", "galah", "gspspec")] == ["unavailable"] * 3
+    assert queries["galah"]["reason"] == "OSError: GALAH down"
 
 
 def test_a_programming_error_while_opening_galah_is_not_a_catalogue_absence():
@@ -123,7 +120,7 @@ def test_compose_reports_each_source_s_own_rung_reason():
 
 
 @pytest.mark.parametrize("galah_status", ["available", "unavailable"])
-def test_incomplete_high_rung_blocks_shboost_but_keeps_completed_measurements(galah_status):
+def test_incomplete_high_rung_falls_to_shboost_and_names_the_outage(galah_status):
     higher = {"123": {"provenance": {"source": "apogee-dr17"}}}
     values = {"xgbdist_met_mean": 0.2, "xgbdist_met_std": 0.1,
               "xgbdist_logg_mean": 4.0, "xgb_inputflag": "XP5pGBPRPJHKsW1W2W3W4",
@@ -133,13 +130,14 @@ def test_incomplete_high_rung_blocks_shboost_but_keeps_completed_measurements(ga
     queries = {"apogee": {"status": "available"},
                "galah": {"status": galah_status, "reason": "synthetic malformed release"}}
     result = compose_metallicity(["123", "456"], queries, higher, lower)
-    assert result["123"] == {"status": "measured", **higher["123"]}
+    assert result["456"]["provenance"]["source"] == "shboost-xp"
     if galah_status == "available":
-        assert result["456"]["provenance"]["source"] == "shboost-xp"
+        assert result["123"] == {"status": "measured", **higher["123"]}
+        assert "ladder_incomplete" not in result["456"]
     else:
-        assert result["456"]["status"] == "unavailable"
-        assert "galah: synthetic malformed release" in result["456"]["reason"]
-        assert "provenance" not in result["456"]
+        expected = ["galah: synthetic malformed release"]
+        assert result["123"] == {"status": "measured", **higher["123"], "ladder_incomplete": expected}
+        assert result["456"]["ladder_incomplete"] == expected
 
 
 def test_shboost_refuses_boolean_values_and_an_empty_response_name():
