@@ -2,7 +2,7 @@
 
 This page covers installing TREX, the platforms it can run on, and the checks
 that show an installation is intact. The package metadata declares `trex`
-version `1.0.1` and Python `>=3.12,<3.15`.
+version `1.0.2` and Python `>=3.12,<3.15`.
 
 ## Requirements and support status
 
@@ -37,12 +37,12 @@ as results. The synthetic example described below runs offline.
 
 ## Distribution
 
-The distribution and import name are both `trex`. Install TREX 1.0.1 from PyPI:
+The distribution and import name are both `trex`. Install TREX 1.0.2 from PyPI:
 
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install trex==1.0.1
+python -m pip install trex==1.0.2
 ```
 
 The unrelated pre-1.0 releases on PyPI have been yanked. The pin selects
@@ -56,7 +56,7 @@ There are no console-script entry points. Run the installed modules with
 To install this release from source instead of PyPI:
 
 ```bash
-git clone --branch v1.0.1 https://github.com/shenfurkan/TREX
+git clone --branch v1.0.2 https://github.com/shenfurkan/TREX
 cd TREX
 python3.14 -m venv .venv
 source .venv/bin/activate
@@ -86,12 +86,12 @@ python -m pip install pytest==9.1.1 pytest-xdist==3.8.0 ruff==0.16.9
 
 ### With uv
 
-To install TREX 1.0.1 from PyPI without cloning the repository:
+To install TREX 1.0.2 from PyPI without cloning the repository:
 
 ```bash
 uv venv --python 3.14 .venv
 source .venv/bin/activate
-uv pip install trex==1.0.1
+uv pip install trex==1.0.2
 ```
 
 If Python 3.14 is not available, uv downloads it automatically by default.
@@ -138,7 +138,7 @@ The default installation uses JAX on the CPU. The only optional extra is
 and a compatible driver, install it from PyPI:
 
 ```bash
-python -m pip install 'trex[cuda12]==1.0.1'
+python -m pip install 'trex[cuda12]==1.0.2'
 ```
 
 From a clone, use:
@@ -279,7 +279,7 @@ different dependency sets equivalent.
 
 | Symptom | Likely cause | Check and action |
 |---|---|---|
-| `pip show trex` reports a pre-1.0 version | An unrelated package predates this release on PyPI; those versions are yanked | Use a fresh Python 3.12-3.14 environment and `python -m pip install trex==1.0.1` |
+| `pip show trex` reports a pre-1.0 version | An unrelated package predates this release on PyPI; those versions are yanked | Use a fresh Python 3.12-3.14 environment and `python -m pip install trex==1.0.2` |
 | `ModuleNotFoundError: No module named 'trex'` | A different interpreter or an inactive environment | Run `python -c "import sys; print(sys.executable)"`; activate the environment and reinstall with the same `python` |
 | `ERROR: Package 'trex' requires a different Python` | The interpreter is outside 3.12-3.14 | Create the environment with `python3.12` and use its `python -m pip` |
 | `FileExistsError` from the example | The output directory already exists | Choose a new directory. The example will not overwrite an earlier run |

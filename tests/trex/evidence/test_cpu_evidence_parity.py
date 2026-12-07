@@ -16,14 +16,17 @@ from trex.models.flux_calibration import renorm_flux_to_host
 
 
 # Fixed-draw float64 receipt. The EB entries use the detached eccentricity prior
-# of Moe & Di Stefano (2017), DOI 10.3847/1538-4365/aa6fb6, Eq. 3.
+# of Moe & Di Stefano (2017), DOI 10.3847/1538-4365/aa6fb6, Eq. 3. The
+# eclipsing-pair slots were re-recorded when the batch moved to the verified
+# Mandel-Agol kernel shared with this scalar reference; the planet slots are
+# unchanged because their batch kernel did not move.
 _MC_REFERENCE = (
-    -5.015439591548310, -14.94319828, -15.59546215,
-    -6.661927911792761, -15.67449241, -15.55225514,
-    -8.836070845334290, -11.76795292, -12.17004582,
-    -16.857928300504863, -25.27954946, -25.07589734,
-    -19.165791845567000, -23.47286987, -24.76464554,
-    -7.446452636607827, -12.25686534, -12.69370974,
+    -5.015439591548310, -14.94319936766983, -15.595464998996206,
+    -6.661927911792761, -15.674492222255942, -15.552258370778517,
+    -8.836070845334290, -11.767951806116937, -12.17004515932015,
+    -16.857928300504863, -25.279550445348754, -25.0758976003406,
+    -19.165791845567000, -23.472869564162252, -24.76465013584354,
+    -7.446452636607827, -12.256866335607489, -12.69370978831342,
 )
 
 
@@ -122,14 +125,21 @@ def test_native_eb_traces_one_quadratic_disc_kernel(monkeypatch):
 
 
 def test_mc_eb_traces_one_quadratic_disc_kernel(monkeypatch):
+    """The MC EB batch now shares the verified Mandel-Agol kernel with the reference.
+
+    The batch previously used jaxoplanet's approximate kernel, which differs by up
+    to 1.4e-7 in flux and produced a 0.07-0.17 nat evidence offset against the
+    scalar estimator. This test pins one disc evaluation per quadrature node for
+    the shared kernel, so the two paths cannot diverge by a duplicated call.
+    """
     calls = []
-    original = _jax_orbits.core_limb_dark
+    original = _jax_orbits._verified_disc_delta
 
     def record(*args):
         calls.append(args[1].shape)
         return original(*args)
 
-    monkeypatch.setattr(_jax_orbits, "core_limb_dark", record)
+    monkeypatch.setattr(_jax_orbits, "_verified_disc_delta", record)
     scene = synthetic_trex_tp_integrand_case()
     period = scene["period_days"]
     time = np.concatenate([scene["time"], scene["time"] + 0.5 * period])

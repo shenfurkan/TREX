@@ -341,7 +341,7 @@ def test_a_malformed_contrast_curve_is_refused_before_any_request_is_written(tmp
                              contrast_curve=([0.5, 0.1], [3.0, 2.0]), contrast_band="TESS")
     with pytest.raises(ValueError, match="contrast_band is required"):
         acquire_target_scene(TIC_ID, [1], output, depth_ppm=10000.0, contrast_curve=([0.1, 0.5], [2.0, 3.0]))
-    with pytest.raises(ValueError, match="TESS band only"):
+    with pytest.raises(ValueError, match="no retained filter response"):
         acquire_target_scene(TIC_ID, [1], output, depth_ppm=10000.0,
                              contrast_curve=([0.1, 0.5], [2.0, 3.0]), contrast_band="K")
     assert not (output / "scene_request.json").exists()

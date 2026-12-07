@@ -1,6 +1,6 @@
 # TREX documentation
 
-> TREX 1.0.1 estimates conditional false-positive probabilities for TESS
+> TREX 1.0.2 estimates conditional false-positive probabilities for TESS
 > transit signals. It does not validate or confirm planets.
 
 Resolve these links relative to this file to stay on the same release.
@@ -31,6 +31,6 @@ Resolve these links relative to this file to stay on the same release.
 
 ## Source and licence
 
-Source: https://github.com/shenfurkan/TREX/tree/v1.0.1
+Source: https://github.com/shenfurkan/TREX/tree/v1.0.2
 Licence: GPL-3.0-or-later; bundled catalogue tables keep their own notices.
 Scenario framework: Giacalone et al. (2021), https://doi.org/10.3847/1538-3881/abc6af

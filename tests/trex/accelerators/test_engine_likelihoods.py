@@ -353,7 +353,11 @@ def test_jax_models_batch_likelihood_parity():
         )
         assert math.isclose(batch_tp[k], single_tp, rel_tol=1e-4, abs_tol=1e-4)
 
-    # 3 EB draws
+    # 3 EB draws. The batch shares the verified Mandel-Agol kernel with
+    # ``lnL_EB`` (``_jax_orbits._verified_disc_delta``), so the contract is
+    # float64 agreement rather than the 1e-4 relative bar the approximate
+    # jaxoplanet kernel needed; that 1e-7-flux difference was 0.07-0.17 nat in
+    # evidence at eclipsing-binary signal-to-noise.
     reb_arr = np.array([0.4, 0.5, 0.6])
     feb_arr = np.array([0.1, 0.15, 0.2])
     batch_eb = batch_lnL_EB(
@@ -368,7 +372,7 @@ def test_jax_models_batch_likelihood_parity():
             nsamples=10,
             **synthetic_eb_ldc(),
         )
-        assert math.isclose(batch_eb[k], single_eb, rel_tol=1e-4, abs_tol=1e-4)
+        assert math.isclose(batch_eb[k], single_eb, rel_tol=1e-9, abs_tol=1e-6)
 
 
 def test_eccentric_transit_condition_follows_winn_2010_equation_7():

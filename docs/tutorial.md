@@ -72,7 +72,7 @@ failure record under `result/` and re-raises the exception; a refused run leaves
 `failure.json` instead of a summary.
 
 The inputs are in
-[the example source](https://github.com/shenfurkan/TREX/blob/v1.0.1/src/app/example.py).
+[the example source](https://github.com/shenfurkan/TREX/blob/v1.0.2/src/app/example.py).
 Its scene is invented:
 
 | Input | Value |
@@ -143,7 +143,7 @@ taken from a catalogue. The remaining preparation is yours:
 | High-resolution imaging | Optional measured contrast curve | No imaging is acquired |
 
 The public TOI-181 workflow in
-[`examples/from_tic_id.ipynb`](https://github.com/shenfurkan/TREX/blob/v1.0.1/examples/from_tic_id.ipynb)
+[`examples/from_tic_id.ipynb`](https://github.com/shenfurkan/TREX/blob/v1.0.2/examples/from_tic_id.ipynb)
 is the worked example for the rest of this page. It uses the NASA Exoplanet
 Archive TOI catalogue values for TOI-181.01: TIC 76923707, sector 2, period
 4.5320502 d, epoch BTJD 18358.1182630, duration 2.4927338 h and depth

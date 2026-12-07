@@ -2,6 +2,7 @@
 
 from http.client import RemoteDisconnected
 from io import BytesIO
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -27,18 +28,18 @@ def test_http_failures_obey_retry_policy(monkeypatch, status, expected_calls, re
     assert len(waits) == expected_calls - 1 and failure.http_status == status
 
 
-def test_gspspec_tries_each_same_release_host_after_access_denial(tmp_path, monkeypatch):
-    calls = []
-
+def test_gspspec_tries_each_same_release_host_after_access_denial(tmp_path):
     def fail(request, timeout):
-        calls.append(request.full_url)
         raise HTTPError(request.full_url, 403, "forbidden", {}, None)
 
-    monkeypatch.setattr(transport, "urlopen", fail)
+    expected_backends = ["esa-tap", "vizier-cfa", "vizier-idia", "gaia-aip", "gaia-ari"]
     service = transport.AcquisitionTransport(transport.NetworkPolicy(True))
-    record, rows, failure = fetch_gspspec(tmp_path, service, ["123"])
-    assert len(calls) == 3 and rows is None and record["status"] == "unavailable"
-    assert [attempt["backend"] for attempt in record["backend_failures"]] == ["esa-tap", "gaia-aip", "gaia-ari"]
+    with patch.object(transport, "urlopen", autospec=True, side_effect=fail) as urlopen:
+        record, rows, failure = fetch_gspspec(tmp_path, service, ["123"])
+
+    assert urlopen.call_count == len(expected_backends)
+    assert [attempt["backend"] for attempt in record["backend_failures"]] == expected_backends
+    assert rows is None and record["status"] == "unavailable"
     assert failure.http_status == 403 and not failure.retryable
 
 

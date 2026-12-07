@@ -90,7 +90,7 @@ python -m pip check
 The unrelated pre-1.0 releases on PyPI have been yanked. The default install
 runs JAX on the CPU. On Linux with an NVIDIA GPU, the `cuda12` extra adds CUDA
 dependencies. See
-[Installation](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/installation.md)
+[Installation](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/installation.md)
 for supported platforms, optional dependencies and how to verify an install.
 `pip check` verifies that the resolved packages agree; it does not run a
 scientific path.
@@ -139,10 +139,10 @@ raise SystemExit(main(["trex-demo"]))
 ```
 
 For a measured target, build a `trex.scene.TargetScene` from the fields in
-[Inputs](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/inputs.md) and call
+[Inputs](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/inputs.md) and call
 `trex.target.target.from_scene(scene, ...)`. `target.from_tic` acquires the same
 scene from public archives. The exact signatures, units and errors are in the
-[Python API reference](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/api.md).
+[Python API reference](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/api.md).
 
 ## Running a real target
 
@@ -150,14 +150,14 @@ scene from public archives. The exact signatures, units and errors are in the
   public archives, including its Gaia DR3 neighbours and a TRILEGAL background
   population. You supply the measured depth, the sectors, the exposure time and
   the noise weights. Start with the
-  [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/tutorial.md),
-  then [From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/from-tic.md).
+  [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/tutorial.md),
+  then [From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/from-tic.md).
 - **From prepared files:** `python -m trex.run` runs a folded single curve,
   native-time joint observations, or a period measure from an input directory,
   can resume a paused run and reports the outcome as an exit code. AstroImageJ
   tables are read first with the Python importer, not directly by the command.
   See
-  [Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/prepared-runs.md).
+  [Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/prepared-runs.md).
 
 With the production budget, the synthetic example takes hours on a few CPU
 cores and tens of minutes on a supported GPU; a real target can take longer.
@@ -180,20 +180,20 @@ lists one row per modelled scenario and host, including `host-excluded`
 neighbours at zero probability. A scenario missing a required input prevents
 publication and is named in `unavailable_scenarios` or in `failure.json`; it is
 not a zero-probability row.
-[Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/outputs.md)
+[Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/outputs.md)
 explains every field.
 
 ## Documentation
 
-- [Overview](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/README.md)
-- [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/tutorial.md)
-- [Concepts: FPP, NFPP, priors, evidence and draws](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/concepts.md)
-- [How TREX works](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/how-trex-works.md)
-- [Scenarios](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/scenarios.md)
-- [Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/outputs.md)
-- [FAQ and troubleshooting](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/faq.md)
-- [Relationship to TRICERATOPS](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/differences-from-triceratops.md)
-- [Full documentation index](https://github.com/shenfurkan/TREX/blob/v1.0.1/docs/index.md)
+- [Overview](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/README.md)
+- [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/tutorial.md)
+- [Concepts: FPP, NFPP, priors, evidence and draws](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/concepts.md)
+- [How TREX works](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/how-trex-works.md)
+- [Scenarios](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/scenarios.md)
+- [Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/outputs.md)
+- [FAQ and troubleshooting](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/faq.md)
+- [Relationship to TRICERATOPS](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/differences-from-triceratops.md)
+- [Full documentation index](https://github.com/shenfurkan/TREX/blob/v1.0.2/docs/index.md)
 
 ## Help, credits and licence
 
@@ -205,10 +205,10 @@ runtime.
 TREX uses the TRICERATOPS scenario framework and does not require
 TRICERATOPS to run. Cite the scenario framework as Giacalone et al. (2021),
 *AJ* 161, 24, <https://doi.org/10.3847/1538-3881/abc6af>, and TREX as described
-in [CITATION.cff](https://github.com/shenfurkan/TREX/blob/v1.0.1/CITATION.cff).
+in [CITATION.cff](https://github.com/shenfurkan/TREX/blob/v1.0.2/CITATION.cff).
 
 Thanks to [berrysauce](https://github.com/berrysauce/) for transferring the
 `trex` package name on PyPI.
 
 Copyright (C) 2026 Furkan Şen. Licensed under GPL-3.0-or-later; see
-[LICENSE](https://github.com/shenfurkan/TREX/blob/v1.0.1/LICENSE).
+[LICENSE](https://github.com/shenfurkan/TREX/blob/v1.0.2/LICENSE).

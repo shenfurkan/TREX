@@ -20,7 +20,9 @@ from trex.stellar.stellar_relations import (
     stellar_radii_in_domain,
     stellar_relations,
 )
-from trex.stellar_light.passband import tess_surface_brightness_ratio
+from trex.stellar_light.passband import (
+    TESS_BAND_TEMPERATURE_MAX_K, TESS_BAND_TEMPERATURE_MIN_K, tess_surface_brightness_ratio,
+)
 
 from trex.evidence.mc_population import _host_grid_coefficients
 from trex.evidence.mc_proposals import (
@@ -212,9 +214,19 @@ def draw_eb_occultor(M_host_arr, R_host, companion_fluxratio, companion_is_host,
             scenario=ldc_scenario + "-eclipsed-secondary", provenance=ldc_provenance,
         )
     if stellar_light is None:
-        EB_flux_ratio = (
-            (R_EB / R_host) ** 2
-            * tess_surface_brightness_ratio(teff_EB, teff_host)
+        # Same support rule as the JAX integrands (in_band_table): a host or
+        # secondary outside the blackbody reference table has no TESS-band
+        # flux, so its draw is unsupported instead of failing the whole run
+        # (a TRILEGAL background host can be cooler than 2000 K).
+        teff_host_draws = np.broadcast_to(teff_host, (n_draws,))
+        eb_supported &= (
+            (teff_EB >= TESS_BAND_TEMPERATURE_MIN_K) & (teff_EB <= TESS_BAND_TEMPERATURE_MAX_K)
+            & (teff_host_draws >= TESS_BAND_TEMPERATURE_MIN_K) & (teff_host_draws <= TESS_BAND_TEMPERATURE_MAX_K)
+        )
+        EB_flux_ratio = np.full(n_draws, np.nan)
+        EB_flux_ratio[eb_supported] = (
+            (np.broadcast_to(R_EB / R_host, (n_draws,))[eb_supported]) ** 2
+            * tess_surface_brightness_ratio(teff_EB[eb_supported], teff_host_draws[eb_supported])
         )
     else:
         EB_flux_ratio = np.full(n_draws, np.nan)

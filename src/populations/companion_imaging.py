@@ -21,6 +21,8 @@ from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
 from trex.photometry.photometric_relations import flux_ratio_to_delta_mag
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.populations._validation import boolean, real_array
+from trex.stellar_light.contrast_bands import canonical_contrast_band_id
+from trex.stellar_light.passband import band_surface_brightness_ratio, tess_surface_brightness_ratio
 
 
 def image_source_flux_ratio(companion_flux_ratio, secondary_flux_ratio, companion_is_host, *, array_module=np):
@@ -86,6 +88,153 @@ class ContrastCurve:
         if np.any(query < 0):
             raise ValueError("projected separations must be nonnegative")
         return np.interp(query, self.separations, self.contrasts, left=np.nan, right=np.nan)
+
+
+# Brandeker & Cataldi (2019), A&A 621, A86, DOI 10.1051/0004-6361/201834321,
+# Table 1 (``\label{t:cs}``): the separation at which 99 per cent of nearby
+# sources of a given Gaia G contrast are detected. The table was derived from
+# Gaia DR2 background-source counts around targets with G = 6-12; it is a
+# resolved-source completeness curve, not an astrometric-companion limit.
+GAIA_RESOLVED_SOURCE_DELTA_G = np.asarray(
+    [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0,
+     6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0]
+)
+GAIA_RESOLVED_SOURCE_SEPARATION_99_ARCSEC = np.asarray(
+    [0.66, 0.78, 0.96, 1.1, 1.2, 1.2, 1.3, 1.3, 1.4, 1.5,
+     2.3, 3.0, 3.6, 4.8, 6.1, 7.8, 9.6, 11.0, 12.0]
+)
+GAIA_RESOLVED_SOURCE_BAND = "GAIA/GAIA3.G"
+GAIA_RESOLVED_SOURCE_SOURCE = (
+    "Brandeker & Cataldi (2019), A&A 621, A86, "
+    "DOI 10.1051/0004-6361/201834321, Table 1 (99 per cent detection column) "
+    "and Sect. 2.1; Gaia DR2, target G = 6-12, separations 0.4-18 arcsec"
+)
+GAIA_RESOLVED_SOURCE_RANGE_ARCSEC = (0.66, 12.0)
+
+
+def gaia_resolved_source_contrast_curve() -> ContrastCurve:
+    """The 99 per cent Gaia DR2 resolved-source contour in Gaia G [mag].
+
+    The table gives separation at fixed contrast; this inverts it to the
+    faintest contrast that is resolved at 99 per cent at each separation. The
+    inversion is limited to the tabulated 99 per cent support: below 0.66
+    arcsec and beyond 12 arcsec the curve places no bound, rather than
+    extrapolating a contour the source does not report. The curve is a
+    resolved-source census completeness, not a bound-companion detection
+    probability; its use as a prior bound is recorded by the scene consumer.
+    """
+    separations = np.geomspace(
+        GAIA_RESOLVED_SOURCE_RANGE_ARCSEC[0],
+        GAIA_RESOLVED_SOURCE_RANGE_ARCSEC[1],
+        240,
+    )
+    contrasts = np.interp(
+        np.log(separations),
+        np.log(GAIA_RESOLVED_SOURCE_SEPARATION_99_ARCSEC),
+        GAIA_RESOLVED_SOURCE_DELTA_G,
+    )
+    return ContrastCurve(
+        separations,
+        contrasts,
+        band_id=GAIA_RESOLVED_SOURCE_BAND,
+        detection_model="resolved-source 99 per cent completeness contour",
+        source=GAIA_RESOLVED_SOURCE_SOURCE,
+    )
+
+
+def tess_effective_contrast_curve(
+    curve: ContrastCurve,
+    passband,
+    *,
+    host_teff_k,
+    host_radius_solar,
+    companion_teff_k,
+    companion_radius_solar,
+) -> ContrastCurve:
+    """Map one native-band contrast curve to a conservative TESS-band curve.
+
+    The scene's unmatched companion population is compared with the curve in
+    the TESS band, but the curve was measured in its own filter. For a family
+    of possible companions (Teff [K], radius [Rsun]) this function computes
+    each member's native and TESS delta-magnitude and returns, at every
+    separation, the TESS threshold above which a draw is guaranteed to be
+    native-brighter than the native limit. That is a conservative transform:
+    it can retain a companion the native curve might have excluded, but it
+    never rejects one the native curve would have retained. It is exact for the
+    companion family supplied: every member the native curve retains is retained
+    in TESS. A source outside that family is bounded by the transformed curve
+    without a per-object native measurement, which is the transform's declared
+    approximation; a caller that passes the estimator's full field population
+    makes the envelope conservative for it too.
+
+    The host is fixed by the scene. The passband must be the curve's declared
+    native band and carry its own response/extinction table; a colour model is
+    a blackbody reference, as in the existing TESS default. Returns a TESS-band
+    curve with the same separations; a separation where the native curve bounds
+    none of the modelled family keeps a zero TESS limit, which is no bound.
+    """
+    if not isinstance(curve, ContrastCurve):
+        raise ValueError("effective contrast conversion requires a ContrastCurve")
+    if curve.band_id and canonical_contrast_band_id(curve.band_id) != passband.response_id:
+        raise ValueError("contrast curve band does not match the supplied passband")
+    host_t = real_array(np.asarray(host_teff_k), "host Teff")
+    host_r = real_array(np.asarray(host_radius_solar), "host radius")
+    comp_t = real_array(np.asarray(companion_teff_k), "companion Teff")
+    comp_r = real_array(np.asarray(companion_radius_solar), "companion radius")
+    if host_t.ndim or host_r.ndim or not (host_t.size == host_r.size == 1):
+        raise ValueError("contrast conversion requires one scalar host temperature and radius")
+    if comp_t.ndim != 1 or comp_r.shape != comp_t.shape or comp_t.size < 2:
+        raise ValueError("contrast conversion requires aligned companion temperature/radius arrays")
+    if np.any(host_t <= 0) or np.any(host_r <= 0) or np.any(comp_t <= 0) or np.any(comp_r <= 0):
+        raise ValueError("contrast conversion requires positive temperatures and radii")
+    native_ratio = (comp_r / float(host_r)) ** 2 * band_surface_brightness_ratio(
+        comp_t, float(host_t), passband
+    )
+    tess_ratio = (comp_r / float(host_r)) ** 2 * tess_surface_brightness_ratio(
+        comp_t, float(host_t)
+    )
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        native_dm = -np.log10(native_ratio) / (-POGSON_FLUX_EXPONENT)
+        tess_dm = -np.log10(tess_ratio) / (-POGSON_FLUX_EXPONENT)
+    keep = np.isfinite(native_dm) & np.isfinite(tess_dm)
+    native_dm, tess_dm = native_dm[keep], tess_dm[keep]
+    if native_dm.size < 2:
+        raise NumericalLikelihoodError("contrast conversion family has no finite member")
+    order = np.argsort(tess_dm, kind="stable")
+    tess_sorted = tess_dm[order]
+    native_running_max = np.maximum.accumulate(native_dm[order])
+    effective = np.empty(curve.contrasts.shape, dtype=float)
+    for index, limit in enumerate(curve.contrasts):
+        # A member is native-brighter than the limit when its native delta-mag
+        # is smaller. The first TESS-faintest member at which the running
+        # maximum reaches the limit is the last TESS contrast that is still
+        # guaranteed to be native-brighter for every included member.
+        crossing = int(np.searchsorted(native_running_max, limit, side="left"))
+        if crossing == 0:
+            effective[index] = 0.0
+        elif crossing == native_running_max.size:
+            # Every family member is native-brighter than the limit: exclude
+            # the whole modelled family in TESS as the native curve does. A
+            # hair past the faintest member suffices; a full magnitude would
+            # extend the bound to bluer objects the native curve retained.
+            effective[index] = float(tess_sorted[-1]) + 1e-6
+        else:
+            effective[index] = float(tess_sorted[crossing])
+    return ContrastCurve(
+        curve.separations,
+        effective,
+        band_id="TESS",
+        detection_model=(
+            "conservative TESS-equivalent of the native "
+            + curve.detection_model
+        ),
+        source=(
+            curve.source
+            + "; TESS-equivalent transform through the retained "
+            + str(getattr(passband, "response_id", "native passband"))
+            + " response and a blackbody pair ratio"
+        ),
+    )
 
 
 @dataclass(frozen=True)

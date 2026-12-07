@@ -17,11 +17,32 @@ from __future__ import annotations
 
 from typing import Tuple
 
+from trex.accelerators._analytic_limb_dark import quadratic_disc_flux
 from trex.accelerators._jax_runtime import jax, jnp, core_limb_dark
 from trex.accelerators._kepler_culling import _mean_anomaly, contact_windows, in_contact_window
 from trex.foundation.constants import Rearth, Rsun
 from trex.models.flux_calibration import binary_flux_weights
 from jaxoplanet.core.kepler import kepler as _device_kepler
+
+
+def _verified_disc_delta(u_coeffs, separation, radius_ratio):
+    """Fractional flux change from the verified Mandel-Agol kernel, no-overlap = 0.
+
+    The scalar reference (``quadratic_limb_dark_flux``) and every native evidence
+    callback evaluate this same elliptic solution, checked against an independent
+    overlap integral at 1e-10 in ``test_analytic_limb_dark.py``. The eclipsing-pair
+    batch uses it because a deep, near-contact eclipse amplifies a model
+    difference: jaxoplanet's ``core_limb_dark`` differs from it by up to 1.4e-7
+    in flux, which at TESS eclipsing-binary signal-to-noise is a 0.07-0.17 nat
+    evidence shift -- the size of the measured Monte Carlo/nested and CPU/GPU
+    offsets. A finite separation at or beyond outer contact is an exact zero
+    deficit, so the infinite no-overlap sentinel maps there instead of to NaN.
+    Shallow planet transits keep the faster batch kernel; their measured
+    difference is one to two orders smaller and no estimator comparison failed.
+    """
+    finite = jnp.where(jnp.isfinite(separation), separation, 1.0 + radius_ratio)
+    delta = quadratic_disc_flux(u_coeffs[0], u_coeffs[1], finite, radius_ratio)[0]
+    return jnp.where(jnp.isfinite(separation), delta, 0.0)
 
 
 def _kepler_true_anomaly(M: jnp.ndarray, ecc: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
@@ -259,7 +280,7 @@ def _simulate_eb_jax(
     )
     primary_delta, secondary_delta = _quadratic_pair_delta(
         d, k, jnp.array([u1, u2], dtype=f64), jnp.array([u1_EB, u2_EB], dtype=f64), eb_in_front,
-        disc_kernel=core_limb_dark,
+        disc_kernel=_verified_disc_delta,
     )
     primary_flux = 1.0 + _exposure_mean(jnp.where(valid, primary_delta, jnp.nan), nsamples)
     secondary_flux = 1.0 + _exposure_mean(jnp.where(valid, secondary_delta, jnp.nan), nsamples)

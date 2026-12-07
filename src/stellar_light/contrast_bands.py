@@ -1,0 +1,209 @@
+"""Retained filter responses used to place measured contrasts in their own band.
+
+A contrast curve measured at Keck/NIRC2 or Gemini/Zorro/'Alopeke is not a TESS
+measurement. Converting its limiting delta-magnitude to a TESS-equivalent limit
+needs that filter's photon response; a bare filter name is not a response. The
+tables here are reduced from the SVO Filter Profile Service's published
+transmission curves (``https://svo2.cab.inta-csic.es/svo/theory/fps/``,
+retrieved 2026-12-07). Each table keeps the published shape to a relative
+band-integrated flux error below 1e-5 for a Planck spectrum (checked against
+the full SVO tables; see the retained copy under
+``literature/svo_contrast_bands_2026-12-07/``).
+
+The response is a declared filter-profile model, not an end-to-end instrument
+calibration. A curve whose facility/instrument/band does not match a table here
+is refused rather than converted with a neighbouring filter. The extinction
+column is an explicit zero-differential model: a bound companion and its host
+share one sightline, and the band ratio is a same-distance pair ratio, so the
+target's A_V is applied to both bodies once by the atmosphere owner. A curve
+with a different A_V for the two bodies is outside this model.
+"""
+
+from dataclasses import dataclass
+from functools import lru_cache
+
+from astropy import units as u
+import numpy as np
+
+from .passband import PhotonPassband
+
+RETRIEVED_UTC = "2026-12-07"
+_SOURCE = (
+    "SVO Filter Profile Service transmission, "
+    "https://svo2.cab.inta-csic.es/svo/theory/fps/index.php?id={0} "
+    "(retrieved {1}); reduced from the published table, filter/optics profile only"
+)
+_EXTINCTION_SOURCE = (
+    "zero differential extinction: the companion and host share one sightline and "
+    "the pair ratio is evaluated at the same A_V; the target A_V is applied by the "
+    "atmosphere owner, not again here"
+)
+
+# Reduced tables: "wavelength_angstrom:transmission" pairs. They keep every published
+# turn and the tabulated peak; the retained full SVO tables are the audit copy.
+_TABLES = {
+    "Keck/NIRC2.Brgamma": (
+        "21007.8400:0.000691163 21027.7800:0.000687711 21048.6700:0.000684095 21069.5600:0.000680479 21087.6100:0.00136987 21107.5300:0.000673903 21126.5200:0.000670616 21146.4600:0.000667164"
+        " 21164.5100:0.00135656 21182.5400:0.000660918 21202.4800:0.000657466 21222.4300:0.00134653 21242.3600:0.00134308 21263.2500:0.00133946 21283.2000:0.00202853 21302.2100:0.00341028"
+        " 21321.2100:0.00409951 21339.2800:0.00617395 21356.4100:0.00894107 21370.7100:0.0130937 21384.0900:0.0193241 21395.5800:0.0262473 21404.2500:0.0352486 21411.0500:0.0456352"
+        " 21418.8300:0.0587918 21425.6800:0.0733335 21432.5800:0.0913378 21438.6300:0.115575 21444.6800:0.140505 21449.8800:0.17236 21456.1900:0.215295 21462.4300:0.253383"
+        " 21467.8100:0.298395 21471.1200:0.330251 21475.4300:0.366261 21480.8300:0.411967 21485.3100:0.460442 21490.6800:0.50407 21495.0500:0.544236 21500.3500:0.583016"
+        " 21504.6200:0.616256 21509.7800:0.645341 21515.8700:0.672348 21522.8100:0.693123 21531.6000:0.710434 21533.5100:0.711126 21552.3400:0.700043 21564.2200:0.667492"
+        " 21576.1700:0.639789 21589.0800:0.613471 21609.7800:0.60031 21618.4900:0.611389 21625.3400:0.62593 21633.1500:0.641165 21642.8200:0.653628 21652.1300:0.640469"
+        " 21658.2100:0.600302 21664.7900:0.529663 21669.5300:0.462488 21674.2300:0.39185 21679.6100:0.303206 21683.6300:0.251959 21688.6100:0.202097 21693.7500:0.162622"
+        " 21699.7500:0.117607 21707.7900:0.0822874 21716.0000:0.0587403 21727.1100:0.0386553 21742.9900:0.0199545 21761.8300:0.0095634 21782.6700:0.0067897 21803.5300:0.00470853"
+        " 21824.4000:0.00331987 21844.3300:0.0026239 21865.2100:0.00192777 21886.0900:0.00192415 21905.0700:0.00122835 21925.0100:0.00122489 21944.9400:0.000528923 21963.9300:0.000525636"
+        " 21984.8200:0.000522019"
+    ),
+    "Keck/NIRC2.J": (
+        "11417.5400:0.000863919 11450.8100:0.00197567 11475.7800:0.00645298 11509.1100:0.0176544 11575.9000:0.0647209 11595.4900:0.0983477 11623.7700:0.199237 11635.2100:0.264256"
+        " 11646.7300:0.341607 11655.3600:0.397658 11661.3200:0.472769 11672.9300:0.566936 11684.4900:0.653256 11695.9900:0.726122 11707.4000:0.785536 11718.7200:0.825892"
+        " 11738.2300:0.846066 11768.6400:0.830362 11804.6000:0.816899 11832.3700:0.82586 11854.6100:0.838185 11871.3200:0.851634 11893.5500:0.861717 11924.0700:0.866193"
+        " 11960.1100:0.867304 11998.8800:0.860567 12029.3900:0.863921 12065.4300:0.865032 12104.2400:0.865021 12140.2600:0.861648 12173.4400:0.845944 12209.3700:0.827996"
+        " 12234.2400:0.813415 12267.4300:0.799953 12306.2100:0.794337 12331.1800:0.798814 12356.1500:0.803291 12375.6400:0.818981 12395.1000:0.829065 12409.0400:0.842514"
+        " 12431.2900:0.857082 12450.7800:0.871651 12464.7100:0.883979 12486.9400:0.894062 12509.1800:0.905267 12534.1800:0.915349 12561.9300:0.919826 12586.9000:0.924303"
+        " 12617.4000:0.926537 12634.0600:0.931016 12645.1400:0.929892 12678.4100:0.929883 12714.4200:0.925388 12753.1700:0.915288 12786.3600:0.902947 12833.4300:0.891723"
+        " 12872.2300:0.890591 12899.9700:0.895067 12924.9500:0.899545 12958.2700:0.910746 12983.2400:0.915223 13019.2600:0.910729 13052.4500:0.898388 13079.9800:0.863627"
+        " 13102.0100:0.837836 13126.7900:0.80756 13157.1800:0.788493 13190.4500:0.789605 13212.6800:0.799688 13237.5000:0.77726 13253.9100:0.735775 13270.0200:0.6416"
+        " 13278.0600:0.592271 13293.9600:0.4611 13301.9200:0.396076 13309.9100:0.336656 13328.7100:0.229028 13408.0400:0.0373016 13507.6600:0.0058835 13543.6700:0.00251018"
+        " 13582.4700:0.00137823"
+    ),
+    "Gemini/Zorro.EO_562": (
+        "5350.0000:3.68e-05 5360.0000:0.0001335 5370.0000:0.0005702 5380.0000:0.0029937 5390.0000:0.0208965 5400.0000:0.2047034 5410.0000:0.8614323 5430.0000:0.9413223"
+        " 5440.0000:0.9422812 5450.0000:0.9436912 5460.0000:0.9419469 5470.0000:0.945638 5480.0000:0.9501476 5490.0000:0.9472211 5510.0000:0.9534119 5520.0000:0.9523867"
+        " 5530.0000:0.9501773 5540.0000:0.9551578 5550.0000:0.9570607 5560.0000:0.949859 5570.0000:0.9472098 5590.0000:0.9571932 5600.0000:0.9513974 5610.0000:0.950651"
+        " 5620.0000:0.9582954 5630.0000:0.9617343 5640.0000:0.9585636 5660.0000:0.962551 5670.0000:0.9586386 5680.0000:0.9527804 5690.0000:0.9564877 5700.0000:0.9630435"
+        " 5710.0000:0.9607529 5720.0000:0.9577958 5740.0000:0.9612627 5750.0000:0.9528263 5760.0000:0.954836 5770.0000:0.9616337 5780.0000:0.9549914 5790.0000:0.9551136"
+        " 5800.0000:0.9614814 5820.0000:0.9558091 5830.0000:0.9277713 5840.0000:0.5799993 5850.0000:0.0351164 5860.0000:0.0028787 5870.0000:0.0004154 5890.0000:2.37e-05"
+    ),
+    "Gemini/Zorro.EO_832": (
+        "8068.0000:8.79225e-05 8076.0000:0.0002495744 8084.0000:0.0007926838 8092.0000:0.002877398 8102.0000:0.01803018 8110.0000:0.09574145 8118.0000:0.4893279 8128.0000:0.9846911"
+        " 8136.0000:0.9799412 8144.0000:0.9874156 8154.0000:0.9906038 8162.0000:0.9883255 8170.0000:0.989464 8180.0000:0.9919733 8188.0000:0.9924303 8196.0000:0.9928874"
+        " 8206.0000:0.993116 8214.0000:0.993116 8222.0000:0.9928874 8232.0000:0.9912883 8240.0000:0.9896919 8248.0000:0.9896919 8258.0000:0.9919733 8266.0000:0.9935735"
+        " 8274.0000:0.9935735 8284.0000:0.9933447 8292.0000:0.9935735 8300.0000:0.9938023 8310.0000:0.9940312 8318.0000:0.9940312 8326.0000:0.9942601 8334.0000:0.9940312"
+        " 8344.0000:0.9933447 8352.0000:0.9935735 8360.0000:0.9942601 8362.0000:0.994489 8370.0000:0.9940312 8378.0000:0.993116 8386.0000:0.9928874 8396.0000:0.9938023"
+        " 8404.0000:0.9942601 8412.0000:0.9940312 8422.0000:0.9935735 8430.0000:0.9938023 8438.0000:0.9938023 8448.0000:0.9933447 8456.0000:0.9922018 8464.0000:0.9890084"
+        " 8474.0000:0.9871883 8482.0000:0.991745 8490.0000:0.9910601 8500.0000:0.9714043 8508.0000:0.9831052 8516.0000:0.9136924 8526.0000:0.2500921 8534.0000:0.05106226"
+        " 8542.0000:0.01180864 8552.0000:0.002364286 8560.0000:0.0007571815 8568.0000:0.000271144 8578.0000:8.57038e-05"
+    ),
+    "GAIA/GAIA3.G": (
+        "3200.0000:2.37367e-08 3260.0000:0.0003722805 3320.0000:0.02277412 3380.0000:0.07259985 3440.0000:0.1095677 3500.0000:0.1259101 3560.0000:0.1262941 3620.0000:0.1184159"
+        " 3690.0000:0.1101376 3750.0000:0.108451 3810.0000:0.1200581 3870.0000:0.166606 3930.0000:0.2477574 3990.0000:0.3290363 4050.0000:0.3924873 4120.0000:0.4478976"
+        " 4180.0000:0.4832129 4240.0000:0.5106554 4300.0000:0.5325061 4360.0000:0.5507378 4420.0000:0.5649557 4480.0000:0.5779408 4540.0000:0.5890251 4610.0000:0.6004671"
+        " 4670.0000:0.6088469 4730.0000:0.616749 4790.0000:0.6236704 4850.0000:0.6294164 4910.0000:0.6354349 4970.0000:0.6413484 5040.0000:0.6464674 5100.0000:0.6513843"
+        " 5160.0000:0.65574 5220.0000:0.66062 5280.0000:0.6643357 5340.0000:0.6691455 5400.0000:0.6726242 5460.0000:0.6756951 5530.0000:0.6797983 5590.0000:0.6824895"
+        " 5650.0000:0.6859672 5710.0000:0.6882761 5770.0000:0.691101 5830.0000:0.6948106 5890.0000:0.6976785 5960.0000:0.7009198 6020.0000:0.7025614 6080.0000:0.7050224"
+        " 6140.0000:0.7076922 6200.0000:0.7099458 6260.0000:0.7111969 6320.0000:0.7137713 6380.0000:0.7153888 6450.0000:0.715692 6510.0000:0.717133 6570.0000:0.7171418"
+        " 6630.0000:0.7173493 6670.0000:0.7185913 6690.0000:0.7179048 6750.0000:0.717455 6810.0000:0.7160268 6880.0000:0.7137268 6940.0000:0.7120431 7000.0000:0.7094959"
+        " 7060.0000:0.7059404 7120.0000:0.7011717 7180.0000:0.6957429 7240.0000:0.6904064 7310.0000:0.6825076 7370.0000:0.6741268 7430.0000:0.665984 7490.0000:0.6564078"
+        " 7550.0000:0.6462317 7610.0000:0.6343439 7670.0000:0.6222273 7730.0000:0.6090685 7800.0000:0.5924 7860.0000:0.5775154 7920.0000:0.562591 7980.0000:0.5459326"
+        " 8040.0000:0.5284039 8100.0000:0.5100922 8160.0000:0.4919964 8230.0000:0.4699076 8290.0000:0.4500458 8350.0000:0.4321218 8410.0000:0.4109855 8470.0000:0.3907563"
+        " 8530.0000:0.3701486 8590.0000:0.3498878 8650.0000:0.3301354 8720.0000:0.3067937 8780.0000:0.2877491 8840.0000:0.2678566 8900.0000:0.2494709 8960.0000:0.2306196"
+        " 9020.0000:0.2124626 9080.0000:0.1950532 9150.0000:0.1756772 9210.0000:0.1595804 9270.0000:0.1439854 9330.0000:0.1298185 9390.0000:0.1160188 9450.0000:0.1032395"
+        " 9510.0000:0.09129315 9570.0000:0.08012607 9640.0000:0.06810548 9700.0000:0.0588195 9760.0000:0.050496 9820.0000:0.04278429 9880.0000:0.03588921 9940.0000:0.02984223"
+        " 10000.0000:0.02453819 10070.0000:0.01913925 10130.0000:0.01518901 10190.0000:0.01191803 10250.0000:0.009193481 10310.0000:0.00691641 10370.0000:0.005128601 10430.0000:0.003704265"
+        " 10500.0000:0.00241251"
+    ),
+}
+
+# Gemini's Alopeke and Zorro EO profiles are the same published transmission in
+# SVO (checked 2026-12-07: identical wavelength and response rows); the selected
+# id still names the instrument that observed the curve.
+_IDENTICAL_ALIASES = {
+    "Gemini/Alopeke.EO_562": "Gemini/Zorro.EO_562",
+    "Gemini/Alopeke.EO_832": "Gemini/Zorro.EO_832",
+}
+_ALIASES = {
+    "keck/nirc2.brgamma": "Keck/NIRC2.Brgamma",
+    "nirc2/brgamma": "Keck/NIRC2.Brgamma",
+    "nirc2 brgamma": "Keck/NIRC2.Brgamma",
+    "brgamma": "Keck/NIRC2.Brgamma",
+    "keck/nirc2.j": "Keck/NIRC2.J",
+    "nirc2/j": "Keck/NIRC2.J",
+    "gemini/zorro.eo_562": "Gemini/Zorro.EO_562",
+    "zorro/eo_562": "Gemini/Zorro.EO_562",
+    "zorro 562": "Gemini/Zorro.EO_562",
+    "gemini/alopeke.eo_562": "Gemini/Alopeke.EO_562",
+    "alopeke/eo_562": "Gemini/Alopeke.EO_562",
+    "alopeke 562": "Gemini/Alopeke.EO_562",
+    "gemini/zorro.eo_832": "Gemini/Zorro.EO_832",
+    "zorro/eo_832": "Gemini/Zorro.EO_832",
+    "zorro 832": "Gemini/Zorro.EO_832",
+    "gemini/alopeke.eo_832": "Gemini/Alopeke.EO_832",
+    "alopeke/eo_832": "Gemini/Alopeke.EO_832",
+    "alopeke 832": "Gemini/Alopeke.EO_832",
+    "gaia/gaia3.g": "GAIA/GAIA3.G",
+    "gaia3.g": "GAIA/GAIA3.G",
+    "gaia/g": "GAIA/GAIA3.G",
+}
+
+CONTRAST_BAND_IDS = tuple(sorted({*_TABLES, *_ALIASES.values()}))
+
+
+def _parse_pairs(text):
+    pairs = [item.split(":") for item in text.split()]
+    wavelength_angstrom = np.asarray([float(pair[0]) for pair in pairs], dtype=float)
+    response = np.asarray([float(pair[1]) for pair in pairs], dtype=float)
+    return wavelength_angstrom, response
+
+
+@dataclass(frozen=True)
+class RetainedBand:
+    """One declared contrast band and the exact table that represents it."""
+
+    response_id: str
+    table_id: str
+    passband: PhotonPassband
+
+
+@lru_cache(maxsize=None)
+def _retained_band(response_id: str) -> RetainedBand:
+    if not isinstance(response_id, str) or not response_id.strip():
+        raise ValueError("contrast band requires a nonempty response identity")
+    key = response_id.strip()
+    canonical = _ALIASES.get(key.lower(), key)
+    table_id = _IDENTICAL_ALIASES.get(canonical, canonical)
+    if table_id not in _TABLES:
+        raise ValueError(
+            "no retained filter response for contrast band {0!r}; retain that "
+            "filter's own SVO/instrument table before converting its contrast".format(key)
+        )
+    wavelength_angstrom, response = _parse_pairs(_TABLES[table_id])
+    wavelength_cm = u.AA.to(u.cm, wavelength_angstrom)
+    peak = float(response.max())
+    if not np.isfinite(peak) or peak <= 0.0:
+        raise ValueError("retained contrast band has a nonpositive peak response")
+    passband = PhotonPassband(
+        wavelength_cm,
+        response / peak,
+        np.zeros_like(wavelength_cm),
+        _SOURCE.format(table_id, RETRIEVED_UTC),
+        _EXTINCTION_SOURCE,
+        canonical,
+    )
+    return RetainedBand(canonical, table_id, passband)
+
+
+def retained_contrast_band(response_id: str) -> RetainedBand:
+    """Return one retained band's normalized photon passband, or refuse it."""
+    return _retained_band(str(response_id).strip())
+
+
+def retained_contrast_passband(response_id: str) -> PhotonPassband:
+    """The normalized photon passband for a declared contrast-band identity."""
+    return _retained_band(str(response_id).strip()).passband
+
+
+def canonical_contrast_band_id(response_id: str) -> str:
+    """The retained response identity a declared contrast band resolves to."""
+    return _retained_band(str(response_id).strip()).response_id
+
+
+__all__ = [
+    "CONTRAST_BAND_IDS",
+    "RETRIEVED_UTC",
+    "RetainedBand",
+    "canonical_contrast_band_id",
+    "retained_contrast_band",
+    "retained_contrast_passband",
+]

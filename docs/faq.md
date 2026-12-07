@@ -66,12 +66,12 @@ differences. Do not treat either number as ground truth.
 
 ### Which version is this documentation for?
 
-TREX `1.0.1`, the version declared in `pyproject.toml`. The Git tag
-`v1.0.1` identifies the source for the rebuilt wheel.
+TREX `1.0.2`, the version declared in `pyproject.toml`. The Git tag
+`v1.0.2` identifies the source for the wheel and source distribution.
 
 ### Is TREX on PyPI?
 
-Yes. Use `python -m pip install trex==1.0.1` with Python 3.12 to 3.14. The unrelated
+Yes. Use `python -m pip install trex==1.0.2` with Python 3.12 to 3.14. The unrelated
 pre-1.0 releases on PyPI have been yanked. There is no `trex` console script.
 
 ### What Python and platform do I need?

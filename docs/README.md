@@ -50,7 +50,7 @@ from archives or accept an externally calibrated `TargetScene`.
   host application may call them, but TREX does not depend on the host's
   workspace layout, private records or candidate metadata.
 
-This documentation describes TREX `1.0.1`, the version declared in the
+This documentation describes TREX `1.0.2`, the version declared in the
 package metadata. If a page and the source disagree, the source is
 authoritative. TREX is licensed under GPL-3.0-or-later; bundled catalogue tables
 keep their own attribution notices.
@@ -118,12 +118,12 @@ and refinement diagnostics are in `summary.json` (`effective_sample_sizes`,
 
 ## Install
 
-Install TREX 1.0.1 from PyPI with Python 3.12 to 3.14:
+Install TREX 1.0.2 from PyPI with Python 3.12 to 3.14:
 
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install trex==1.0.1
+python -m pip install trex==1.0.2
 ```
 
 A clone that contains `uv.lock` can use `uv sync` instead. The default install

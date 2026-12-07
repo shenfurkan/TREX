@@ -347,8 +347,18 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
         finite = np.flatnonzero(np.isfinite(log_w))
         exponent, ess = None, 0.0
         if finite.size:
-            exponent = tempering_exponent(log_w[finite], controls._IMPORTANCE_ADAPTATION_ESS)
-            tempered = np.exp(exponent * (log_w[finite] - np.max(log_w[finite])))
+            # A device kernel's last bits differ between CPU and GPU by <=2e-10
+            # nats per draw. Tempering amplifies that difference into a
+            # different centre resample and kernel covariance, i.e. a different
+            # Monte Carlo realization whose spread is the reported evidence
+            # error. Rounding at 1e-7 nats, three orders above that device
+            # difference and far below the weight spread the adaptation acts
+            # on, makes the same scenario construct the same proposal on both
+            # hosts except at a rounding boundary. The unbiased estimate below
+            # uses the unrounded likelihood at fresh draws.
+            proposal_log_w = np.round(log_w[finite], decimals=7)
+            exponent = tempering_exponent(proposal_log_w, controls._IMPORTANCE_ADAPTATION_ESS)
+            tempered = np.exp(exponent * (proposal_log_w - np.max(proposal_log_w)))
             samples, weights = draws[inside[finite]], tempered / tempered.sum()
             ess = float(1.0 / np.sum(weights ** 2))
         passes.append({

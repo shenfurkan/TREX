@@ -87,8 +87,13 @@ def dr4_to_dr2_identity_chain(dr4_id, dr3_candidates, dr2_rows):
     }}
 
 
-def _parsed_rows(body, field, chunk):
-    """Rows of one complete neighbourhood VOTable; ValueError when it is not."""
+def neighbourhood_rows(body, field, chunk):
+    """Rows of one complete neighbourhood VOTable; ValueError when it is not.
+
+    ``field`` is the matched column (``dr3_source_id`` or ``dr2_source_id``) and
+    ``chunk`` the canonical identifiers requested for this body. Replays of a
+    retained body use this same reader so they accept exactly what acquisition did.
+    """
     try:
         parsed = parse_votable_bytes(body)
     except Exception as exc:
@@ -169,7 +174,7 @@ def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id
                 "source_ids": chunk,
             })
             try:
-                chunk_rows = _parsed_rows(body, field, chunk)
+                chunk_rows = neighbourhood_rows(body, field, chunk)
                 record["responses"][-1]["status"] = "available"
                 record["backend"] = backend
                 break

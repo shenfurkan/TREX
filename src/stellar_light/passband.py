@@ -345,12 +345,17 @@ def _tess_photon_passband():
     )
 
 
-@lru_cache(maxsize=1)
-def _tess_band_log_blackbody_flux() -> Tuple[np.ndarray, np.ndarray]:
-    """log Teff [K] and log TESS-band photon flux for a Planck reference table."""
+def _blackbody_band_log_flux(passband):
+    """log Teff [K] and log photon flux through one declared passband.
+
+    This is the same Planck reference the historical TESS table used, with the
+    band's own response and extinction column. It is a blackbody color model,
+    not a PHOENIX atmosphere; explicit physical light still supplies the
+    atmosphere. The table is built once per exact passband input digest.
+    """
     from trex.stellar_light.release import AngularSpectrum
 
-    band = _tess_photon_passband()
+    band = passband
     core = np.linspace(
         math.log(TESS_BAND_TEMPERATURE_MIN_K),
         math.log(_TESS_BAND_TABLE_CORE_MAX_K),
@@ -382,6 +387,68 @@ def _tess_band_log_blackbody_flux() -> Tuple[np.ndarray, np.ndarray]:
             spectrum, band, 0.0, require_nonnegative_quadratic=False
         )[0]
     return np.log(temperatures), np.log(photon_flux)
+
+
+_BAND_LOG_FLUX_TABLES: dict = {}
+
+
+def band_log_blackbody_flux(passband) -> Tuple[np.ndarray, np.ndarray]:
+    """Cached ``(log Teff [K], log band photon flux)`` for a photon passband.
+
+    The cache key is the passband's exact input digest: a changed response,
+    extinction column or response identity cannot reuse another band's table.
+    """
+    if not isinstance(passband, PhotonPassband):
+        raise ValueError("band blackbody reference requires a PhotonPassband")
+    key = passband.input_id
+    table = _BAND_LOG_FLUX_TABLES.get(key)
+    if table is None:
+        table = _blackbody_band_log_flux(passband)
+        _BAND_LOG_FLUX_TABLES[key] = table
+    return table
+
+
+@lru_cache(maxsize=1)
+def _tess_band_log_blackbody_flux() -> Tuple[np.ndarray, np.ndarray]:
+    """log Teff [K] and log TESS-band photon flux for the historical reference."""
+    return band_log_blackbody_flux(_tess_photon_passband())
+
+
+def band_surface_brightness_ratio(
+    numerator_teff_k: np.ndarray,
+    denominator_teff_k: np.ndarray,
+    passband,
+) -> np.ndarray:
+    """Band-integrated blackbody photon surface-brightness ratio.
+
+    Both temperatures [K] must lie inside the shared Planck reference table
+    [2000, 1e6] K. The returned ratio is dimensionless and is the same
+    construction as :func:`tess_surface_brightness_ratio`, evaluated through
+    the supplied band's own photon response and extinction column. It is a
+    blackbody color model, not a physical atmosphere.
+    """
+    if not isinstance(passband, PhotonPassband):
+        raise ValueError("band surface-brightness ratio requires a PhotonPassband")
+    numerator = np.asarray(numerator_teff_k)
+    denominator = np.asarray(denominator_teff_k)
+    if (
+        numerator.dtype.kind not in "iuf" or denominator.dtype.kind not in "iuf"
+        or not np.all(np.isfinite(numerator))
+        or not np.all(np.isfinite(denominator))
+        or np.any(numerator < TESS_BAND_TEMPERATURE_MIN_K)
+        or np.any(numerator > TESS_BAND_TEMPERATURE_MAX_K)
+        or np.any(denominator < TESS_BAND_TEMPERATURE_MIN_K)
+        or np.any(denominator > TESS_BAND_TEMPERATURE_MAX_K)
+    ):
+        raise ValueError(
+            "effective temperatures must be finite and inside the blackbody "
+            f"reference table [{TESS_BAND_TEMPERATURE_MIN_K:g}, {TESS_BAND_TEMPERATURE_MAX_K:g}] K"
+        )
+    log_temperature, log_flux = band_log_blackbody_flux(passband)
+    return np.exp(
+        np.interp(np.log(numerator), log_temperature, log_flux)
+        - np.interp(np.log(denominator), log_temperature, log_flux)
+    )
 
 
 def tess_surface_brightness_ratio(

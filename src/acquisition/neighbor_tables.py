@@ -17,7 +17,19 @@ from .votable import parse_votable_bytes
 
 SHBOOST_TABLE = gaia_table("shboost")
 GAIA_DR3_AP_TABLE = gaia_table("astrophysical_parameters")
+GAIA_DR3_SOURCE_TABLE = gaia_table("source")
 STARHORSE_EDR3_TABLE = gaia_table("starhorse")
+# The Lindegren et al. (2021) zero point needs the astrometric-solution type and
+# colour proxy beside G and the parallax. A CDS VizieR cone (the archival
+# fallback when Gaia TAP is unavailable) publishes G, parallax and the fluxes
+# but not these, and a resolved neighbour then cannot take the G/parallax route
+# and is measured from a random TRILEGAL realization instead.
+GAIA_ASTROMETRY_COLUMNS = (
+    "source_id", "phot_g_mean_mag", "phot_g_mean_mag_error",
+    "phot_bp_mean_mag", "phot_bp_mean_mag_error", "phot_rp_mean_mag", "phot_rp_mean_mag_error",
+    "parallax", "parallax_error", "nu_eff_used_in_astrometry", "pseudocolour",
+    "ecl_lat", "astrometric_params_solved",
+)
 SHBOOST_COLUMNS = (
     "source_id", "xgbdist_mass_mean", "xgbdist_mass_std", "xgbdist_logg_mean",
     "xgbdist_logg_std", "xgbdist_logteff_mean", "xgbdist_logteff_std",
@@ -454,6 +466,11 @@ def neighbor_backends(service, table, *, cone=None):
         return (*mirrors, aip, ("vizier-shboost", VIZIER_SHBOOST_TAP_URL))
     if table == STARHORSE_EDR3_TABLE:
         return (aip, *mirrors)
+    if table == GAIA_DR3_SOURCE_TABLE:
+        # Only the Gaia archive serves the source table; a single catalogue
+        # project must not be mixed with a mirror of another projection.
+        return (("esa-tap", service.ESA_GAIA_TAP_URL), aip,
+                ("gaia-ari", AcquisitionTransport.ARI_GAIA_TAP_URL))
     raise ValueError(f"no neighbour backends for {table}")
 
 

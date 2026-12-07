@@ -159,10 +159,74 @@ def _metallicity_record(record: object, value: object, *, source_id: Optional[st
 def _require_tess_band(band):
     if band.strip().lower() != "tess":
         raise ValueError(
-            "TREX evaluates companion contrasts in the TESS band only; "
-            "no verified bandpass conversion is implemented, so a non-TESS "
-            "contrast curve is refused"
+            "a stored scene contrast curve must be in the TESS band; a "
+            "native-band curve is converted once at acquisition "
+            "(with_measured_contrast_curve), which keeps the measured curve "
+            "under contrast_provenance.native_curve"
         )
+
+
+def _contrast_band_record(band):
+    """Normalize a curve's declared band; TESS passes, a retained native band is kept.
+
+    A band without its own retained photon response is refused rather than
+    converted with a neighbouring filter: a bare filter name is not a response.
+    """
+    if not isinstance(band, str) or not band.strip():
+        raise ValueError(
+            "contrast_band is required with contrast_curve and must name the band "
+            "the curve was measured in"
+        )
+    key = band.strip()
+    if key.lower() == "tess":
+        return "TESS"
+    from trex.stellar_light.contrast_bands import canonical_contrast_band_id
+
+    return canonical_contrast_band_id(key)
+
+
+def _tess_equivalent_curve(scene, band, separations, magnitudes, source):
+    """Map one retained native-band curve to a conservative TESS-band curve.
+
+    The companion family is the retained stellar-relations branch over its whole
+    mass domain, the same branch the unresolved bound-companion prior draws from.
+    The transform keeps a companion the native curve would have retained rather
+    than rejecting one it would not: a TESS limit derived here can be weaker than
+    the native non-detection, never stronger. Host temperature and radius [K,
+    Rsun] must be measured; a scene without them cannot place the pair ratio and
+    is refused instead of substituting a solar host.
+    """
+    from trex.populations.companion_imaging import ContrastCurve, tess_effective_contrast_curve
+    from trex.stellar.stellar_relations import (
+        STELLAR_RELATIONS_MASS_MAX_SOLAR,
+        STELLAR_RELATIONS_MASS_MIN_SOLAR,
+        stellar_relations,
+    )
+    from trex.stellar_light.contrast_bands import retained_contrast_passband
+
+    host_teff = scene.Teff_K
+    host_radius = scene.R_s_Rsun
+    if host_teff is None or host_radius is None:
+        raise ValueError(
+            "a {0}-band contrast curve needs the measured host effective temperature "
+            "and radius for its TESS-band pair ratio; this scene has none".format(band)
+        )
+    masses = np.geomspace(STELLAR_RELATIONS_MASS_MIN_SOLAR, STELLAR_RELATIONS_MASS_MAX_SOLAR, 48)
+    radii, teffs = stellar_relations(masses)
+    return tess_effective_contrast_curve(
+        ContrastCurve(
+            separations,
+            magnitudes,
+            band_id=band,
+            detection_model="step limit",
+            source=source,
+        ),
+        retained_contrast_passband(band),
+        host_teff_k=float(host_teff),
+        host_radius_solar=float(host_radius),
+        companion_teff_k=teffs,
+        companion_radius_solar=radii,
+    )
 
 
 def _target_identity(record, tic_id) -> Optional[Dict[str, Any]]:
@@ -585,9 +649,9 @@ class TargetScene:
                 positive=True,
             )
 
-        # TREX computes companion contrasts in the TESS band only; a curve in
-        # another filter needs a verified colour conversion, which TREX does not
-        # implement. The record therefore also states which limit is binding.
+        # Only a TESS-band curve reaches the estimator. A native-band measurement
+        # is converted once at acquisition, and the record keeps the measured
+        # curve under native_curve so the conversion can be audited.
         self.contrast_provenance = None
         if contrast_provenance is not None:
             if not measured_curve:
@@ -1423,24 +1487,31 @@ def measured_contrast_curve(contrast_curve, contrast_band, *, source=None):
     """Parse and validate a measured curve; return its JSON record (arcsec, delta-mag, band, source).
 
     ``source`` overrides the recorded origin (a retained request names the file
-    it was read from). The band must be stated; the scene refuses non-TESS bands.
+    it was read from).  The band must be stated and is kept in the filter it was
+    measured in; only TESS and a band with its own retained photon response are
+    admitted, and the TESS-equivalent scene curve is derived later by
+    :func:`with_measured_contrast_curve`.
     """
     if not isinstance(contrast_band, str) or not contrast_band.strip():
         raise ValueError(
             "contrast_band is required with contrast_curve and must name the band "
             "the curve was measured in"
         )
-    _require_tess_band(contrast_band)
+    band = _contrast_band_record(contrast_band)
     separations, magnitudes, origin = _contrast_curve_arrays(contrast_curve)
     separations, magnitudes = validated_contrast_curve(separations, magnitudes)
     return {"separations_arcsec": separations.tolist(), "delta_magnitudes": magnitudes.tolist(),
-            "band": contrast_band.strip().upper(), "source": origin if source is None else str(source)}
+            "band": band, "source": origin if source is None else str(source)}
 
 def with_measured_contrast_curve(scene, contrast_curve, contrast_band, *, source=None):
     """Rebuild ``scene`` with a measured curve and the provenance that binds it.
 
-    ``TargetScene.from_dict`` runs the existing scene checks on the curve, so
-    curve validation is not duplicated here.
+    A curve measured in another filter is converted once, here, through its own
+    retained photon response and a blackbody pair ratio
+    (:func:`trex.populations.companion_imaging.tess_effective_contrast_curve`),
+    and the record keeps the native curve beside the TESS-equivalent one it
+    produced. ``TargetScene.from_dict`` runs the existing scene checks on the
+    result, so only a TESS-band curve reaches the estimator.
     """
     if contrast_curve is None:
         if contrast_band is not None:
@@ -1450,6 +1521,36 @@ def with_measured_contrast_curve(scene, contrast_curve, contrast_band, *, source
     separations = np.asarray(record["separations_arcsec"])
     magnitudes = np.asarray(record["delta_magnitudes"])
     band, source = record["band"], record["source"]
+    native = None
+    if band != "TESS":
+        native = {
+            "band": band,
+            "separations_arcsec": separations.tolist(),
+            "delta_magnitudes": magnitudes.tolist(),
+        }
+        effective = _tess_equivalent_curve(scene, band, separations, magnitudes, source)
+        separations, magnitudes = effective.separations, effective.contrasts
+        source = effective.source
+        limitation = (
+            "Unresolved companions are bounded by the measured {0}-band contrast curve "
+            "from {1}, conservatively transformed to the TESS band through the retained "
+            "{0} photon response and a blackbody pair ratio over the stellar-relations "
+            "companion family: a modelled companion the native curve would retain is never "
+            "rejected, while one only the native curve would exclude can survive. A field "
+            "star whose native-to-TESS flux ratio falls outside that family is bounded by "
+            "the transformed curve as a declared approximation, without a native-band "
+            "contrast for that star. The Gaia DR2 "
+            "close-pair limit (Giacalone et al. 2021, AJ 161, 24, Sect. 1) remains the "
+            "independent unresolved-scene bound outside the curve's measured range."
+        ).format(band, record["source"])
+        band = "TESS"
+    else:
+        limitation = (
+            "Unresolved companions are bounded by the measured {0}-band contrast curve "
+            "from {1} where that curve covers their separation; the Gaia DR2 close-pair "
+            "limit (Giacalone et al. 2021, AJ 161, 24, Sect. 1) remains the independent "
+            "unresolved-scene bound outside the curve's measured range."
+        ).format(band, source)
     payload = scene.to_dict()
     payload.update(
         contrast_separations=separations.tolist(),
@@ -1458,12 +1559,8 @@ def with_measured_contrast_curve(scene, contrast_curve, contrast_band, *, source
             "kind": MEASURED_CONTRAST_CURVE_KIND,
             "source": source,
             "band": band,
-            "limitation": (
-                "Unresolved companions are bounded by the measured {0}-band contrast curve "
-                "from {1} where that curve covers their separation; the Gaia DR2 close-pair "
-                "limit (Giacalone et al. 2021, AJ 161, 24, Sect. 1) remains the independent "
-                "unresolved-scene bound outside the curve's measured range."
-            ).format(band, source),
+            "limitation": limitation,
+            **({"native_curve": native} if native is not None else {}),
         },
     )
     return TargetScene.from_dict(payload)

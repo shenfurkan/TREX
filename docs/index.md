@@ -1,6 +1,6 @@
 # TREX documentation index
 
-TREX `1.0.1`. TREX estimates conditional false-positive probabilities for
+TREX `1.0.2`. TREX estimates conditional false-positive probabilities for
 TESS transit signals using the scenario framework of Giacalone et al. (2021).
 It does not validate or confirm planets.
 

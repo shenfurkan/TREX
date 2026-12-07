@@ -67,24 +67,34 @@ def _parse_header(line: str) -> Dict[str, int]:
     return {name: index for index, name in enumerate(names) if name}
 
 
-def trilegal_host_measure(population, tess_mag, tess_mag_error, *, tess_mag_interval=None):
+def trilegal_host_measure(population, tess_mag, tess_mag_error, *, tess_mag_interval=None,
+                          minimum_effective_rows=0.0):
     """Condition an uncut field on a catalog apparent TESS magnitude and its 1σ error.
 
     ``tess_mag_interval=(low, high)`` [mag] replaces the Gaussian centre for a source whose
     colour is unknown: every T in the interval is equally admitted, smoothed by the measurement
     error ``tess_mag_error``, so no colour (and no spectral type) is preferred inside it.
+
+    ``minimum_effective_rows`` is a caller-owned policy floor on the Kish effective
+    number of conditioning rows. A retained field is one random realization of the
+    luminosity function, so a host whose magnitude window selects only a few
+    simulated stars gets a measure that changes with the realization rather than
+    with the star. The default keeps the kernel's historical behaviour; a caller
+    that must not let one realization decide a host passes its floor and receives
+    a refusal instead.
     """
     tess_mag = real_scalar(tess_mag, "host TESS magnitude")
     uncertainty = real_scalar(tess_mag_error, "host TESS magnitude uncertainty")
     simulated = np.asarray(population["tess_mag"], dtype=np.float64)
     if uncertainty <= 0.0 or not simulated.size or not np.isfinite(simulated).all():
         raise ValueError("host measure requires finite simulated TESS magnitudes and positive catalog uncertainty")
+    field_range = "retained field spans T = {0:.3f}-{1:.3f}".format(simulated.min(), simulated.max())
     if tess_mag_interval is not None:
         low, high = (real_scalar(value, "host TESS magnitude interval") for value in tess_mag_interval)
         if not low < high or high < simulated.min() or low > simulated.max():
-            raise ValueError("host TESS magnitude interval is empty or outside the retained TRILEGAL field")
+            raise ValueError("host TESS magnitude interval is empty or outside the retained TRILEGAL field; " + field_range)
     elif not simulated.min() <= tess_mag <= simulated.max():
-        raise ValueError("host TESS magnitude is outside the retained TRILEGAL field")
+        raise ValueError("host TESS magnitude is outside the retained TRILEGAL field; " + field_range)
     # Girardi et al. (2005), A&A 436, 895, §2.3: apparent magnitudes include
     # extinction and distance. Reweight rows in that observed band, not in absolute magnitude.
     with np.errstate(over="ignore", divide="ignore"):
@@ -97,6 +107,17 @@ def trilegal_host_measure(population, tess_mag, tess_mag_error, *, tess_mag_inte
     weights = np.exp(logw - logw.max())
     weights /= weights.sum()
     keep = weights > 0
+    effective_rows = float(1.0 / np.sum(weights**2))
+    floor = real_scalar(minimum_effective_rows, "minimum effective conditioning rows")
+    if floor < 0.0 or not math.isfinite(floor):
+        raise ValueError("minimum effective conditioning rows must be finite and non-negative")
+    if effective_rows < floor:
+        # The refusal names the realized support so a scene records why it did not
+        # use a host measure that the next TRILEGAL draw would replace.
+        raise ValueError(
+            "host TESS magnitude {0:.3f} selects {1:.1f} effective simulated rows "
+            "(< {2:g}); a single 0.1 deg^2 realization does not determine this host ({3})".format(
+                tess_mag, effective_rows, floor, field_range))
     return {
         **{name: np.asarray(population[name])[keep].tolist() for name in ("mass_solar", "radius_solar", "teff_k")},
         "weights": weights[keep].tolist(),
@@ -104,7 +125,7 @@ def trilegal_host_measure(population, tess_mag, tess_mag_error, *, tess_mag_inte
         "limitations": "Model-based single-star field conditional, not measured stellar parameters or a calibrated selection correction.",
         "conditioning": {"tess_mag": tess_mag, "tess_mag_error": uncertainty,
                          **({"tess_mag_interval": [low, high]} if tess_mag_interval is not None else {}),
-                         "effective_rows": float(1.0 / np.sum(weights**2))},
+                         "effective_rows": effective_rows},
     }
 
 

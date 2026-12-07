@@ -3,8 +3,10 @@
 import math
 
 from .photometry import (
+    GAIA_ONBOARD_DETECTION_FAINT_G_MAG,
     STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T,
     STASSUN_2019_EQ1_DOMAIN_MIN_G_MINUS_T,
+    STASSUN_2019_RELATION_ACCURACY_MAG,
     gaia_tess_conditioning,
 )
 from .mist import mist_g_distribution, mist_g_observables, read_mist_grid
@@ -441,9 +443,57 @@ def select_neighbor_properties(neighbor, source_id, tic_record=None, gaia_record
     return None, unresolved_reason, evaluations
 
 
-def gaia_trilegal_host_measure(neighbor, population_loader):
-    """Reconstruct a resolved Gaia host measure from its retained photometry and field."""
-    tmag, error, inputs = gaia_tess_conditioning(neighbor)
+RESIDUAL_TESS_MAG_BRIGHT_KEY = "residual_tess_mag_bright_95"
+
+
+def _residual_detection_host_measure(neighbor, population_loader, minimum_effective_rows):
+    """TRILEGAL host measure [mass, radius, Teff] for a Gaia source with no G and no TIC row.
+
+    ``residual_tess_mag_bright_95`` [mag] is the target TESS magnitude minus
+    2.5 log10 of the TPF residual fit's marginal 95% upper total flux relative
+    to the target: the brightest T the pixels allow. The faint end is Gaia's
+    on-board detection limit G ~ 21 mapped to the faintest T of Stassun et al.
+    (2019) Eq. (1) over TICv8's colour domain. Every TRILEGAL row inside the
+    interval is admitted, smoothed by the relation's 0.1 mag accuracy; no
+    colour or spectral type is preferred.
+    """
+    bright = float(neighbor[RESIDUAL_TESS_MAG_BRIGHT_KEY])
+    faint = GAIA_ONBOARD_DETECTION_FAINT_G_MAG - STASSUN_2019_EQ1_DOMAIN_MIN_G_MINUS_T
+    if not math.isfinite(bright) or bright >= faint:
+        raise ValueError(
+            "residual-fit bright TESS bound {0!r} leaves no interval below the Gaia detection "
+            "limit T = {1:.3f}".format(bright, faint))
+    distribution = trilegal_host_measure(
+        population_loader(), 0.5 * (bright + faint), STASSUN_2019_RELATION_ACCURACY_MAG,
+        tess_mag_interval=(bright, faint), minimum_effective_rows=minimum_effective_rows)
+    distribution["method"] += (
+        " inside the interval from the TPF residual fit's marginal 95% upper TESS flux to Gaia's"
+        " on-board detection limit (Riello et al. 2021, Sect. 'Sources with poor SSCs')")
+    distribution["limitations"] += (
+        " The Gaia row has neither G nor TIC photometry, so no colour is known and the interval"
+        " admits dwarfs and giants alike. The faint end assumes the source is a real star seen by"
+        " Gaia at about its TESS-epoch brightness; a spurious Gaia source or one that varied"
+        " strongly between the Gaia and TESS epochs is not modelled.")
+    return distribution
+
+
+def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective_rows=0.0, tic_entry=None):
+    """Reconstruct a resolved host measure from its retained photometry and field.
+
+    ``minimum_effective_rows`` is passed to :func:`trilegal_host_measure`; the
+    default keeps the historical behaviour for callers without a realization
+    policy. ``tic_entry`` supplies the TIC v8 photometry when the archival Gaia
+    row has no measured G, so a host the reduced archival backend left G-less
+    can still be conditioned. A host with neither G nor TIC photometry is
+    conditioned on its TPF residual-fit interval when the caller supplies
+    ``residual_tess_mag_bright_95``; otherwise the refusal propagates.
+    """
+    try:
+        tmag, error, inputs = gaia_tess_conditioning(neighbor, tic_entry)
+    except ValueError:
+        if neighbor.get(RESIDUAL_TESS_MAG_BRIGHT_KEY) is None:
+            raise
+        return _residual_detection_host_measure(neighbor, population_loader, minimum_effective_rows)
     if inputs["relation"] == "stassun2019-eq2-no-valid-color":
         # Eq. (2)'s 0.6 mag centre-and-width prefers a solar colour and suppresses red rows; Stassun
         # Sect. 2.3.1 excludes the reddest M dwarfs from it. Admit every T that Eq. (1) gives over
@@ -452,21 +502,43 @@ def gaia_trilegal_host_measure(neighbor, population_loader):
         # width here, and the interval is a relation-domain bound rather than a confidence interval.
         g = inputs["g_mag"]
         interval = (g - STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T, g - STASSUN_2019_EQ1_DOMAIN_MIN_G_MINUS_T)
-        distribution = trilegal_host_measure(population_loader(), tmag, inputs["g_error"], tess_mag_interval=interval)
+        distribution = trilegal_host_measure(
+            population_loader(), tmag, inputs["g_error"], tess_mag_interval=interval,
+            minimum_effective_rows=minimum_effective_rows)
     else:
-        distribution = trilegal_host_measure(population_loader(), tmag, error)
-    distribution["conditioning"]["gaia_photometry"] = inputs
-    distribution["method"] += " inferred from Gaia photometry (Stassun et al. 2019, §2.3.1)"
-    distribution["limitations"] += (
-        " Uses observed DR3 colors without dereddening, assumes independent band errors, "
-        "and the formal relation scatter does not cover all passband or reddening systematics."
-    )
+        distribution = trilegal_host_measure(
+            population_loader(), tmag, error, minimum_effective_rows=minimum_effective_rows)
+    photometry_source = inputs.pop("photometry_source", "gaia-dr3")
+    if inputs.get("relation") in (
+        "stassun2019-eq1", "stassun2019-eq1-tic-extrapolated", "stassun2019-eq2-no-valid-color"
+    ) and "g_mag" in inputs:
+        # The manifest schema admits only the Stassun relation inputs here; a
+        # TIC TESS magnitude with no G is named in the method text instead.
+        distribution["conditioning"]["gaia_photometry"] = inputs
+    if photometry_source == "tic-v8-gaia-dr2-g":
+        distribution["method"] += (
+            " inferred from the TIC v8 Gaia DR2 G (Stassun et al. 2019, Sect. 2.3.1)")
+        distribution["limitations"] += (
+            " The archival Gaia row has no measured G, so TIC v8's DR2 G is used; the DR2-to-DR3 "
+            "passband change is assumed negligible at the relation's ~0.1 mag systematic level.")
+    elif photometry_source == "tic-v8-tess-magnitude":
+        distribution["method"] += (
+            " inferred from the TIC v8 TESS magnitude (Stassun et al. 2019, Sect. 2.3.1)")
+        distribution["limitations"] += (
+            " The archival Gaia row has no measured G, so the catalog TESS magnitude and its error "
+            "are used; no colour is available and the dwarf/giant degeneracy stays broad.")
+    else:
+        distribution["method"] += " inferred from Gaia photometry (Stassun et al. 2019, §2.3.1)"
+        distribution["limitations"] += (
+            " Uses observed DR3 colors without dereddening, assumes independent band errors, "
+            "and the formal relation scatter does not cover all passband or reddening systematics."
+        )
     return distribution
 
 
 def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_record=None,
                                 minimum_capable_fraction=None, *, missing_tic_guidance="no current TIC neighbour record",
-                                mist_loader=None, population_loader=None):
+                                mist_loader=None, population_loader=None, minimum_photometric_rows=0.0):
     """Use catalog physics, then MIST or a Gaia-photometry-conditioned field.
 
     Plain inputs only: ``mist_loader`` is a zero-argument callable returning
@@ -519,8 +591,15 @@ def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_recor
     if mist_refusal is not None:
         properties["stellar_parameter_unavailable_reason"] += f"; MIST: {mist_refusal}"
     if population_loader is not None:
+        tic_entry = None
+        if isinstance(tic_record, dict):
+            candidate_entry = (tic_record.get("neighbors") or {}).get(source_id)
+            if isinstance(candidate_entry, dict):
+                tic_entry = candidate_entry
         try:
-            properties["stellar_parameter_distribution"] = gaia_trilegal_host_measure(neighbor, population_loader)
+            properties["stellar_parameter_distribution"] = gaia_trilegal_host_measure(
+                neighbor, population_loader, minimum_effective_rows=minimum_photometric_rows,
+                tic_entry=tic_entry)
         except ValueError as exc:
             properties["stellar_parameter_unavailable_reason"] += f"; TRILEGAL: {exc}"
             evaluations.append({"source": "trilegal-gaia-photometry", "status": "refused", "reason": str(exc)})

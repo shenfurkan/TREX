@@ -224,6 +224,13 @@ def _finite_positive(value: Any) -> Optional[float]:
     return number if math.isfinite(number) and number > 0.0 else None
 
 
+def _finite_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def _tic_row_descriptions(matches: List[Mapping[str, Any]]) -> str:
     return ", ".join(
         "TIC {0} disposition {1!r}".format(row.get("ID"), row.get("disposition"))
@@ -277,6 +284,13 @@ def tic_neighbor_entry(rows: List[Mapping[str, Any]], source_id: str) -> Dict[st
         "obj_type": row.get("objType"),
         "disposition": row.get("disposition"),
         "duplicate_id": row.get("duplicate_id"),
+        # TIC v8 photometry: the archival Gaia backend can omit G, and a host
+        # without G still has a TIC G or TESS magnitude to condition on.
+        "tess_mag": _finite_number(row.get("Tmag")),
+        "tess_mag_error": _finite_number(row.get("e_Tmag")),
+        "gaia_g_mag": _finite_number(row.get("GAIAmag")),
+        "gaia_g_error": _finite_number(row.get("e_GAIAmag")),
+        "tess_flag": row.get("TESSflag"),
         **({"duplicate_resolution": duplicate_resolution} if duplicate_resolution is not None else {}),
     }
     disposition = row.get("disposition")

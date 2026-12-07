@@ -119,8 +119,9 @@ def test_missing_curve_file_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("band", ["J", "Kepler", "R"])
-def test_non_tess_band_is_refused(tmp_path, band):
-    with pytest.raises(ValueError, match="TESS band only"):
+def test_unretained_band_is_refused(tmp_path, band):
+    """A bare filter name is not a photon response; only a retained table converts."""
+    with pytest.raises(ValueError, match="no retained filter response"):
         _bound(tmp_path, contrast_curve=(CURVE_SEPARATIONS, CURVE_MAGNITUDES), contrast_band=band)
 
 
