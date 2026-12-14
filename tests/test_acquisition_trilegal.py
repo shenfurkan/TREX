@@ -770,6 +770,62 @@ def test_the_field_is_submitted_in_galactic_degrees_not_as_an_hour_angle():
     assert trilegal.galactic_field((352.172 % 24) * 15, -34.491)[1] == pytest.approx(12.5, abs=0.1)
 
 
+def test_a_declared_field_area_is_submitted_and_recorded(tmp_path):
+    overrides = trilegal.form_overrides(1.0, 2.0, 0.5, field_area_sq_deg=0.5)
+    assert overrides["field"] == "0.5"
+
+    class Session:
+        def get(self, url, **kwargs):
+            return response(FORM)
+
+        def post(self, url, **kwargs):
+            return response(SUBMITTED_PAGE)
+
+        def close(self):
+            pass
+
+    request_path = tmp_path / trilegal.REQUEST_FILE_NAME
+    submitted, _url, _raw, _aia = trilegal.query_trilegal(
+        Session(), overrides, timeout=1, poll=lambda *_: RAW,
+        request_path=request_path, coordinates=(1.0, 2.0))
+
+    record = json.loads(request_path.read_text())
+    assert dict(submitted)["field"] == "0.5"
+    assert dict(record["submitted_form"])["field"] == "0.5"
+    # The record states the area the submitted form carried, not the reference field.
+    assert record["simulated_area_sq_deg"] == 0.5
+    assert record["status"] == "submitted"
+
+
+def test_the_default_form_keeps_the_reference_request_values():
+    from astropy import units as u
+    from astropy.coordinates import SkyCoord
+
+    galactic = SkyCoord(1.0*u.deg, 2.0*u.deg, frame="icrs").galactic
+    values = trilegal.form_overrides(1.0, 2.0, 0.5)
+    # Field size, photometric system, magnitude limit, binary setting and
+    # extinction are pinned independently of the function that builds the form.
+    assert list(values.items()) == [
+        ("gal_coord", "1"),
+        ("gc_l", "{0:.6f}".format(galactic.l.deg)),
+        ("gc_b", "{0:.6f}".format(galactic.b.deg)),
+        ("field", "0.1"),
+        ("photsys_file", "tab_mag_odfnew/tab_mag_TESS_2mass.dat"),
+        ("icm_lim", "1"),
+        ("mag_lim", "21"),
+        ("binary_kind", "0"),
+        ("extinction_infty", "0.5000"),
+    ]
+
+
+@pytest.mark.parametrize("area", [0.0, -1.0, float("nan"), float("inf")])
+def test_an_invalid_field_area_is_refused_before_any_request(area):
+    with pytest.raises(ValueError, match="TRILEGAL field area"):
+        trilegal._field_area_sq_deg(area)
+    with pytest.raises(ValueError, match="TRILEGAL field area"):
+        trilegal.form_overrides(1.0, 2.0, 0.5, field_area_sq_deg=area)
+
+
 def test_records_carry_the_galactic_field_and_an_old_submission_is_not_resumed(tmp_path, monkeypatch,
                                                                                field_extinction):
     request_path = tmp_path / trilegal.REQUEST_FILE_NAME

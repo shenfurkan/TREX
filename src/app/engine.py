@@ -44,6 +44,7 @@ from trex.stellar_light.host_limb_darkening import TARGET_HOST_LDC_ROLE, LimbDar
 from trex.app.scene import TargetScene
 from trex.acquisition.gaia_constraints import require_neutral_release_constraints
 from trex.evidence.diagnostics import MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE, TrexDiagnostic, TrexResult, generate_diagnostics
+from trex.evidence.prior_robustness import prior_robustness
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.app.observation_vetting import run_observation_vetting as run_observation_vetting
 from trex.evidence.evidence_escalation import evidence_needs_escalation, residual_could_flip_decision, run_nested_escalation
@@ -1093,14 +1094,18 @@ def run_trex_vetting(
         "representative_origin": "monte-carlo-max-lnL; not a posterior or nested best fit",
         **({"joint_observations": joint_observations.provenance()} if joint_observations is not None else {}),
     }
+    def _finished(value: TrexResult) -> TrexResult:
+        value.prior_robustness = prior_robustness(value)
+        return value
+
     if deferred_escalation:
-        return result
+        return _finished(result)
     if period_outcome is not None:
         if reference_row is not None:
             result.jax_batch_fallbacks = dict(reference_row["jax_batch_fallbacks"])
         result.fit_evaluation["period_marginalization"] = result.period_marginalization
         if result.status in ("ok", "prior-unsupported"):
-            return result
+            return _finished(result)
         diagnostics = {
             "period_marginalization": result.period_marginalization,
             "period_measure": period_posterior.identity_payload(),
@@ -1191,7 +1196,7 @@ def run_trex_vetting(
                 "phase_wall_seconds": dict(result.phase_wall_seconds),
             },
         )
-    return result
+    return _finished(result)
 
 
 def scenario_monte_carlo_evidence(result: TrexResult) -> list[dict[str, Any]]:

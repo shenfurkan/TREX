@@ -1,7 +1,7 @@
 name: publish
 
 # One run per release tag runs the CI test gate, builds once, uploads those exact files to
-# PyPI after a required reviewer approves the `pypi` environment, verifies the public install,
+# PyPI through the `pypi` environment, verifies the public install,
 # and finally creates the GitHub release for the tag.
 on:
   push:
@@ -23,8 +23,13 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run pytest -q -m 'not slow and not network'
 
+  slow:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/slow.yml
+
   build:
-    needs: test
+    needs: [test, slow]
     runs-on: ubuntu-latest
     permissions:
       contents: read

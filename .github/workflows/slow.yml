@@ -1,0 +1,73 @@
+name: slow
+
+# CI deselects the slow engine, evidence and accelerator tests, so they run here before a
+# release is built. The shards exist only to keep every job inside GitHub's 6-hour limit;
+# test count is a poor runtime estimate, so each shard keeps a wide timeout margin.
+
+# A release tag runs these through publish.yml, which calls this workflow; a tag trigger here
+# would run every shard twice.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  slow:
+    name: slow (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+    env:
+      JAX_PLATFORMS: cpu
+      XLA_FLAGS: --xla_force_host_platform_device_count=2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: evidence-blackjax
+            timeout: 350
+            paths: >-
+              tests/trex/evidence/test_blackjax_*.py
+              tests/trex/evidence/test_trex_blackjax_*.py
+          - name: evidence-rest
+            timeout: 350
+            # Select the directory and ignore the blackjax files by exact path so a test
+            # file added to evidence/ is still collected instead of silently skipped.
+            paths: >-
+              tests/trex/evidence
+              --ignore=tests/trex/evidence/test_blackjax_evidence.py
+              --ignore=tests/trex/evidence/test_blackjax_kernel.py
+              --ignore=tests/trex/evidence/test_blackjax_recovery.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_calibration.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_exact_draw_diagnosis.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_exponential_default.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_gaussian_diagnosis.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_known_z_diagnosis.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_reassessment.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_shrinkage_diagnosis.py
+              --ignore=tests/trex/evidence/test_trex_blackjax_vectorized_calibration.py
+          - name: accelerators
+            timeout: 350
+            paths: tests/trex/accelerators
+          - name: app
+            timeout: 240
+            paths: tests/trex/app
+          - name: other-trex
+            timeout: 240
+            # Every other tests/trex directory, by exclusion, so a new one is never skipped.
+            paths: >-
+              tests/trex
+              --ignore=tests/trex/evidence
+              --ignore=tests/trex/accelerators
+              --ignore=tests/trex/app
+          - name: root
+            timeout: 240
+            paths: tests --ignore=tests/trex
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.14
+      - run: uv sync --locked --python 3.14
+      - run: uv run pytest -q -m 'slow and not network' ${{ matrix.paths }}

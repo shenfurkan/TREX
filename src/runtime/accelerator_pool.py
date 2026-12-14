@@ -12,6 +12,7 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from numbers import Real
+from threading import Lock
 
 from trex.foundation.environment import read_environment
 from trex.runtime.hardware import AcceleratorLease, driver_memory_profile
@@ -40,12 +41,53 @@ _EXECUTION_KINDS = frozenset({
     "native-unit-memory-headroom-unavailable", "native-unit-measured-memory-plan",
     "native-unit-compiled-memory", "mc-pilot-importance-device-pilot",
 })
+# Device workers of one scope update the same totals concurrently, and the
+# event log is bounded while these sums must cover every dispatch it drops.
+_DEVICE_TOTALS_LOCK = Lock()
+
+
+def _device_totals():
+    """One device's counters; compile stays unknown until a pilot reports it."""
+    return {"kernel_calls": 0, "evaluation_block": 0, "executed_kernel_lanes": 0,
+            "accelerator_seconds": 0.0, "compile_seconds": None}
+
+
+def _accumulate_device_work(admission, kind, device, details):
+    """Sum this scope's real per-device kernel work beside its bounded event log.
+
+    A wave states what one device actually launched and how long it took, and a
+    pilot states what that device compiled; the sum answers how the work split
+    without re-reading a stream that omits old events.
+    """
+    if kind == "adaptive-block-wave":
+        lanes, blocks, seconds = (details.get("effective_batch_draws"),
+                                  details.get("in_flight_blocks"), details.get("seconds"))
+        if not all(isinstance(value, Real) for value in (lanes, blocks, seconds)) or blocks <= 0:
+            return
+        with _DEVICE_TOTALS_LOCK:
+            row = admission.setdefault("device_execution", {}).setdefault(
+                _device(str(device)), _device_totals())
+            row["kernel_calls"] += int(blocks)
+            row["evaluation_block"] = int(lanes // blocks)
+            row["executed_kernel_lanes"] += int(lanes)
+            row["accelerator_seconds"] += float(seconds)
+        return
+    pilots = details.get("pilot") if kind == "device-pilot" else None
+    for pilot in pilots if isinstance(pilots, (list, tuple)) else ():
+        seconds = pilot.get("compile_seconds") if isinstance(pilot, dict) else None
+        if not isinstance(seconds, Real):
+            continue
+        with _DEVICE_TOTALS_LOCK:
+            row = admission.setdefault("device_execution", {}).setdefault(
+                _device(str(pilot.get("device"))), _device_totals())
+            row["compile_seconds"] = (row["compile_seconds"] or 0.0) + float(seconds)
 
 
 def record_accelerator_event(kind, device, **details):
     """Retain bounded operational metrics, never arbitrary backend error text."""
     admission = _active_admission.get()
     if admission is not None:
+        _accumulate_device_work(admission, kind, device, details)
         event = {"kind": kind if kind in _EXECUTION_KINDS else "<omitted>", "device": _device(str(device))}
         for key, value in details.items():
             if key in {"kernel", "chosen", "reason", "pilot", "cpu_reference_overlap",
@@ -149,6 +191,10 @@ def accelerator_execution_scope(devices):
             "acquired_devices": [str(device) for device in acquired],
             "maximum_devices": maximum, "reasons": reasons,
             "cpu_fallback": not acquired,
+            # Compile seconds are first-compile only when a persistent XLA cache
+            # can serve the next process.
+            "compilation_cache_configured": bool(
+                (read_environment("JAX_COMPILATION_CACHE_DIR") or "").strip()),
             "release_reasons": admission["release_reasons"],
         }
         admission_token = _active_admission.set(admission)

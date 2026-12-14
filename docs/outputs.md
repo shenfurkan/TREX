@@ -66,8 +66,10 @@ The top-level keys are exactly:
 | `input_identity` | string | Digest of the bound scene and the scientific inputs the engine evaluated |
 | `effective_sample_sizes` | object | Final Kish effective sample size (ESS) by scenario, where the retained estimator reports one |
 | `sampling_uncertainty` | object | Draw-level delta-method standard error of FPP/NFPP, or an explicit `status: unavailable` record with its reason |
+| `prior_robustness` | object | Single-family scenario-prior leverage on FPP and the follow-up ranking, or an explicit `status: unavailable` record |
 | `scenario_monte_carlo_evidence` | array | First-stage Monte Carlo evidence, its error, ESS and availability per scenario |
 | `scenario_evidence_refinement` | array | Whether a refinement stage replaced each Monte Carlo estimate |
+| `period_log_priors` | object | Per-scenario log period factor applied once when probabilities were formed |
 | `unavailable_scenarios` | array | Scenarios whose required model input was absent, with reasons; a run containing one normally defers |
 | `phase_wall_seconds` | object | Measured wall time per engine phase |
 | `nested_evidence_escalation` | object or null | What the refinement router attempted |
@@ -126,6 +128,31 @@ population or model spread, and it is not a claim calibration.
 A missing error makes the whole estimate `unavailable`; it is not replaced by
 zero. A period-marginalized run with shared period draws reports
 `shared-period-draws` because the per-period covariance is not estimated.
+
+### `prior_robustness`
+
+The scenario-prior leverage record. It reweights only the prior mass of one
+scenario family at a time on the retained probabilities; the likelihood, draws,
+normalization and scenario support are unchanged. It never changes `FPP`,
+`NFPP` or `claim_eligible`.
+
+| Field | Meaning |
+|---|---|
+| `status` | `available`, or `unavailable` with a `reason` when there is no finite normalized probability vector or the result is not `ok` |
+| `method` | The reweighting statement; likelihoods, draws and scenario support are unchanged |
+| `fpp`, `nfpp` | The unchanged normalized probabilities |
+| `fpp_mc_error` | Delta-method FPP standard error from the scenario log-evidence errors, or null |
+| `families` | One record per prior family: `name`, `group`, `applies_to`, `source`, `structural_source`, `structural_envelope`, `fpp_at_envelope`, `structural_leverage`, `statistical_16_84`, `range_16_84_fpp` and `draws` |
+| `joint_population` | Simultaneous justified population draws: `fpp_range_16_84`, `margin_range_16_84`, `margin_sign_convention` and `winner_stable` |
+| `actions` | The equal-cost, perfect-discrimination ranking of `companion-host` against `resolved-neighbour` false-positive mass: `masses`, `winner`, `runner_up`, `margin`, `margin_mc_error`, `crossing_relative_multiplier` and `reversing_assumption` |
+| `limitations` | The prose statement that this is a prior-family sensitivity, not a systematic-error budget, confidence interval or decision |
+
+A family record is a sensitivity, not an adopted systematic error. The
+`structural_envelope` is an illustrative factor range for a family without a
+measured interval; `range_16_84_fpp` is null unless a measured 16-84 interval
+exists. `reversing_assumption` names the prior multiplier that would
+remove the established follow-up margin, or states that no listed family
+reaches it.
 
 ### `scenario_monte_carlo_evidence`
 
@@ -698,7 +725,9 @@ Read in this order:
    explicit substitution, sub-floor scenarios are refined or below the routing
    allowance, and every substituted estimate names its estimator. Check
    `sampling_uncertainty` separately: its `status` says whether a draw-level
-   standard error exists, not whether the model is correct.
+   standard error exists, not whether the model is correct. Read
+   `prior_robustness` as prior-family leverage, not an adopted systematic error
+   or a decision.
 4. `FPP` and `NFPP` are finite and consistent with the scenario table. The
    `fpp`, `nfpp` and `overall` diagnostics are a threshold screen, not a claim.
 5. `scenarios.csv` tells a physically plausible story: the dominant scenarios,

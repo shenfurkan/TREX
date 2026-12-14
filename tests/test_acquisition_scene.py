@@ -250,7 +250,7 @@ def test_scene_resume_rejects_different_request(tmp_path, monkeypatch):
 
 
 def test_gaia_cone_widens_to_reach_every_star_that_can_light_the_aperture(tmp_path, monkeypatch):
-    # A 17-pixel SPOC aperture can need 133 arcsec (2026-11-08, TOI-181 b); a fixed 60 arcsec cone
+    # A 17-pixel SPOC aperture can need 133 arcsec; a fixed 60 arcsec cone
     # would drop stars whose PSF still reaches it.
     calls = []
     for name, fake in fake_setup(tmp_path, calls, reach_arcsec=133.0).items():
@@ -488,22 +488,86 @@ def test_mist_release_refuses_symlinks_and_an_unreadable_receipt(tmp_path):
         _mist_archive(tmp_path, SimpleNamespace(download=lambda *_: pytest.fail("no download")))
 
 
-def test_mist_release_downloads_once_and_records_a_utc_retrieval(tmp_path):
+def test_mist_release_downloads_once_and_records_a_utc_retrieval(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from trex.acquisition.scene import MIST_URL, _mist_archive
+    from trex.acquisition.scene import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
 
     name = "MIST_v1.2_vvcrit0.0_UBVRIplus.txz"
+    synthetic = b"synthetic"
+    monkeypatch.setattr(scene_module, "MIST_RELEASE_SHA256", hashlib.sha256(synthetic).hexdigest())
     downloads = []
 
     def download(url, path):
         downloads.append(url)
-        path.write_bytes(b"synthetic")
+        path.write_bytes(synthetic)
         return path
 
     path, record = _mist_archive(tmp_path, SimpleNamespace(download=download))
     assert downloads == [MIST_URL] and path.name == name
-    assert record["url"] == MIST_URL and record["retrieved_utc"].endswith("Z")
+    assert record["url"] == MIST_URL and record["retrieved_from"] == MIST_URL
+    assert record["sha256"] == hashlib.sha256(synthetic).hexdigest()
+    assert record["retrieved_utc"].endswith("Z")
     assert _mist_archive(tmp_path, SimpleNamespace(download=lambda *_: pytest.fail("no second download"))) == (path, record)
+
+    (tmp_path / name).unlink()
+    (tmp_path / name).with_suffix(".retrieval.json").unlink()
+    downloads.clear()
+
+    def download_after_blocked_route(url, path):
+        if url == MIST_URL:
+            downloads.append(url)
+            return None
+        return download(url, path)
+
+    path, record = _mist_archive(tmp_path, SimpleNamespace(download=download_after_blocked_route))
+    assert downloads == [MIST_URL, MIST_ALTERNATE_URL]
+    assert record["retrieved_from"] == MIST_ALTERNATE_URL
+
+
+def test_mist_release_discards_a_route_with_wrong_bytes_for_the_next(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from trex.acquisition.scene import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
+
+    published = b"synthetic published release"
+    monkeypatch.setattr(scene_module, "MIST_RELEASE_SHA256", hashlib.sha256(published).hexdigest())
+    downloads, absent_before_alternate = [], []
+
+    def download(url, path):
+        downloads.append(url)
+        if url == MIST_ALTERNATE_URL:
+            absent_before_alternate.append(not path.exists())
+            path.write_bytes(published)
+        else:
+            path.write_bytes(b"synthetic wrong bytes")
+        return path
+
+    path, record = _mist_archive(tmp_path, SimpleNamespace(download=download))
+
+    assert downloads == [MIST_URL, MIST_ALTERNATE_URL]
+    # The mismatched first response was removed before the alternate route ran.
+    assert absent_before_alternate == [True]
+    assert path.read_bytes() == published
+    assert record["retrieved_from"] == MIST_ALTERNATE_URL
+    assert record["sha256"] == hashlib.sha256(published).hexdigest()
+
+
+def test_mist_release_with_two_wrong_routes_leaves_no_archive(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from trex.acquisition.scene import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
+
+    monkeypatch.setattr(scene_module, "MIST_RELEASE_SHA256", hashlib.sha256(b"published").hexdigest())
+
+    def download(url, path):
+        path.write_bytes(b"wrong bytes from " + url.encode("utf-8"))
+        return path
+
+    with pytest.raises(AcquisitionError) as raised:
+        _mist_archive(tmp_path, SimpleNamespace(download=download))
+
+    message = str(raised.value)
+    assert MIST_URL in message and MIST_ALTERNATE_URL in message
+    assert not (tmp_path / "MIST_v1.2_vvcrit0.0_UBVRIplus.txz").exists()
+    assert not (tmp_path / "MIST_v1.2_vvcrit0.0_UBVRIplus.retrieval.json").exists()
 
 
 def test_a_retained_scene_stage_with_other_source_ids_is_not_reused(tmp_path, monkeypatch):

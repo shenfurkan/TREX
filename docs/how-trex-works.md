@@ -859,6 +859,9 @@ On a successful run, `summary.json` and the result object carry:
   `1/√ESS` error, its ESS, draw count and availability status.
 - `scenario_evidence_refinement`: whether a refined estimate replaced the Monte
   Carlo one, which estimator produced it, and why a scenario was not refined.
+- `prior_robustness`: single-family scenario-prior leverage on FPP and on the
+  companion-host versus resolved-neighbour ranking, or an explicit unavailable
+  record. It never changes FPP, NFPP or `claim_eligible`.
 - `unavailable_scenarios`: any scenario that was excluded for a missing input,
   with the producing prior's reason. A publishable run has none; otherwise the
   run defers and the failure record names them.

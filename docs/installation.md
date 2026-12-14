@@ -2,7 +2,7 @@
 
 This page covers installing TREX, the platforms it can run on, and the checks
 that show an installation is intact. The package metadata declares `trex`
-version `1.0.2` and Python `>=3.12,<3.15`.
+version `1.0.3` and Python `>=3.12,<3.15`.
 
 ## Requirements and support status
 
@@ -20,10 +20,14 @@ dependencies, including `jaxlib`.
 | Intel macOS | Unsupported | `jaxlib` has no Intel macOS wheel in the lock |
 | Linux aarch64 | Not tested | No native install or run recorded for this path |
 
-CI is not a full numerical or network test. It runs `ruff check src tests` and
-`pytest -q -m 'not slow and not network'`; slow numerical tests and live-network
-tests are outside that job. "Tested path" therefore means the install and a
-subset of the test suite, not every scientific path.
+CI is not a full network test. The push and pull-request gate runs
+`ruff check src tests` and `pytest -q -m 'not slow and not network'`. A separate
+`slow` workflow runs the deselected numerical suite with
+`pytest -q -m 'slow and not network'` on Python 3.14, on manual dispatch and
+`v*` tags; the publish workflow calls the same shards and its build waits for
+them. Live-network tests remain outside both. "Tested path" therefore means the
+install plus the fast suite and, for a release, the slow suite; it is not every
+scientific path.
 
 Native Windows is not a supported run target even if some dependency wheels
 exist for it. Use WSL for the Linux path. Intel macOS lacks the required
@@ -37,12 +41,12 @@ as results. The synthetic example described below runs offline.
 
 ## Distribution
 
-The distribution and import name are both `trex`. Install TREX 1.0.2 from PyPI:
+The distribution and import name are both `trex`. Install TREX 1.0.3 from PyPI:
 
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install trex==1.0.2
+python -m pip install trex==1.0.3
 ```
 
 The unrelated pre-1.0 releases on PyPI have been yanked. The pin selects
@@ -56,7 +60,7 @@ There are no console-script entry points. Run the installed modules with
 To install this release from source instead of PyPI:
 
 ```bash
-git clone --branch v1.0.2 https://github.com/shenfurkan/TREX
+git clone --branch v1.0.3 https://github.com/shenfurkan/TREX
 cd TREX
 python3.14 -m venv .venv
 source .venv/bin/activate
@@ -86,12 +90,12 @@ python -m pip install pytest==9.1.1 pytest-xdist==3.8.0 ruff==0.16.9
 
 ### With uv
 
-To install TREX 1.0.2 from PyPI without cloning the repository:
+To install TREX 1.0.3 from PyPI without cloning the repository:
 
 ```bash
 uv venv --python 3.14 .venv
 source .venv/bin/activate
-uv pip install trex==1.0.2
+uv pip install trex==1.0.3
 ```
 
 If Python 3.14 is not available, uv downloads it automatically by default.
@@ -138,7 +142,7 @@ The default installation uses JAX on the CPU. The only optional extra is
 and a compatible driver, install it from PyPI:
 
 ```bash
-python -m pip install 'trex[cuda12]==1.0.2'
+python -m pip install 'trex[cuda12]==1.0.3'
 ```
 
 From a clone, use:
@@ -248,9 +252,10 @@ is deliberately large, and its budget is far below the production budget of
 
 None of the commands on this page were executed while the page was written. The
 Linux install statement comes from the project root `README.md`, the Python/CI
-configuration from `.github/workflows/ci.yml`, the macOS and wheel statements
-from that README and `uv.lock`, and the entry points, messages and package data
-from `src/` and `pyproject.toml`. No output or timing is reproduced here.
+configuration from `.github/workflows/ci.yml`, `slow.yml` and `publish.yml`, the
+macOS and wheel statements from that README and `uv.lock`, and the entry points,
+messages and package data from `src/` and `pyproject.toml`. No output or timing
+is reproduced here.
 
 ## Reproducibility
 
@@ -279,7 +284,7 @@ different dependency sets equivalent.
 
 | Symptom | Likely cause | Check and action |
 |---|---|---|
-| `pip show trex` reports a pre-1.0 version | An unrelated package predates this release on PyPI; those versions are yanked | Use a fresh Python 3.12-3.14 environment and `python -m pip install trex==1.0.2` |
+| `pip show trex` reports a pre-1.0 version | An unrelated package predates this release on PyPI; those versions are yanked | Use a fresh Python 3.12-3.14 environment and `python -m pip install trex==1.0.3` |
 | `ModuleNotFoundError: No module named 'trex'` | A different interpreter or an inactive environment | Run `python -c "import sys; print(sys.executable)"`; activate the environment and reinstall with the same `python` |
 | `ERROR: Package 'trex' requires a different Python` | The interpreter is outside 3.12-3.14 | Create the environment with `python3.12` and use its `python -m pip` |
 | `FileExistsError` from the example | The output directory already exists | Choose a new directory. The example will not overwrite an earlier run |

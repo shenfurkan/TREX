@@ -80,7 +80,7 @@ there. Acquisition does not depend on `N`.
 | Host tables | Gaia AIP TAP: StarHorse EDR3 and SHBoost | Alternative mass, radius, distance, extinction and marginal distributions |
 | Metallicity | APOGEE DR17 (SDSS SkyServer), GALAH DR3 (Data Central release), calibrated GSP-Spec, LAMOST DR4 (target, VizieR), SHBoost | Target and neighbour composition |
 | Background population | TRILEGAL 1.6, or the recorded TRILEGAL LSST-simulation fallback | Unresolved background stars |
-| MIST release | Official MIST v1.2 archive, retained with URL and retrieval date | A stellar-parameter distribution from Gaia G and corrected parallax for an eligible neighbour |
+| MIST release | Official MIST v1.2 archive, retained with its URL, retrieval date, SHA-256 digest and the route that served it | A stellar-parameter distribution from Gaia G and corrected parallax for an eligible neighbour |
 
 Every archive response is written under `output_dir`; shared releases go under
 `cache_dir`. The retained record is the provenance: you can inspect what the
@@ -482,9 +482,12 @@ default `NetworkPolicy` allows network access with bounded retries; a custom
 policy can restrict it, but the stages that need the network then cannot run.
 Requests require HTTPS, and TLS verification cannot be disabled.
 
-MIST is fetched once into `cache_dir` and retained with its URL and retrieval
-date. A staged GALAH FITS release can be reused from the cache; otherwise TREX
-uses the targeted TAP path above. A rerun reuses cached releases and any
+MIST is fetched once into `cache_dir` and retained with its URL, retrieval
+date, SHA-256 digest and the route that served it. TREX tries the legacy host,
+then the current release host; bytes that do not match the published digest are
+discarded rather than cached. A staged GALAH FITS release can be reused from the
+cache; otherwise TREX uses the targeted TAP path above. A rerun reuses cached
+releases and any
 stage whose retained record is available. Acquisition time depends on the
 archives, the field and the number of sectors; no fixed estimate is promised
 here.

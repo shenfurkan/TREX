@@ -7,8 +7,9 @@ scheduling; the JIT kernels and reference likelihoods remain real.
 """
 
 from contextlib import contextmanager
+from contextvars import copy_context
 import os
-from threading import Barrier, Event, Lock
+from threading import Barrier, Event, Lock, Thread
 
 # JAX reads the forced-device count at import; a focused run of this module
 # needs two virtual CPU devices, before any other test imports JAX.
@@ -343,3 +344,81 @@ def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeyp
     assert row["event"] == "trex.hardware.compile_failed"
     assert row["message"] == "Device compile failed; device skipped"
     assert row["fields"] == {"device": "gpu:0", "error_type": error_type}
+
+
+def test_device_execution_record_sums_work_and_names_every_device():
+    """Per-device totals cover every wave although the event log is bounded."""
+    from contextlib import nullcontext
+
+    from trex.accelerators import _jax_models as models
+    from trex.runtime import accelerator_pool
+
+    if not models.HAS_JAX_TREX:
+        pytest.skip("JAX/jaxoplanet is not installed")
+    devices = tuple(models.jax.devices("cpu")[:2])
+    assert len(devices) == 2, "module invocation must force two CPU devices"
+    names = tuple(str(device) for device in devices)
+    initial = dict(effective_batch_draws=12, in_flight_blocks=3, seconds=0.25)
+    wave = dict(effective_batch_draws=8, in_flight_blocks=2, seconds=0.125)
+    worker_count, waves_per_worker = 8, 100
+    waves_per_device = worker_count * waves_per_worker // len(devices)
+    expected = {
+        name: {
+            "kernel_calls": (
+                initial["in_flight_blocks"] + waves_per_device * wave["in_flight_blocks"]),
+            "executed_kernel_lanes": (
+                initial["effective_batch_draws"] + waves_per_device * wave["effective_batch_draws"]),
+            "accelerator_seconds": initial["seconds"] + waves_per_device * wave["seconds"],
+            "evaluation_block": wave["effective_batch_draws"] // wave["in_flight_blocks"],
+        }
+        for name in names
+    }
+    barrier = Barrier(worker_count)
+
+    def run_waves(index):
+        barrier.wait(timeout=30)
+        for step in range(waves_per_worker):
+            # Alternating each wave splits the concurrent work evenly by device.
+            device = devices[(index + step) % len(devices)]
+            accelerator_pool.record_accelerator_event(
+                "adaptive-block-wave", str(device),
+                effective_batch_draws=wave["effective_batch_draws"],
+                in_flight_blocks=wave["in_flight_blocks"], seconds=wave["seconds"],
+            )
+
+    admissions = []
+
+    def collect(admission):
+        admissions.append(admission)
+        return nullcontext()
+
+    with accelerator_pool.observe_accelerator_admissions(collect):
+        with accelerator_pool.accelerator_execution_scope(devices) as admitted:
+            assert admitted == devices
+            for device in devices:
+                accelerator_pool.record_accelerator_event(
+                    "adaptive-block-wave", str(device), **initial)
+            # A worker thread does not inherit the admission ContextVar; each
+            # copy is entered by exactly one thread.
+            contexts = [copy_context() for _ in range(worker_count)]
+            workers = [Thread(target=contexts[index].run, args=(run_waves, index))
+                       for index in range(worker_count)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+            accelerator_pool.record_accelerator_event(
+                "device-pilot", names[0],
+                pilot=[{"device": names[0], "compile_seconds": 1.5},
+                       {"device": names[1], "compile_seconds": 2.5}],
+            )
+
+    admission, = admissions
+    execution = admission["device_execution"]
+    assert set(execution) == set(names)
+    for name in names:
+        row = execution[name]
+        for key, value in expected[name].items():
+            assert row[key] == value, (name, key, row[key])
+    assert execution[names[0]]["compile_seconds"] == 1.5
+    assert execution[names[1]]["compile_seconds"] == 2.5

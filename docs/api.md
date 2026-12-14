@@ -688,6 +688,7 @@ A dataclass with these fields:
 | `status` | str | Normalization status; default `"not-run"` |
 | `effective_sample_sizes` | dict | Final Kish ESS by scenario name |
 | `sampling_uncertainty` | dict | Draw-level delta-method FPP/NFPP error record, or an explicit `status: unavailable` reason |
+| `prior_robustness` | dict | Single-family scenario-prior leverage on FPP and the follow-up ranking, or an explicit unavailable record |
 | `supplemental_nested_evidence` | dict | Substituted estimator records |
 | `nested_evidence_escalation` | dict or `None` | Refinement routing record |
 | `jax_batch_fallbacks` | dict | Per-scenario accelerator fallbacks |
@@ -695,6 +696,7 @@ A dataclass with these fields:
 | `period_prior_period_days` | float or `None` | Period at which the scenario prior was evaluated |
 | `period_log_priors` | dict | Per-scenario log period factor |
 | `scenario_fits` | list | Per-scenario representative draws and availability |
+| `scene_excluded_scenarios` | list | Flux-only neighbours retained for aperture share but not admitted as eclipse hosts, with their declared status |
 | `fit_evaluation` | dict | Exposure, bin width, time domain and representative-draw origin used for replay |
 | `phase_wall_seconds` | dict | Wall time per phase; `None` for a phase that did not run |
 | `period_marginalization` | dict or absent | Period-evidence record, present only for a period-marginalized run |

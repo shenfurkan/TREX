@@ -109,6 +109,9 @@ class TrexResult:
             record from per-scenario evidence errors. A missing error makes the
             whole estimate ``unavailable`` rather than zero; population/model
             spread and missed support are not included.
+        prior_robustness: Single-family scenario-prior leverage on FPP and the
+            competing follow-up actions, or an explicit unavailable record. It
+            never changes the probabilities or ``claim_eligible``.
     """
     fpp: Optional[float] = None
     nfpp: Optional[float] = None
@@ -140,6 +143,9 @@ class TrexResult:
     # record is explicit about missing per-scenario evidence errors and never
     # substitutes zero; population/model spread is not part of this estimate.
     sampling_uncertainty: Dict[str, Any] = field(default_factory=dict)
+    # Single-family scenario-prior leverage on this FPP and on the competing
+    # follow-up actions. An additional diagnostic, never a decision.
+    prior_robustness: Dict[str, Any] = field(default_factory=dict)
     diagnostics: List[TrexDiagnostic] = field(default_factory=list)
     claim_eligible: bool = False
     claim_block_reason: str = (

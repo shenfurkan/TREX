@@ -109,6 +109,12 @@ def _certificate_failure(exc):
 # Records carry FIELD_SUBMISSION, and a population without it is never reused.
 FIELD_SUBMISSION = "galactic-lb-deg"
 _FIELD_EXTINCTION_FORM_FORMAT = ".4f"
+# The provider's form accepts a field of at most 10 deg^2 ("max=10 deg&sup2;",
+# https://stev.oapd.inaf.it/cgi-bin/trilegal_1.6).
+MAXIMUM_FIELD_AREA_SQ_DEG = 10.0
+# The reference query simulates the 0.1 deg^2 field of Giacalone et al. (2021),
+# AJ 161, 24, Sec. 2.3; DOI 10.3847/1538-3881/abc6af.
+REFERENCE_FIELD_AREA_SQ_DEG = 0.1
 
 
 def galactic_field(ra_deg, dec_deg):
@@ -151,24 +157,46 @@ def _field_fields(ra_deg, dec_deg):
     return {"field_submission": FIELD_SUBMISSION, "gc_l_deg": gc_l, "gc_b_deg": gc_b}
 
 
-def form_overrides(ra_deg, dec_deg, extinction_infty):
-    """Return the form values for the 0.1 square degree field centred on the target.
+def _field_area_sq_deg(value):
+    """Return a field area [deg^2] inside the provider form's accepted range.
+
+    The submitted form carries the area as text; a request declares it as a
+    number. Both are checked here, before submission or record writing.
+    """
+    from trex.populations._validation import real_scalar
+
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError as exc:
+            raise ValueError("TRILEGAL field area must be a finite number of square degrees") from exc
+    area = real_scalar(value, "TRILEGAL field area")
+    if not 0.0 < area <= MAXIMUM_FIELD_AREA_SQ_DEG:
+        raise ValueError("TRILEGAL field area must be in (0, 10] square degrees")
+    return area
+
+
+def form_overrides(ra_deg, dec_deg, extinction_infty, *, field_area_sq_deg=REFERENCE_FIELD_AREA_SQ_DEG):
+    """Return the form values for a field centred on the target.
 
     Field size, photometric system, magnitude limit and binary setting follow
     TRICERATOPS 1.0.20; the centre is submitted in Galactic degrees (see
     FIELD_SUBMISSION).  ``extinction_infty`` is the field's total V-band
     extinction at infinity from the dust map (``trex.acquisition.dust_map``),
     the value TRILEGAL uses to normalize its disc extinction layer; the
-    server's 0.0378 mag default is never submitted.
+    server's 0.0378 mag default is never submitted.  ``field_area_sq_deg`` is
+    the simulated sky area [deg^2]; the reference query uses 0.1 deg^2, and a
+    wider field is a sampling decision the caller declares.
     """
     from trex.populations._validation import real_scalar
 
     value = real_scalar(extinction_infty, "field extinction")
     if not math.isfinite(value) or value < 0.0:
         raise ValueError("field extinction must be finite and nonnegative")
+    area = _field_area_sq_deg(field_area_sq_deg)
     gc_l, gc_b = galactic_field(ra_deg, dec_deg)
     return {"gal_coord": "1", "gc_l": "{0:.6f}".format(gc_l), "gc_b": "{0:.6f}".format(gc_b),
-            "field": "0.1", "photsys_file": TRILEGAL_TESS_PHOTSYS_FILE,
+            "field": "{0:g}".format(area), "photsys_file": TRILEGAL_TESS_PHOTSYS_FILE,
             "icm_lim": "1", "mag_lim": "21", "binary_kind": "0",
             "extinction_infty": format(value, _FIELD_EXTINCTION_FORM_FORMAT)}
 
@@ -369,12 +397,26 @@ def _write_record(path, writer, payload):
     writer(Path(path), (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8"))
 
 
+def _submitted_field_area_sq_deg(submitted, declared):
+    """Return the area the submitted form carries, else the request's declared area.
+
+    The form is the provider's own statement of what it simulated, so a record
+    names the area actually submitted rather than the reference field. A form
+    that carries an unusable area is refused, never replaced by a guess.
+    """
+    for name, value in submitted:
+        if name == "field":
+            return _field_area_sq_deg(value)
+    return _field_area_sq_deg(declared)
+
+
 def _submission_record(ra_deg, dec_deg, submitted, output_url, *, status="submitted", field_extinction=None,
-                       aia=None):
+                       aia=None, field_area_sq_deg=REFERENCE_FIELD_AREA_SQ_DEG):
     """Describe a submitted job so a rerun can poll it instead of resubmitting."""
     record = {"status": status, "schema_version": 1, "model": "trilegal", "trilegal_version": "1.6",
               "form_url": FORM_URL, "output_url": output_url, "recorded_utc": _utc_now(),
-              "ra_deg": ra_deg, "dec_deg": dec_deg, "simulated_area_sq_deg": 0.1,
+              "ra_deg": ra_deg, "dec_deg": dec_deg,
+              "simulated_area_sq_deg": _submitted_field_area_sq_deg(submitted, field_area_sq_deg),
               **_field_fields(ra_deg, dec_deg), "field_extinction": field_extinction,
               "submitted_form": [[name, value] for name, value in submitted]}
     if aia is not None:
@@ -423,11 +465,16 @@ def _diagnostic_chain(exc, limit=8):
 
 
 def _failure_record(ra_deg, dec_deg, exc, *, stage, submitted=(), output_url=None, candidate_id=None,
-                    field_extinction=None):
+                    field_extinction=None, field_area_sq_deg=REFERENCE_FIELD_AREA_SQ_DEG):
     """Describe an unavailable TRILEGAL stage with the exact error that stopped it."""
+    try:
+        area = _submitted_field_area_sq_deg(submitted, field_area_sq_deg)
+    except ValueError:
+        # A malformed form must not hide the provider failure this record names.
+        area = _field_area_sq_deg(field_area_sq_deg)
     record = {"status": "unavailable", "schema_version": 1, "model": "trilegal", "trilegal_version": "1.6",
               "form_url": FORM_URL, "stage": stage, "recorded_utc": _utc_now(),
-              "ra_deg": ra_deg, "dec_deg": dec_deg, "simulated_area_sq_deg": 0.1,
+              "ra_deg": ra_deg, "dec_deg": dec_deg, "simulated_area_sq_deg": area,
               **_field_fields(ra_deg, dec_deg), "field_extinction": field_extinction,
               "output_url": output_url, "submitted_form": [[name, value] for name, value in submitted],
               "error": {"exception_class": type(exc).__name__, "message": str(exc).strip(),
@@ -503,7 +550,8 @@ def query_trilegal(session, overrides, *, timeout, poll, post_timeout=SUBMISSION
 
 def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia, *,
                     field_extinction, resolved_sources=(), candidate_id=None,
-                    record_prefix=Path(), writer=write_bytes):
+                    record_prefix=Path(), writer=write_bytes,
+                    field_area_sq_deg=REFERENCE_FIELD_AREA_SQ_DEG):
     """Write validated raw data, population and request record at the caller's boundary.
 
     ``field_extinction`` is the dust-map record the submitted
@@ -527,7 +575,8 @@ def retain_trilegal(output_dir, ra_deg, dec_deg, submitted, output_url, raw, aia
     raw_bytes, csv_bytes = raw.encode("utf-8"), csv.encode("utf-8")
     record = {"status": "available", "schema_version": 1, "model": "trilegal", "trilegal_version": "1.6", "form_url": FORM_URL,
               "output_url": output_url, "retrieved_utc": _utc_now(),
-              "ra_deg": ra_deg, "dec_deg": dec_deg, "simulated_area_sq_deg": 0.1,
+              "ra_deg": ra_deg, "dec_deg": dec_deg,
+              "simulated_area_sq_deg": _submitted_field_area_sq_deg(submitted, field_area_sq_deg),
               **_field_fields(ra_deg, dec_deg), "field_extinction": field_extinction,
               "simulated_area_reference": "Giacalone et al. (2021), AJ 161, 24, Sec. 2.3; DOI 10.3847/1538-3881/abc6af",
               "query_parameter_reference": (

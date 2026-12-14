@@ -2,6 +2,7 @@
 
 import itertools
 import math
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -534,3 +535,71 @@ def test_known_mixture_and_trapped_mode_controls_hold_for_both_proposals(monkeyp
     assert result.log_evidence_error <= 0.1
     assert result.effective_sample_size >= escalation.MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
     assert result.execution_provenance["proposal"] == proposal
+
+
+class _DensityFailure(RuntimeError):
+    """Raised inside the proposal-density worker to prove the error crossing."""
+
+
+def test_proposal_density_thread_reproduces_the_probit_log_density_bit_for_bit():
+    rng = np.random.default_rng(31)
+    samples = rng.beta(2.0, 5.0, (2_000, 2))
+    mixture = importance._probit_mixture(samples, np.full(2_000, 1.0/2_000))
+    points = rng.uniform(1e-6, 1.0 - 1e-6, (500, 2))
+
+    expected = importance._proposal_log_density("probit-gaussian", mixture, points)
+    density = importance._ProposalDensity("probit-gaussian", mixture, points).start()
+    values = density.result()
+
+    # Off the critical path must mean the identical float64 array, not a refit.
+    np.testing.assert_array_equal(values, expected)
+    assert density.compute_seconds > 0.0
+
+
+def test_proposal_density_worker_error_reaches_the_caller(monkeypatch):
+    def fail(_proposal, _mixture, _points):
+        raise _DensityFailure("proposal density failed")
+
+    monkeypatch.setattr(importance, "_proposal_log_density", fail)
+    rng = np.random.default_rng(32)
+    samples = rng.beta(2.0, 5.0, (16, 1))
+    mixture = importance._probit_mixture(samples, np.full(16, 1.0/16))
+
+    with pytest.raises(_DensityFailure) as raised:
+        importance._ProposalDensity(
+            "probit-gaussian", mixture, rng.uniform(1e-6, 1.0 - 1e-6, (8, 1))).start().result()
+    assert str(raised.value) == "proposal density failed"
+
+
+def test_a_failing_likelihood_stage_does_not_wait_for_the_density_thread(monkeypatch):
+    samples = np.linspace(0.2, 0.8, 16)[:, None]
+    weights = np.full(16, 1.0/16)
+    entered, release = threading.Event(), threading.Event()
+    state = {}
+
+    def blocked_density(_proposal, _mixture, points):
+        state["thread"] = threading.current_thread()
+        entered.set()
+        release.wait(30)
+        return np.zeros(len(points))
+
+    def failing_evaluate(_points):
+        assert entered.wait(30)
+        raise _DensityFailure("likelihood stage failed")
+
+    monkeypatch.setattr(importance, "_proposal_log_density", blocked_density)
+    monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_DRAWS", 64)
+    monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_ROUNDS", 1)
+    try:
+        with pytest.raises(_DensityFailure, match="likelihood stage failed"):
+            importance._adapt_proposal(
+                samples, weights, failing_evaluate, np.random.default_rng(33),
+                timings={"proposal_density_seconds": 0.0, "likelihood_seconds": 0.0},
+                proposal="probit-gaussian")
+        assert not release.is_set()
+        worker = state["thread"]
+        assert worker.is_alive() and worker.daemon
+    finally:
+        release.set()
+        if "thread" in state:
+            state["thread"].join(30)

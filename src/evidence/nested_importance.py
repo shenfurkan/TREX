@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from threading import Thread
 from time import monotonic as _monotonic
 from time import perf_counter as _perf_counter
 from typing import Optional
@@ -129,6 +130,47 @@ def _mixture_log_density(mixture, points):
             math.log1p(-_IMPORTANCE_DEFENSIVE_FRACTION) + log_kernel,
         )
     return log_q
+
+
+class _ProposalDensity:
+    """Compute the fixed proposal density while the likelihood stage runs.
+
+    The density depends only on the draws and the mixture, both fixed before a
+    likelihood call, so it can run beside the accelerator instead of ahead of
+    it. It changes no value: the same float64 array is produced and consumed in
+    the same order, only off the critical path. The worker is a daemon so a
+    failing likelihood can propagate without waiting for an abandoned scan.
+    """
+
+    def __init__(self, proposal, mixture, points):
+        self._proposal = proposal
+        self._mixture = mixture
+        self._points = points
+        self.compute_seconds = 0.0
+        self._values = None
+        self._error: Optional[BaseException] = None
+        self._thread = Thread(target=self._run, name="trex-proposal-density", daemon=True)
+
+    def _run(self):
+        started = _perf_counter()
+        try:
+            self._values = _proposal_log_density(self._proposal, self._mixture, self._points)
+        except BaseException as exc:  # carried to the calling thread by result()
+            self._error = exc
+        finally:
+            self.compute_seconds = _perf_counter() - started
+
+    def start(self) -> "_ProposalDensity":
+        self._thread.start()
+        return self
+
+    def result(self) -> np.ndarray:
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+        if self._values is None:
+            raise RuntimeError("proposal density thread returned no values")
+        return self._values
 
 
 def _probit_mixture(samples, weights, *, regularize=False):
@@ -327,6 +369,7 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
             raise ValueError("importance adaptation checkpoint has too many evaluated likelihoods")
         log_l = np.empty(inside.size, dtype=float)
         log_l[:values.size] = values
+        density = _ProposalDensity(proposal, mixture, draws[inside]).start()
         for start in range(values.size, inside.size, evaluation_chunk):
             end = min(start + evaluation_chunk, inside.size)
             started = _perf_counter()
@@ -340,9 +383,8 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
             log_l[start:end] = part
             if checkpoint is not None:
                 checkpoint.retain_adaptation(samples, weights, passes, state, log_l[:end])
-        started = _perf_counter()
-        log_density = _proposal_log_density(proposal, mixture, draws[inside])
-        timings["proposal_density_seconds"] += _perf_counter() - started
+        log_density = density.result()
+        timings["proposal_density_seconds"] += density.compute_seconds
         log_w = log_l - log_density
         finite = np.flatnonzero(np.isfinite(log_w))
         exponent, ess = None, 0.0
@@ -571,9 +613,7 @@ def _run_importance_sampler(
         checkpoint.start_phase()
         checkpoint.retain_estimation(log_l_parts, inside.size)
 
-    started = _perf_counter()
-    log_q = _proposal_log_density(proposal, mixture, draws[inside])
-    timings["proposal_density_seconds"] += _perf_counter() - started
+    density = _ProposalDensity(proposal, mixture, draws[inside]).start()
 
     if native is not None:
         from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
@@ -663,6 +703,8 @@ def _run_importance_sampler(
         log_l = np.concatenate(log_l_parts) if log_l_parts else np.empty(0)
         execution = {"backend": "scalar-cpu", "logical_likelihood_calls": int(inside.size),
                      "reduction_backend": "numpy-cpu-original-order"}
+    log_q = density.result()
+    timings["proposal_density_seconds"] += density.compute_seconds
     if adaptation:
         execution["adaptation"] = adaptation
     adaptive_calls = sum(record["likelihood_calls"] for record in adaptation)

@@ -43,12 +43,13 @@ field centred on the target with:
 | Limiting magnitude | 21 in the first filter of that system (TESS) | Matches the reference workflow's limit |
 | Binaries | Off (`binary_kind=0`) | The population entries are single stars; an eclipsing companion of a background star is a `BEB`/`BEBx2P` scenario, not a population row |
 | Extinction at infinity | Field value from the SFD98 dust map with `A_V = 2.742 E(B−V)` | The form default of 0.0378 mag is not this field's extinction |
-| Field size | 0.1 deg² | The simulated area recorded with the population |
+| Field size | 0.1 deg² by default, at most 10 deg² | The simulated area recorded with the population; the submitted form's area is authoritative |
 
 ### Field extinction
 
-TREX queries the IRSA SFD98 E(B−V) map over the same 0.1 deg² cone, whose radius
-is 0.1784 deg. The value submitted as `extinction_infty` is
+For the default 0.1 deg² query, TREX asks the IRSA SFD98 E(B−V) map over the
+same cone, whose radius is 0.1784 deg. The value submitted as `extinction_infty`
+is
 
 ```text
 A_V = 2.742 × max(E(B−V))
@@ -212,12 +213,16 @@ is authoritative for that: the loader applies the target-magnitude cut every
 time the population is loaded.
 
 The simulated area is `simulated_area_sq_deg` in the query record, 0.1 deg² for
-both providers. `TargetScene.background_area_sq_deg` is the positive area the
-scene binds; `target.from_tic` copies it from the record. The area is not
-inferred from the CSV, which carries no area. TREX does not require the area to
-be 0.1: a portable scene may state another positive simulated area, and the
-occurrence weight uses that value. The occurrence-weight code takes the area as
-a required argument instead of hardcoding the reference query's 0.1 deg².
+a default web query and for the fallback. The web form accepts at most 10 deg²;
+the record carries the area the submitted form states. A submitted form with an
+unusable area is refused rather than replaced by the reference area; a failure
+record falls back to the request's declared area.
+`TargetScene.background_area_sq_deg` is the positive area the scene binds;
+`target.from_tic` copies it from the record. The area is not inferred from the
+CSV, which carries no area. TREX does not require the area to be 0.1: a portable
+scene may state another positive simulated area, and the occurrence weight uses
+that value. The occurrence-weight code takes the area as a required argument
+instead of hardcoding the reference query's 0.1 deg².
 
 Row order carries no meaning. The draw is uniform over the retained rows. The
 nested sampler sorts a copy by TESS magnitude for its own grid, which does not

@@ -168,6 +168,7 @@ biasing FPP low.
 | `residual_could_change_decision(...)` | `trex.evidence.diagnostics` | Whether residual sub-floor scenarios could flip the joint FPP/NFPP threshold decision |
 | `TrexDiagnostic` | `trex.evidence.diagnostics` | One check: name, status, message, value and threshold |
 | `TrexResult` | `trex.evidence.diagnostics` | The complete result object, including probabilities, ESS and diagnostics |
+| `prior_robustness(result)` | `trex.evidence.prior_robustness` | Single-family scenario-prior leverage on FPP and the follow-up ranking; a diagnostic, not a decision |
 
 `compute_fpp_nfpp` is a normalization/diagnostic function: it cannot recover a
 scenario that was not evaluated, and its status is not a validation claim.
@@ -483,7 +484,7 @@ fallback in the result.
 | `AcceleratorLease` | `trex.runtime.hardware` | Exclusive claim on one physical device, recoverable after a crash |
 | `accelerator_execution_scope(...)` | `trex.runtime.accelerator_pool` | Hold exclusive device leases for one computation |
 | `execution_devices(...)` | `trex.runtime.accelerator_pool` | Restrict a device list to the current allocation |
-| `record_accelerator_event(...)` | `trex.runtime.accelerator_pool` | Retain one accelerator decision in the run record |
+| `record_accelerator_event(...)` | `trex.runtime.accelerator_pool` | Retain one accelerator decision in the bounded event log and the per-device `device_execution` totals |
 | `observe_accelerator_admissions(...)` | `trex.runtime.accelerator_pool` | Install a caller-owned observer for device admission records |
 | `driver_memory_profile(...)` | `trex.runtime.hardware_drivers` | Fresh driver free/total VRAM and device identity |
 | `lease_metadata_lock(...)` | `trex.runtime.hardware_lock` | Lock one device-lease metadata file while it is updated |
@@ -491,6 +492,15 @@ fallback in the result.
 | `emit_progress(...)` | `trex.runtime.progress` | Deliver one progress update to a callback |
 | `get_logger(...)`, `host_logger(...)`, `set_host_namespace(...)` | `trex.runtime.logging` | Named loggers and host namespace selection |
 | `standalone_cli(...)` | `trex.runtime.logging` | Wrap a module command's logging lifecycle |
+
+`accelerator_execution_scope` publishes one admission record per scope. Its
+`devices` entries carry the driver profile and `device_kind`; `device_execution`
+maps each device that did work to `kernel_calls`, `evaluation_block`,
+`executed_kernel_lanes`, `accelerator_seconds` and `compile_seconds`. These
+totals cover every observed wave even when the bounded `execution_events` log
+drops old entries. `compilation_cache_configured` states whether a persistent
+XLA compilation cache is configured, so `compile_seconds` is not assumed to be
+first-compile time.
 
 In an embedded run, logging uses the host's namespace. Standalone logging
 checks TREX source names and live exception classes structurally; it still

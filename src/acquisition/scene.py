@@ -55,6 +55,11 @@ DEFAULT_SEARCH_RADIUS_ARCSEC = 60.0
 # depth's own uncertainty.
 SUPPLEMENTAL_DEPTH_SAFETY_FACTOR = 0.9
 MIST_URL = "https://waps.cfa.harvard.edu/MIST/data/tarballs_v1.2/MIST_v1.2_vvcrit0.0_UBVRIplus.txz"
+# The legacy host redirects to the current release host; ask both so one blocked
+# route does not decide the acquisition.
+MIST_ALTERNATE_URL = "https://mist.science/data/tarballs_v1.2/MIST_v1.2_vvcrit0.0_UBVRIplus.txz"
+# Published digest of this release: bytes that differ are not that release.
+MIST_RELEASE_SHA256 = "2d92d2e5a6cafda9cac5235916fa31cd8d39aa515cb3de27187687263f99e380"
 
 # Gaia DR3 astrophysical-parameter entry key -> archival row key used by the
 # neighbour and host hierarchies (FLAME, GSP-Phot).
@@ -117,9 +122,28 @@ def _mist_archive(cache_dir, transport):
     if path.is_symlink() or receipt.is_symlink():
         raise AcquisitionError("MIST release and its retrieval record must be regular files")
     if not path.is_file():
-        if transport.download(MIST_URL, path) is None or not path.is_file():
-            raise AcquisitionError("MIST release download did not complete")
-        write_json(receipt, {"url": MIST_URL,
+        route = None
+        failures = []
+        for url in (MIST_URL, MIST_ALTERNATE_URL):
+            try:
+                downloaded = transport.download(url, path)
+            except AcquisitionError as exc:
+                failures.append(f"{url}: {exc}")
+                continue
+            if downloaded is None or not path.is_file():
+                failures.append(f"{url}: no completed response")
+                continue
+            with path.open("rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            if digest == MIST_RELEASE_SHA256:
+                route = url
+                break
+            # Bytes that differ are not the published release; never keep them.
+            path.unlink()
+            failures.append(f"{url}: sha256 {digest} is not the published release")
+        if route is None:
+            raise AcquisitionError("MIST release download failed: " + "; ".join(failures))
+        write_json(receipt, {"url": MIST_URL, "retrieved_from": route, "sha256": digest,
                              "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")})
     record = _load_record(receipt)
     if record is None or record.get("url") != MIST_URL or not record.get("retrieved_utc"):
