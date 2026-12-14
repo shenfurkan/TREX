@@ -200,6 +200,10 @@ def test_allocation_retry_changes_only_the_failing_devices_block(monkeypatch, ph
         params["a_cm"], params["R_s_solar"], params["u1"], params["u2"], params["exptime_days"],
         np.zeros(radii.size), np.full(radii.size, 90.), nsamples=params["nsamples"], _prepare_only=True,
     )
+    # An earlier file can leave this kernel compiled for this block shape in the
+    # process-wide executable cache, so the injected compile would never run.
+    with _jax_batch._COMPILED_CACHE_LOCK:
+        _jax_batch._COMPILED_CACHE.clear()
     with jax.default_device(healthy):
         reference = batch.evaluate(slice(None))
     assert np.all(np.diff(reference) < 0), reference

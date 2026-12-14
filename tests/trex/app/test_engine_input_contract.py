@@ -95,9 +95,15 @@ def test_none_and_unmatched_gaia_constraints_preserve_all_evidence_bits(engine_i
     import struct
 
     from trex.acquisition.gaia_constraints import GaiaDetectionConstraint
+    from trex.app.scene import TargetScene
 
-    options = {**engine_inputs, "n_draws": 4096, "nsamples": 2, "n_jobs": 1,
-               "escalation_checkpoint_directory": str(tmp_path / "checkpoint")}
+    # The example scene names its neighbours but leaves the target source id
+    # unstated; a Gaia constraint needs the target's exact retained scope.
+    scene = engine_inputs["scene"]
+    options = {**engine_inputs, "scene": TargetScene.from_dict({
+        **scene.to_dict(), "target_source_id": str(scene.tic_id),
+    }), "n_draws": 4096, "nsamples": 2, "n_jobs": 1,
+        "escalation_checkpoint_directory": str(tmp_path / "checkpoint")}
     scope = options["scene"].target_source_id
     reference = run_trex_vetting(**options)
     assert reference.status == "ok" and reference.fpp is not None and reference.nfpp is not None
