@@ -207,6 +207,7 @@ def _portable_importance(outcome: Mapping[str, Any]) -> dict:
         "ess": {str(int(index)): float(value) for index, value in outcome["ess"].items()},
         "records": dict(outcome["records"]),
         "attempts": dict(outcome["attempts"]),
+        **({"wall_seconds": outcome["wall_seconds"]} if "wall_seconds" in outcome else {}),
     }
 
 
@@ -248,8 +249,15 @@ def _restore_importance(state: Mapping, expected_scenarios: int) -> Optional[dic
         return None
     try:
         lnZ, ess = _restore_evidence(outcome["lnZ"], outcome["ess"], expected_scenarios)
-        return {"lnZ": lnZ, "ess": ess,
-                "records": dict(outcome["records"]), "attempts": dict(outcome["attempts"])}
+        restored = {"lnZ": lnZ, "ess": ess,
+                    "records": dict(outcome["records"]), "attempts": dict(outcome["attempts"])}
+        if "wall_seconds" in outcome:
+            seconds = outcome["wall_seconds"]
+            if (isinstance(seconds, (bool, np.bool_)) or not isinstance(seconds, Real)
+                    or not math.isfinite(seconds) or seconds < 0.0):
+                raise ValueError("MC importance wall time must be finite and non-negative")
+            restored["wall_seconds"] = float(seconds)
+        return restored
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError("escalation state MC importance outcome is malformed") from exc
 

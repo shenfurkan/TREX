@@ -125,6 +125,11 @@ class TrexResult:
     period_prior_period_days: Optional[float] = None
     period_log_priors: Dict[str, float] = field(default_factory=dict)
     scenario_fits: List[Dict[str, Any]] = field(default_factory=list)
+    # Scene neighbours that are retained for their aperture flux share but are
+    # not admitted as eclipse hosts, with the scenario slots they would occupy.
+    # The published status table declares those slots as host-ineligible so a
+    # flux-only neighbour is never silently absent from the denominator.
+    scene_excluded_scenarios: List[Dict[str, Any]] = field(default_factory=list)
     fit_evaluation: Dict[str, Any] = field(default_factory=dict)
     # Measured wall seconds per engine phase ("monte_carlo", "nested_escalation"),
     # or None for a phase that did not run in this call. A resumed escalation

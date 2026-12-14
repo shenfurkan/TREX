@@ -311,6 +311,11 @@ class FixedHostEclipsingPairUnitIntegrand:
             support = (band > 0.0) & (impact * factor <= 1.0 + k) & (axis * (1.0 - ecc) >= 1.0 + k)
             # G21 §2.4.4: disjoint q slots, preserving the full-prior branch mass.
             support &= (q >= self.q_twin) if self.use_2xP else (q < self.q_twin)
+            if self.photon_light is None:
+                # A temperature outside the shared blackbody table has no
+                # TESS-band flux; the scalar/MC path carries that draw as zero
+                # support rather than a numerical failure.
+                support &= self.in_band_table(teff)
 
             def on_support(_unused):
                 primary_u = self.u_coeffs
@@ -318,7 +323,6 @@ class FixedHostEclipsingPairUnitIntegrand:
                 if self.photon_light is None:
                     secondary_u, grid_valid, clamped = self.secondary_grid(q, radius, teff)
                     ratio = self.secondary_flux_ratio(q, radius, teff)
-                    grid_valid = grid_valid & self.in_band_table(teff)
                 else:
                     first, first_valid = self.photon_light.prepare_component(
                         self.host_teff, self.host_mass, self.host_radius, self.host_metallicity, self.host_av_mag)

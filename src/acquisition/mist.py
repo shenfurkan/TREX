@@ -20,6 +20,11 @@ MIST_COLUMN_NAMES = ("log10_isochrone_age_yr", "initial_mass", "star_mass", "log
                      "[Fe/H]_init", "Gaia_G_EDR3")
 # Positions in a ``read_mist_grid`` row: the MIST_COLUMNS values, then the cell weight.
 LOG_AGE, INITIAL_MASS, STAR_MASS, LOG_TEFF, LOG_G, FEH_INIT, GAIA_G, CELL_WEIGHT = range(8)
+# The same UBVRIplus release carries Bessell V, appended after the cell weight
+# only when a caller needs a V-band likelihood instead of the Gaia G column.
+BESSEL_V_COLUMN = 11
+BESSEL_V_NAME = "Bessell_V"
+BESSEL_V = 8
 # One grid (a few hundred MB) stays in memory; a different archive replaces it.
 _MIST_CACHE = {}
 _ZERO_POINT_TABLES_LOADED = False
@@ -57,7 +62,7 @@ def _edr3_kg_polynomial(coefficients, x, a_v):
             + a7 * a_v**3 + a8 * a_v * x + a9 * a_v * x**2 + a10 * x * a_v**2)
 
 
-def _gaia_edr3_k_g(teff_k, log_g, a_v):
+def gaia_edr3_k_g(teff_k, log_g, a_v):
     """Evaluate the published k_G=A_G/A_0 fit at the retained A_V envelope coordinate.
 
     ``teff_k`` is effective temperature in K, ``log_g`` is log10(g / cm s^-2)
@@ -86,7 +91,7 @@ def _gaia_edr3_k_g(teff_k, log_g, a_v):
                     main_sequence, hrd_top)
 
 
-def read_mist_grid(archive):
+def read_mist_grid(archive, *, include_bessell_v=False):
     """Read the actual v1.2 nonrotating release, with mass/age cell weights.
 
     Salpeter dN/dM proportional to M^-2.35 (Montet et al. Sec. 3.2), uniform
@@ -98,17 +103,22 @@ def read_mist_grid(archive):
     untrusted archive is extracted or executed. The release's own ``CCM89
     extinction: Av = 0.000`` declaration is required, so a reddened isochrone
     is never treated as intrinsic and corrected twice.
+    ``include_bessell_v`` appends the release's Bessell V magnitude as column
+    ``BESSEL_V`` after the cell weight; the default row shape is unchanged.
     Raises ``ValueError`` for a header without the adopted columns, a
     nonzero/missing extinction declaration, non-finite or non-positive masses,
     fewer than two admitted ages or [Fe/H] values across the archive, or fewer
     than two masses for one isochrone (a cell width needs two nodes).
     """
     from astropy.cosmology import Planck18
-    key = (str(archive.resolve()), archive.stat().st_mtime_ns, archive.stat().st_size)
+    key = (str(archive.resolve()), archive.stat().st_mtime_ns, archive.stat().st_size,
+           bool(include_bessell_v))
     if key in _MIST_CACHE:
         return _MIST_CACHE[key]
     maximum_age = Planck18.age(0).to_value("yr")
+    usecols = MIST_COLUMNS + ((BESSEL_V_COLUMN,) if include_bessell_v else ())
     chunks = []
+    v_chunks = []
     with tarfile.open(archive, "r|xz") as handle:
         for member in handle:
             if not member.isfile() or not member.name.endswith(".iso.cmd"):
@@ -127,21 +137,25 @@ def read_mist_grid(archive):
                 if line.startswith(b"# EEP "):
                     columns = line.decode("ascii").split()[1:]
                     if (len(columns) <= max(MIST_COLUMNS)
-                            or tuple(columns[i] for i in MIST_COLUMNS) != MIST_COLUMN_NAMES):
+                            or tuple(columns[i] for i in MIST_COLUMNS) != MIST_COLUMN_NAMES
+                            or (include_bessell_v and columns[BESSEL_V_COLUMN] != BESSEL_V_NAME)):
                         raise ValueError("MIST release columns/units do not match the adopted model")
                     break
             else:
                 raise ValueError("MIST release lacks its photometric/physical coordinate header")
             if not extinction_zero:
                 raise ValueError("MIST release lacks its zero-extinction declaration")
-            data = np.loadtxt(stream, usecols=MIST_COLUMNS, comments="#", ndmin=2)
+            data = np.loadtxt(stream, usecols=usecols, comments="#", ndmin=2)
             if not np.all(np.isfinite(data)):
                 raise ValueError("nonfinite MIST release row")
             # Isochrones older than the Planck 2018 age of the Universe carry no prior mass.
-            data = data[10.0**data[:, LOG_AGE] <= maximum_age]
+            admitted = 10.0**data[:, LOG_AGE] <= maximum_age
+            data = data[admitted]
             if data.shape[0] == 0:
                 continue
-            chunks.append(data)
+            chunks.append(data[:, :len(MIST_COLUMNS)])
+            if include_bessell_v:
+                v_chunks.append(data[:, len(MIST_COLUMNS)])
     if not chunks:
         raise ValueError("MIST archive has no isochrones")
     grid = np.concatenate(chunks)
@@ -164,6 +178,9 @@ def read_mist_grid(archive):
     if np.any(dm <= 0):
         raise ValueError("MIST mass coordinate is not positive and ordered")
     grid = np.column_stack((grid, dm))
+    if include_bessell_v:
+        grid = np.column_stack((grid, np.concatenate(v_chunks)))
+        v_chunks.clear()
     # Global age/[Fe/H] widths do not depend on the member split.
     grid[:, CELL_WEIGHT] *= np.gradient(10.0**ages)[np.searchsorted(ages, grid[:, LOG_AGE])]
     metals = np.unique(grid[:, FEH_INIT])
@@ -271,7 +288,7 @@ def _smooth_layer_distance(absolute_g, teff_k, log_g, g_mag, field_av_mag):
         return baseline
     cap_distance = 1000.0 * field_av_mag / LOCAL_DUST_AV_PER_KPC
     cap_av = np.full_like(np.asarray(teff_k, dtype=float), field_av_mag)
-    cap_ag = cap_av * _gaia_edr3_k_g(teff_k, log_g, cap_av)
+    cap_ag = cap_av * gaia_edr3_k_g(teff_k, log_g, cap_av)
     with np.errstate(over="ignore", invalid="ignore"):
         saturated = 10.0 ** ((g_mag - absolute_g - cap_ag + 5.0) / 5.0)
     # Extinction makes the source appear brighter, so the root is never beyond
@@ -285,7 +302,7 @@ def _smooth_layer_distance(absolute_g, teff_k, log_g, g_mag, field_av_mag):
     for _ in range(60):
         middle = 0.5 * (low + high)
         attenuation = smooth_layer_extinction(middle, field_av_mag)
-        a_g = attenuation * _gaia_edr3_k_g(teff_k, log_g, attenuation)
+        a_g = attenuation * gaia_edr3_k_g(teff_k, log_g, attenuation)
         below_root = absolute_g + 5.0 * np.log10(middle) - 5.0 + a_g < g_mag
         low = np.where(below_root, middle, low)
         high = np.where(below_root, high, middle)
@@ -359,7 +376,7 @@ def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=paralla
             for attenuation, weight in zip((x + 1) * extinction_max / 2, quadrature_weights / 2):
                 # attenuation is the V-band envelope coordinate; k_G converts it
                 # to the Gaia G band per node, including its A_V dependence.
-                a_g = attenuation * _gaia_edr3_k_g(teff_k, log_g, attenuation)
+                a_g = attenuation * gaia_edr3_k_g(teff_k, log_g, attenuation)
                 distance_pc = 10.0**((g - grid[:, GAIA_G] - a_g) / 5 + 1)
                 model_plx = 1000 / distance_pc
                 variance = perr**2 + (model_plx * math.log(10) / 5 * gerr)**2

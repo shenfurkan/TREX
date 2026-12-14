@@ -10,7 +10,7 @@ from astropy import constants as const
 from scipy.special import logsumexp
 
 from trex.acquisition.mist import (
-    MIST_COLUMN_NAMES, MIST_COLUMNS, _gaia_edr3_k_g, mist_g_distribution, parallax_zero_point_mas,
+    MIST_COLUMN_NAMES, MIST_COLUMNS, gaia_edr3_k_g, mist_g_distribution, parallax_zero_point_mas,
     read_mist_grid, smooth_layer_extinction,
 )
 
@@ -50,14 +50,14 @@ def test_gaia_edr3_g_band_coefficient_matches_the_published_teffnorm_fit():
     2026-11-14), Fitz19_EDR3_MainSequence.csv and Fitz19_EDR3_HRDTop.csv,
     rows Xname=TeffNorm, Kname=kG. X=5040 K gives the dimensionless X=1.
     """
-    assert float(_gaia_edr3_k_g(5040.0, 4.5, 0.0)) == pytest.approx(0.8366873257957672, abs=1e-15)
-    assert float(_gaia_edr3_k_g(5040.0, 4.5, 0.5)) == pytest.approx(0.8240903122301792, abs=1e-15)
-    assert float(_gaia_edr3_k_g(5040.0, 4.5, 0.9)) == pytest.approx(0.8144319826039989, abs=1e-15)
+    assert float(gaia_edr3_k_g(5040.0, 4.5, 0.0)) == pytest.approx(0.8366873257957672, abs=1e-15)
+    assert float(gaia_edr3_k_g(5040.0, 4.5, 0.5)) == pytest.approx(0.8240903122301792, abs=1e-15)
+    assert float(gaia_edr3_k_g(5040.0, 4.5, 0.9)) == pytest.approx(0.8144319826039989, abs=1e-15)
     # log g=0 selects the HRD-top fit; at X=1 its published sum is distinct.
-    assert float(_gaia_edr3_k_g(5040.0, 0.0, 0.0)) == pytest.approx(0.836715951309955, abs=1e-15)
+    assert float(gaia_edr3_k_g(5040.0, 0.0, 0.0)) == pytest.approx(0.836715951309955, abs=1e-15)
     # The fit is evaluated at its 3500 K and 10000 K boundaries outside them.
-    assert float(_gaia_edr3_k_g(2500.0, 4.5, 0.2)) == float(_gaia_edr3_k_g(3500.0, 4.5, 0.2))
-    assert float(_gaia_edr3_k_g(20000.0, 4.5, 0.2)) == float(_gaia_edr3_k_g(10000.0, 4.5, 0.2))
+    assert float(gaia_edr3_k_g(2500.0, 4.5, 0.2)) == float(gaia_edr3_k_g(3500.0, 4.5, 0.2))
+    assert float(gaia_edr3_k_g(20000.0, 4.5, 0.2)) == float(gaia_edr3_k_g(10000.0, 4.5, 0.2))
 
 
 def _two_temperature_grid():
@@ -126,7 +126,7 @@ def test_distance_conditioned_weights_match_a_direct_distance_quadrature(field_a
                                 + math.log(2 * math.pi * parallax_error**2))
     reference = []
     for row in grid:
-        a_g = a_v * _gaia_edr3_k_g(10.0 ** row[3], row[4], a_v)
+        a_g = a_v * gaia_edr3_k_g(10.0 ** row[3], row[4], a_v)
         predicted_g = row[6] + 5.0 * np.log10(distance) - 5.0 + a_g
         log_likelihood = (
             -0.5 * ((g_mag - predicted_g) / g_error) ** 2
@@ -154,7 +154,7 @@ def test_smooth_layer_distance_matches_an_independent_root_solver():
         for index in range(2):
             def residual(distance, index=index, g_mag=g_mag):
                 a_v = smooth_layer_extinction(distance, field_av)
-                a_g = a_v * _gaia_edr3_k_g(teff_k[index], log_g[index], a_v)
+                a_g = a_v * gaia_edr3_k_g(teff_k[index], log_g[index], a_v)
                 return absolute_g[index] + 5.0 * math.log10(distance) - 5.0 + a_g - g_mag
             expected = brentq(residual, 1.0e-3, 1.0e7)
             assert solved[index] == pytest.approx(expected, rel=1e-10)

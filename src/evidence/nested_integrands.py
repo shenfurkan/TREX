@@ -21,7 +21,11 @@ from trex.stellar.stellar_relations import (
     STELLAR_RELATIONS_MASS_MIN_SOLAR,
     stellar_relations,
 )
-from trex.stellar_light.passband import tess_surface_brightness_ratio
+from trex.stellar_light.passband import (
+    TESS_BAND_TEMPERATURE_MAX_K,
+    TESS_BAND_TEMPERATURE_MIN_K,
+    tess_surface_brightness_ratio,
+)
 
 from trex.evidence.mc_population import _host_grid_coefficients
 from trex.evidence.mc_scenario import _geometric_transit_mask
@@ -601,6 +605,14 @@ class _EclipsingPairIntegrand:
             companion_fluxratio = 0.0 if draw is None else float(draw.flux_fraction)
             companion_is_host = False
             R_eb, teff_eb = self.secondary_geometry(q)
+        if self.stellar_light is None and not (
+            TESS_BAND_TEMPERATURE_MIN_K <= teff_eb <= TESS_BAND_TEMPERATURE_MAX_K
+            and TESS_BAND_TEMPERATURE_MIN_K <= host_teff <= TESS_BAND_TEMPERATURE_MAX_K
+        ):
+            # The blackbody table has no TESS-band flux outside this range. The
+            # Monte Carlo draw carries zero support there, not a numerical
+            # failure, so the nested integral must reject it the same way.
+            return float("-inf")
         occultor_rs = R_eb / host_radius
         if self.stellar_light is None:
             flux_ratio = occultor_rs ** 2 * float(

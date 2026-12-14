@@ -48,7 +48,7 @@ from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.app.observation_vetting import run_observation_vetting as run_observation_vetting
 from trex.evidence.evidence_escalation import evidence_needs_escalation, residual_could_flip_decision, run_nested_escalation
 from trex.evidence.nested_evidence import NestedCheckpointPaused, _selected_nested_estimator
-from trex.evidence.marginal_likelihoods import _SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, calc_target_evidences, resolved_neighbor_host
+from trex.evidence.marginal_likelihoods import _SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, NEIGHBOR_SCENARIO_NAMES, calc_target_evidences, resolved_neighbor_host
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
 from trex.foundation._numerics import phase_bin_widths
 from trex.evidence.monte_carlo_state import _monte_carlo_state_record as _monte_carlo_state_record, _publish_mc_ldc_provenance, _restore_importance as _restore_importance, _restore_monte_carlo_state as _restore_monte_carlo_state, _summarize_mc_ldc_events
@@ -380,6 +380,39 @@ def prepare_vetting_inputs(
             nearby_stars, target_aperture_flux_fraction, population)
 
 
+def _excluded_scene_scenario_records(scene, nearby_stars) -> list:
+    """Declare the scenario slots of scene neighbours kept only for their flux share.
+
+    ``neighbor_dicts_for_evidence`` removes a source with
+    ``eclipse_host_eligible: false`` from the host roster while the scene keeps
+    it in the aperture light budget. Those slots are appended after every
+    evaluated neighbour, so an existing scenario name never moves; the scene
+    index is retained separately because the evaluated list is renumbered.
+    """
+    resolved = list(getattr(scene, "resolved_neighbors", []) or [])
+    evaluated = {str(neighbor.get("source_id")) for neighbor in nearby_stars or ()}
+    records = []
+    start = N_TARGET_SCENARIOS + len(nearby_stars or ()) * N_NEIGHBOR_SCENARIOS
+    for scene_index, neighbor in enumerate(resolved):
+        source_id = neighbor.get("source_id")
+        if neighbor.get("eclipse_host_eligible", True) is not False:
+            continue
+        if str(source_id) in evaluated:
+            continue
+        records.append({
+            "source_id": str(source_id),
+            "parent_scene_index": scene_index,
+            "indices": [
+                start + N_NEIGHBOR_SCENARIOS * len(records) + offset
+                for offset in range(N_NEIGHBOR_SCENARIOS)
+            ],
+            "status": "host-ineligible",
+            "reason": neighbor.get("stellar_parameter_unavailable_reason")
+            or "the scene keeps this source for its aperture flux share but does not admit it as an eclipse host",
+        })
+    return records
+
+
 @record_engine_execution
 def run_trex_vetting(
     scene: TargetScene,
@@ -515,6 +548,7 @@ def run_trex_vetting(
         raise
     (time, flux, sigma, bin_integration_days, u1, u2,
      nearby_stars, target_aperture_flux_fraction, population) = prepared
+    excluded_scene_scenarios = _excluded_scene_scenario_records(scene, nearby_stars)
     if period_posterior is not None:
         try:
             from trex.evidence.period_posterior import PeriodMeasure, photometry_identity
@@ -758,6 +792,7 @@ def run_trex_vetting(
         shared_period_draws=period_posterior is not None and period_posterior.periods_days.size > 1,
     )
     result.input_identity = input_identity
+    result.scene_excluded_scenarios = list(excluded_scene_scenarios)
     if period_outcome is not None:
         record = period_outcome.record
         result.period_marginalization = record
@@ -778,8 +813,23 @@ def run_trex_vetting(
             if (entry.get("status") in {"prior-unsupported", "host-excluded", "not-evaluated"}
                     and index < len(lnZ) and np.isfinite(lnZ[index])):
                 entry["reference_period_status"] = entry.pop("status")
-                if "reason" in entry:
-                    entry["reference_period_reason"] = entry.pop("reason")
+                reference_reason = (
+                    entry.get("reason")
+                    or entry.get("unmet_reason")
+                    or (entry.get("nested") or {}).get("reason")
+                )
+                if reference_reason:
+                    entry["reference_period_reason"] = reference_reason
+                # scenario_status_records publishes only status and reason, so a
+                # non-ok consolidated status must keep a readable reason after the
+                # reference-period status is renamed.
+                entry["reason"] = (
+                    "period-marginalized over the adopted period measure; "
+                    "reference period status was {0}{1}".format(
+                        entry["reference_period_status"],
+                        ": " + reference_reason if reference_reason else "",
+                    )
+                )
                 entry["status"] = "period-marginalized"
         if period_outcome.status == "ok":
             result.fpp = period_outcome.fpp
@@ -854,6 +904,8 @@ def run_trex_vetting(
                                 if checkpoint_directory is not None else None)
         importance = (None if escalation_state_in is None
                       else _restore_importance(escalation_state_in, expected_scenarios))
+        if importance is not None:
+            importance_seconds = importance.get("wall_seconds")
 
         def run_stage():
             return _run_mc_importance(
@@ -875,6 +927,9 @@ def run_trex_vetting(
                 importance = None
                 importance_paused = True
             importance_seconds = _time.monotonic() - escalation_started
+            if importance is not None:
+                # A resume skips this completed phase, so its own clock cannot recover the measurement.
+                importance["wall_seconds"] = importance_seconds
             escalation_state_out.update(
                 _monte_carlo_state_record(
                     lnZ=lnZ,
@@ -958,6 +1013,7 @@ def run_trex_vetting(
                     period_days=period_days,
                 )
                 result.input_identity = input_identity
+                result.scene_excluded_scenarios = list(excluded_scene_scenarios)
             # A stage that ran but substituted nothing still carries its per-scenario
             # outcome: a stage that could not refine a scenario must not look like a
             # run where refinement was unnecessary.
@@ -1007,9 +1063,8 @@ def run_trex_vetting(
         _SCENARIO_NAMES.get(index, "N{0}".format(index)): dict(record)
         for index, record in scenario_jax_fallbacks.items()
     }
-    # Wall time per engine phase, in seconds. A split run carries the Monte
-    # Carlo measurement in its checkpoint, so the accelerator share of a
-    # resumed escalation stays measurable on the host that runs it.
+    # The handoff preserves initial Monte Carlo and completed MC-pilot timings.
+    # A resumed MC-pilot without a completed outcome still reports this invocation only.
     result.phase_wall_seconds = {
         "monte_carlo": (
             float(monte_carlo_seconds) if monte_carlo_seconds is not None else None
@@ -1324,6 +1379,22 @@ def scenario_status_records(result: TrexResult) -> dict[str, dict[str, Any]]:
         present = {key: entry[key] for key in ("status", "reason") if key in entry}
         if present:
             records[name] = present
+    for excluded in getattr(result, "scene_excluded_scenarios", None) or []:
+        for offset, _name in enumerate(NEIGHBOR_SCENARIO_NAMES):
+            try:
+                key = "N{0}".format(int(excluded["indices"][offset]))
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            # Never overwrite an evaluated slot; the appended numbering keeps
+            # this a disjoint record of the flux-only neighbour's slots.
+            if key in records:
+                continue
+            records[key] = {
+                "status": excluded.get("status", "host-ineligible"),
+                "reason": excluded.get("reason"),
+                "source_id": excluded.get("source_id"),
+                "parent_scene_index": excluded.get("parent_scene_index"),
+            }
     return records
 
 
@@ -1338,7 +1409,7 @@ def unavailable_scenario_records(result: TrexResult) -> list[dict[str, Any]]:
     return [
         {"scenario": name, "reason": record.get("reason")}
         for name, record in scenario_status_records(result).items()
-        if record.get("status") == "unavailable"
+        if record.get("status") in ("unavailable", "host-ineligible")
     ]
 
 

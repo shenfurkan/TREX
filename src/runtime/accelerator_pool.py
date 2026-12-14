@@ -99,7 +99,10 @@ def accelerator_execution_scope(devices):
         if maximum < 1:
             raise ValueError(f"{DEVICE_SHARE_ENVIRONMENT_VARIABLE} must be a positive integer")
     cpu_devices = tuple(device for device in devices if device.platform in ("cpu", "interpreter"))
-    profiles = [(driver_memory_profile(device), device) for device in devices if device not in cpu_devices]
+    profiles = [
+        ({**driver_memory_profile(device), "device_kind": str(getattr(device, "device_kind", "")) or None}, device)
+        for device in devices if device not in cpu_devices
+    ]
     identities = [(profile.get("device_key"), index, device)
                   for index, (profile, device) in enumerate(profiles)]
     leases, acquired = [], []
