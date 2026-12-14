@@ -10,7 +10,7 @@ import pytest
 
 from trex.accelerators import _jax_models as models
 from trex.evidence import evidence_escalation as escalation
-from trex.evidence import evidence_escalation_policy as escalation_policy
+from trex.evidence import evidence_escalation_calls as escalation_calls
 from trex.evidence import nested_evidence as nested
 from tests.fixtures.synthetic_observations import (
     synthetic_trex_tp_integrand_case, synthetic_trex_eb_integrand_case,
@@ -68,7 +68,7 @@ def test_bound_population_native_nested_retains_explicit_execution_device(execut
 def test_escalation_forwards_retained_feh_to_real_diluted_tp_integrand(tmp_path, monkeypatch, index, population_kind):
     # Use a real resumable dynesty call: the ceiling stops it after initialization,
     # which must defer while preserving the integrand's supplied metallicity.
-    monkeypatch.setattr(escalation_policy, "_MAXIMUM_NESTED_LIKELIHOOD_CALLS", 401)
+    monkeypatch.setattr(escalation_calls, "_MAXIMUM_NESTED_LIKELIHOOD_CALLS", 401)
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "dynesty")
     built = []
     construct = nested._TransitingPlanetIntegrand.__init__

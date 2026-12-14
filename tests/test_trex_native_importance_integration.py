@@ -20,6 +20,7 @@ import pytest
 import trex
 
 from trex.evidence import nested_evidence
+from trex.models.likelihoods import PreparedObservations
 from trex.accelerators import _jax_models as models
 from trex.accelerators import _native_unit_batch
 from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
@@ -31,6 +32,10 @@ def _profile_value(value):
                 "sha256": hashlib.sha256(value.tobytes(order="C")).hexdigest()}
     if isinstance(value, np.generic):
         return value.item()
+    if isinstance(value, PreparedObservations):
+        return {"kind": value.kind, "shape": list(value.shape),
+                **{name: _profile_value(getattr(value, name))
+                   for name in ("time", "flux", "sigma", "evaluation_times", "weights")}}
     raise TypeError(f"unsupported refinement receipt value: {type(value).__name__}")
 
 

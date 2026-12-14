@@ -5,11 +5,9 @@
 <p align="center">
   <a href="https://pypi.org/project/trex/"><img src="https://img.shields.io/pypi/v/trex" alt="PyPI version"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue.svg?logo=python&logoColor=white" alt="Python 3.12-3.14"></a>
+  <br>
+  <code>pip install trex</code>
 </p>
-
-```bash
-pip install trex
-```
 
 TREX estimates how likely it is that a transit-like signal in TESS data comes
 from something other than a planet orbiting the target star. For a signal you
@@ -77,115 +75,97 @@ TREX does not find the signal, choose its period or ephemeris, calibrate the
 noise, localise the source or measure a high-resolution contrast curve. Those
 steps come before TREX. The folded route is TESS-only. The joint route can use
 another passband only with a matching physical light model; only TESS has a
-packaged limb-darkening coefficient table. The AstroImageJ importer is
-`trex.app.aij_loader.read_aij_observation`.
+packaged limb-darkening coefficient table.
 
 ## Install
 
-TREX supports Python 3.12 to 3.14. In a fresh environment outside the checkout:
+TREX runs on Python 3.12, 3.13 and 3.14, on Linux or WSL.
 
 ```bash
-python3.14 -m venv .venv
-source .venv/bin/activate
-python -m pip install "trex>=1.0.0"
-python -m pip check
+pip install trex              # CPU
+pip install "trex[cuda12]"    # NVIDIA GPU
 ```
 
-The unrelated pre-1.0 releases on PyPI have been yanked. The default install
-runs JAX on the CPU. On Linux with an NVIDIA GPU, the `cuda12` extra adds CUDA
-dependencies. See
-[Installation](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/installation.md)
-for supported platforms, optional dependencies and how to verify an install.
-`pip check` verifies that the resolved packages agree; it does not run a
-scientific path.
+[Installation](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/installation.md) covers supported platforms, optional
+dependencies and how to check an install.
 
-## First run
-
-For a prepared real input directory, check admission before starting inference:
-
-```bash
-python -m trex.doctor /path/to/prepared-input
-python -m trex.run /path/to/prepared-input /path/to/new-result --draws 1000000
-```
-
-Use `trex.run` once the doctor reports `inputs.status: ready`. The doctor
-checks the retained inputs without drawing any samples. If it reports a
-blocker, follow the reported `reason` and `next_action` before running again;
-for example, restore the original background file if its binding cannot be
-verified. If archive acquisition is blocked, use a complete retained scene
-or retry the named provider after service recovers. An incomplete scene
-cannot supply a probability.
-
-To check the installation without a prepared scene:
+## Check the install
 
 ```bash
 python -m trex.example trex-demo
 ```
 
-Use a directory name that does not already exist. This offline check uses
-invented data and 4,096 draws per scenario instead of 1,000,000, so it finishes
-in minutes and its numbers say nothing about a real star. On success it writes
+This offline run uses invented data and 4,096 draws per scenario instead of
+1,000,000, so it finishes in minutes and its numbers say nothing about a real
+star. Give it a directory that does not exist yet. It writes
 `trex-demo/result/summary.json` (FPP, NFPP, status and diagnostics) and
 `trex-demo/result/scenarios.csv` (one row per scenario).
 
-## Python usage
-
-The installed package exposes the same offline demonstration through Python.
-Importing `trex` performs no device or network work:
-
-```python
-from importlib.metadata import version
-
-from trex.example import main
-
-print(version("trex"))
-raise SystemExit(main(["trex-demo"]))
-```
-
-For a measured target, build a `trex.scene.TargetScene` from the fields in
-[Inputs](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/inputs.md) and call
-`trex.target.target.from_scene(scene, ...)`. `target.from_tic` acquires the same
-scene from public archives. The exact signatures, units and errors are in the
-[Python API reference](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/api.md).
-
 ## Running a real target
 
-- **From a TIC ID:** `target.from_tic` acquires the target's stellar scene from
-  public archives, including its Gaia DR3 neighbours and a TRILEGAL background
-  population. You supply the measured depth, the sectors, the exposure time and
-  the noise weights. Start with the
-  [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/tutorial.md),
-  then [From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/from-tic.md).
-- **From prepared files:** `python -m trex.run` runs a folded single curve,
-  native-time joint observations, or a period measure from an input directory,
-  can resume a paused run and reports the outcome as an exit code. AstroImageJ
-  tables are read first with the Python importer, not directly by the command.
-  See
-  [Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/prepared-runs.md).
+**In Python, from a TIC ID.** The three steps, each shown in full in the
+[Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/tutorial.md):
 
-With the production budget, the synthetic example takes hours on a few CPU
-cores and tens of minutes on a supported GPU; a real target can take longer.
-These are expectations, not a benchmark.
+```python
+from pathlib import Path
+
+from trex.models.noise import calibrate_trex_noise
+from trex.target import target
+
+# 1. Calibrate the noise on the native, unfolded light curve.
+noise = calibrate_trex_noise(
+    time_btjd, flux, sigma_native, sectors,
+    period_days=PERIOD_DAYS, epoch_btjd=EPOCH_BTJD, duration_days=DURATION_DAYS,
+    cadence_days_by_sector=cadence_days,
+)
+# 2. Acquire the stellar scene from public archives (Gaia DR3 neighbours, TRILEGAL).
+star = target.from_tic(
+    TIC_ID, SECTORS, output_dir=Path("scene"), depth_ppm=DEPTH_PPM,
+    sector_weights=weights, exptime_days=EXPTIME_DAYS,
+)
+# 3. Fold and bin with the calibrated uncertainty, then compute the probabilities.
+star.calc_probs(phase_days, flux_binned, sigma_binned, PERIOD_DAYS, exptime=EXPTIME_DAYS)
+star.write_outputs(Path("result"))
+```
+
+[From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/from-tic.md) explains what the acquisition queries and
+retains; with your own calibrated scene, use `target.from_scene` instead.
+
+**From prepared files, on the command line:**
+
+```bash
+python -m trex.doctor /path/to/prepared-input
+python -m trex.run /path/to/prepared-input /path/to/new-result
+```
+
+The doctor checks the inputs without drawing any samples. Start the run once it
+reports `inputs.status: ready`; otherwise follow its `reason` and
+`next_action`. `trex.run` takes a folded single curve, native-time joint
+observations or a period measure, resumes a paused run and reports the outcome
+as an exit code. AstroImageJ tables are read first with
+`trex.app.aij_loader.read_aij_observation`. See
+[Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/prepared-runs.md).
+
+With 1,000,000 draws per scenario, a run takes hours on a few CPU cores and
+tens of minutes on a supported GPU; a crowded field takes longer. These are
+expectations, not a benchmark.
 
 ## Reading the result
 
-A completed run has `status: ok` in `summary.json`. If the evidence is missing,
-insufficient or has not converged, TREX records `failure.json` with a deferred
-status and no FPP or NFPP instead of reporting a number, when a new output can
-be published; an existing output is left untouched, and a checkpoint pause
-leaves no output. Read the `failure.json` diagnosis before starting a new
-attempt, or resume a pause with the same prepared inputs, settings, and
-checkpoint directory. A non-`ok` `TrexResult` returned by `run_trex_vetting` is not
-written by the command: the target API records it as a failure, so a non-`ok`
-status is not a successful probability. A deferral is a statement about
-convergence, not a probability of zero. A small FPP is not a detection, a
-validation or a confirmation. `scenarios.csv` exists only for an `ok` result; it
-lists one row per modelled scenario and host, including `host-excluded`
-neighbours at zero probability. A scenario missing a required input prevents
-publication and is named in `unavailable_scenarios` or in `failure.json`; it is
-not a zero-probability row.
-[Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/outputs.md)
-explains every field.
+- `status: ok` in `summary.json` means the run finished. `scenarios.csv` then
+  lists one row per modelled scenario and host, including `host-excluded`
+  neighbours at zero probability.
+- If the evidence is missing, insufficient or has not converged, TREX writes
+  `failure.json` with a deferred status and no FPP or NFPP. A deferral is a
+  statement about convergence, not a probability of zero. Read its diagnosis
+  before a new attempt, or resume a pause with the same inputs, settings and
+  checkpoint directory.
+- A scenario missing a required input prevents publication and is named in
+  `unavailable_scenarios` or in `failure.json`; it is never a zero-probability
+  row.
+- A small FPP is not a detection, a validation or a confirmation.
+
+[Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/outputs.md) explains every field.
 
 ## Documentation
 

@@ -968,7 +968,8 @@ def _scenario_stages(
                 "representation": "continuous-marginals" if measure.marginals is not None else "released-grid",
                 "stellar_dimensions": measure.n_dimensions,
                 "display_or_grid_nodes": len(host_distribution["weights"]),
-                "limitations": host_distribution["limitations"],
+                **({"limitations": host_distribution["limitations"]}
+                   if "limitations" in host_distribution else {}),
             }
         representative_fit_out.append(fit_record)
     if capture_pilot and not failure_count and math.isfinite(log_evidence) and ess_out and (

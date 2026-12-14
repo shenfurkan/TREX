@@ -70,10 +70,17 @@ def test_public_method_parameter_contract():
     }
     for name, names in expected.items():
         parameters = inspect.signature(getattr(module.target, name)).parameters
-        # Upstream positional order is preserved; TREX-only recovery parameters may follow, defaulting to None.
+        # Upstream positional order is preserved; TREX-only recovery parameters may follow.
+        # docs/api.md publishes resume_initial_monte_carlo alongside the escalation_*
+        # options, so it is the one documented recovery name without that prefix.
         assert list(parameters)[:len(names.split())] == names.split()
         extra = list(parameters.values())[len(names.split()):]
-        assert all(p.name.startswith("escalation_") and p.default is None for p in extra)
+        assert all(
+            (p.name.startswith("escalation_") and p.default is None)
+            or (name == "calc_probs" and p.name == "resume_initial_monte_carlo"
+                and p.default is False)
+            for p in extra
+        )
     assert inspect.signature(module.target.calc_probs).parameters["N"].default == 1_000_000
 
 

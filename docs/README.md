@@ -118,12 +118,12 @@ and refinement diagnostics are in `summary.json` (`effective_sample_sizes`,
 
 ## Install
 
-Install TREX 1.0.3 from PyPI with Python 3.12 to 3.14:
+Install TREX from PyPI with Python 3.12 to 3.14:
 
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install trex==1.0.3
+python -m pip install trex
 ```
 
 A clone that contains `uv.lock` can use `uv sync` instead. The default install

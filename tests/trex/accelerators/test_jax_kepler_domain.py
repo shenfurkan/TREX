@@ -247,7 +247,9 @@ def test_contact_culling_matches_the_unculled_quadrature_flux(ecc, omega):
         t, period, radius, axis, inc, u1, u2, exposure, ecc=ecc, argp_deg=omega, nsamples=n))(time)
     expected, actual = np.asarray(uncull), np.asarray(culled)
     assert expected.dtype == actual.dtype == np.dtype("float64")
-    assert np.any(expected < 1.) and np.any(expected == 1.)
+    # jaxoplanet's kernel returns -1.1e-16 rather than exact zero beyond outer
+    # contact, so the unocculted nodes are identified from the geometry.
+    assert np.any(expected < 1.) and np.any(np.asarray(separation) > 1.0 + radius)
     # Same occultation arithmetic: permit a few accumulated float64 rounding
     # differences through compilation, but no removed partial exposures.
     np.testing.assert_allclose(actual, expected, atol=2e-12, rtol=0.)

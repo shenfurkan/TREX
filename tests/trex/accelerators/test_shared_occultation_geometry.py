@@ -3,7 +3,7 @@
 The oracle for the pair split is the CPU reference's explicit companion-frame
 orbit (``a/k``, ``omega + 180``, mid-eclipse at the secondary phase); the
 oracle for the composed model is an explicitly built primary plus secondary
-from ``core_limb_dark`` and the shared ``binary_flux_weights``. The far-side
+from the shared analytic disc kernel and ``binary_flux_weights``. The far-side
 case reproduces the regression where a finite batman sentinel let an occultor
 of radius 150 cover the disc from behind. None of these checks establishes
 physical accuracy; they pin the shared-geometry contract.
@@ -114,7 +114,7 @@ def test_primary_and_secondary_use_their_own_limb_darkening_coefficients():
 
 def test_simulate_eb_matches_explicit_primary_plus_secondary():
     from trex.accelerators import _jax_orbits
-    from trex.accelerators._jax_models import core_limb_dark, jnp
+    from trex.accelerators._jax_models import jnp
     from trex.foundation.constants import Rsun
     from trex.models.flux_calibration import binary_flux_weights
 
@@ -131,9 +131,9 @@ def test_simulate_eb_matches_explicit_primary_plus_secondary():
 
     d, front = _jax_orbits._sky_geometry(
         jnp.asarray(time), PERIOD_DAYS, A_RS, INC, ECC, ARGP, 0.0)
-    primary = 1.0 + core_limb_dark(
+    primary = 1.0 + _jax_orbits._verified_disc_delta(
         jnp.asarray(U_HOST), jnp.where(front, d, jnp.inf), K)
-    secondary = 1.0 + core_limb_dark(
+    secondary = 1.0 + _jax_orbits._verified_disc_delta(
         jnp.asarray(U_COMPANION), jnp.where(front, jnp.inf, d / K), 1.0 / K)
     weights = binary_flux_weights(ratio, companion_fraction, companion_is_host, array_module=jnp)
     expected = weights[0] * primary + weights[1] * secondary + weights[2]
