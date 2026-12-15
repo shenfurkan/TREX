@@ -144,11 +144,15 @@ Yes. Build a `TargetScene` and use `target.from_scene`. The aperture fraction is
 a share of in-aperture flux, not a magnitude ratio. The curve must be in the
 TESS band. [From a scene](from-scene.md).
 
-### Why is a non-TESS contrast curve refused?
+### Why is my contrast curve's band refused?
 
-TREX evaluates companion contrasts in the TESS band and implements no verified
-bandpass conversion. Converting a curve would add an unvalidated step to every
-companion decision, so the input is refused instead.
+TREX evaluates companion contrasts in the TESS band. A curve measured in a
+retained native band (Keck/NIRC2 Br-gamma or J, Gemini Zorro or 'Alopeke 562 or
+832 nm, Gaia G) is converted conservatively to the TESS band through that
+filter's retained photon response and the measured host Teff and radius. Any
+other band has no retained response, and converting it with a neighbouring
+filter would add an unvalidated step to every companion decision, so it is
+refused.
 
 ### Which file does `background.csv` refer to?
 
@@ -196,7 +200,8 @@ It does not mask, detrend or re-estimate the uncertainty. See
 
 ### Which passbands can TREX use?
 
-The folded route is TESS-only, and a contrast curve must be in the TESS band.
+The folded route is TESS-only, and a contrast curve must be in the TESS band or
+in a retained native band that TREX converts to it.
 The joint route can use another response only with a matching `StellarLight`
 grid. TREX packages a Roman/WFI per-SCA effective-area reader and PLATO N-CAM
 and F-CAM transmission readers, plus a local SVO VOTable reader. The Roman and
@@ -321,7 +326,7 @@ threshold pass in the diagnostics is a display convention, not a claim.
 | `observed sector weights must cover exactly the calibrated sectors` | Missing or extra sector key | Use the scene's exact sector list |
 | `exptime must equal the bound native exposure [days]; do not use a guessed default` | `calc_probs` exposure differs from the binding | Pass the same exposure in both places |
 | `bound input artifact is missing or changed` | An `input_artifacts` file moved or was edited | Restore the file or rebind with the current paths and digests |
-| `TREX evaluates companion contrasts in the TESS band only` | Non-TESS `contrast_band` | Supply a TESS-band curve; no conversion is implemented |
+| `no retained filter response for contrast band ...` | `contrast_band` is neither TESS nor a retained native band | Supply a TESS-band curve or one in a retained band; retain the filter's own response table before adding a band |
 | `contrast_band is required with contrast_curve and must name the band the curve was measured in` | Curve supplied without its band | Name the band the curve was measured in |
 | `contrast curve separations must be positive and strictly increasing` | Malformed curve | Fix the table; separations must be positive and increase, with at least two finite points |
 | `TRILEGAL population has no simulated star fainter than the target` | Population and target are inconsistent | Re-acquire the population for this field and target |

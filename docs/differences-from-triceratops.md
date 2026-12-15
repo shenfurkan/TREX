@@ -7,7 +7,9 @@ signal, normalized into a false-positive probability (FPP) and a nearby
 false-positive probability (NFPP). This page lists where TREX computes it
 differently, why, and whether a matched-input comparison can remove the
 difference. Each entry describes the current code.
-This comparison concerns the original TRICERATOPS, not TRICERATOPS+.
+The differences listed before the TRICERATOPS+ section concern the original
+TRICERATOPS 1.0.20; the TRICERATOPS+ section describes the later fork and
+TREX's coverage of it.
 
 Both probabilities are conditional on the inputs, assumptions and modelled
 scenarios. TREX does not validate or confirm planets. Its `claim_eligible`
@@ -278,14 +280,79 @@ matched-input comparison reports joint differences rather than a single cause.
   diluted scenarios. It requires the reference TESS light, dynesty escalation
   and support inside the bound-companion mass domain. The target metallicity
   is still required.
-- **Contrast-curve band.** TRICERATOPS applies a supplied curve in its own
-  filter (`calc_probs(filt=...)`); TREX evaluates companion contrasts in the
-  TESS band, so `target.from_tic` and `target.from_scene` accept a measured
-  TESS-band curve and refuse a non-TESS band rather than converting it.
-  `calc_probs` does not read a contrast-curve file.
+- **Contrast-curve band.** TREX evaluates companion contrasts in the TESS band.
+  `target.from_tic` and `target.from_scene` accept a measured TESS-band curve
+  directly, or a curve in a retained native band (`Keck/NIRC2.Brgamma`,
+  `Keck/NIRC2.J`, `Gemini/Zorro.EO_562`, `Gemini/Zorro.EO_832`,
+  `Gemini/Alopeke.EO_562`, `Gemini/Alopeke.EO_832`, `GAIA/GAIA3.G`), converted
+  once at acquisition or scene binding to a conservative TESS-effective limit
+  using the retained photon response and measured host Teff/R; any other band
+  is refused.
+  Scene token and curve validation are in `src/app/scene.py:1506-1565`, with
+  retained bands in `src/stellar_light/contrast_bands.py:44-140` and conversion
+  in `src/populations/companion_imaging.py:145`. `calc_probs` does not read a
+  contrast-curve file (`src/app/target.py:650-654`).
 - **Metallicity provenance.** A target metallicity must come with its source,
   uncertainty and retrieval record. Values asserted by a caller are accepted
   only with a citation.
+
+## TRICERATOPS+
+
+TRICERATOPS+ (Gomez Barrientos et al. 2025, AJ 170, 148,
+DOI 10.3847/1538-3881/ade68b) is a fork of TRICERATOPS at commit `bc4c449`
+(package version 1.0.17). It adds multi-band ground-based transit light curves
+to the TESS likelihood (`tess_palomar.tex:327-333`; fork `triceratops.py:624-632`,
+`marginal_likelihoods.py:177-230`) and uses high-resolution imaging contrast
+curves that were already part of TRICERATOPS (Giacalone et al. 2021,
+Section 2.4.3). No side-by-side TRICERATOPS+ benchmark has been run; the
+comparison in the research note (`../paper/rnaas/main.pdf`) is against
+TRICERATOPS 1.1.0, not TRICERATOPS+.
+
+| TRICERATOPS+ feature | TRICERATOPS+ source | TREX coverage | TREX owner (file:line) or not covered |
+|---|---|---|---|
+| Multi-band ground transit log-likelihood summed with the TESS log-likelihood | `tess_palomar.tex:327-333`; `triceratops.py:624-632`; `marginal_likelihoods.py:177-230` | Covered through the joint-observation route, with one likelihood per observation. | `src/app/observation_vetting.py:7-36`; `src/models/joint_likelihood.py:51-145`; `docs/prepared-runs.md:410-453` |
+| Fixed band labels g, r, i, z, J, H, K (up to 7 external files) | `readme.md:37-57`; `marginal_likelihoods.py:182-194` | Not a fixed label list; TREX requires an instrument-qualified response ID (a bare filter letter is refused) and a compiled `StellarLight` grid for each band. Packaged readers cover canonical TESS, Roman/WFI effective area and PLATO transmission; a local SVO VOTable reader is also available. | `src/photometry/observations.py:55-57,96-97`; `src/acquisition/passbands.py:201,291,392,510`; `src/stellar_light/preparation.py:102`; `src/app/observation_vetting.py:16` |
+| Band-specific limb darkening and flux ratios | `tess_palomar.tex:329-331`; `marginal_likelihoods.py:48-104,185-206` | Covered per band by that band's `StellarLight` atmosphere grid (photon flux, limb darkening/angular profile, pair flux ratio) using each body's own T, M, R, [M/H], A_V. Only canonical TESS has a packaged quadratic limb-darkening coefficient table; other bands use prepared PHOENIX angular profiles. | `src/stellar_light/components.py:14-75,157-180`; `src/evidence/joint_observations.py:140-166`; `src/stellar_light/host_limb_darkening.py:731-772`; `src/stellar_light/preparation.py:102` |
+| Per-band aperture dilution of resolved/background stars | `tess_palomar.tex:335`; `triceratops.py:707-732` | Covered per dataset: each `Observation` has its own `aperture_id` and per-source `source_shares`; scene datasets must match. The model predicts `1 + share * (intrinsic - 1)` per dataset. The background population can declare a band column and target magnitude. | `src/models/joint_likelihood.py:117-143`; `src/evidence/joint_observations.py:88-127`; `src/populations/background.py:600-659`; `src/app/scene.py:904-944` |
+| Folded 3-column external tables (time from mid-transit days, flux, error); scalar mean sigma; exposure = minimum time spacing | `readme.md:37-43`; `marginal_likelihoods.py:209-213` | Covered by a different input model: the TREX joint route keeps native TDB times relative to one shared split-JD reference and one shared epoch, an explicit `ExposureResponse` per observation, scalar or per-point sigma, exposure lineage, and an optional Gaussian baseline; it does not fold. | `src/photometry/observations.py:52-108,192-219`; `src/models/joint_likelihood.py:28-47,128-132`; `src/app/aij_loader.py:19-96` |
+| AstroImageJ table importer | `marginal_likelihoods.py:209` (three-column `np.loadtxt` only) | Covered as a TREX loader; not covered by TRICERATOPS+. | `src/app/aij_loader.py:19-96` |
+| One contrast-curve file with `filt` TESS, Vis, J, H, K | `triceratops.py:645-649,1220` | Covered for one measured curve at scene binding: TESS direct; retained native bands converted conservatively to a TESS-equivalent curve with measured host Teff/R; other bands refused; the scene must state a catalog resolution limit without a curve. A Vis-band curve is not covered (no retained response). | `src/app/target.py:282-297,313-338,650-654`; `src/app/scene.py:1506-1565`; `src/stellar_light/contrast_bands.py:44-140`; `src/populations/companion_imaging.py:145` |
+| Automatic SDSS target magnitude estimation from TIC B, V, J when missing | `tess_palomar.tex:333` | Not covered; joint scene datasets declare their own band target magnitude and population column. | `src/app/scene.py:1404-1420`; `src/populations/background.py:600-659` |
+
+TRICERATOPS+ sums external band log-likelihoods into the TESS log-likelihood
+using folded external curves, fixed per-filter limb-darkening tables, band
+mass-flux splines and external-curve renormalization through a per-band flux
+ratio (`triceratops.py:707-732`). TREX uses
+native-time per-observation data with one shared epoch, per-observation exposure
+and aperture identity, prepared per-band `StellarLight` atmosphere grids, and a
+conservative TESS-equivalent conversion for retained contrast bands.
+
+### Depth units
+
+In the TRICERATOPS+ fork, `calc_depths(tdepth)` documents `tdepth` in ppm
+(`triceratops/triceratops.py:520`), but the implementation computes fractional
+depth: `tdepths[i] = 1 - (flux_ratios[i] - tdepth) / flux_ratios[i]`, then sets
+values greater than 1 to zero (`:587-588`). Its example passes `0.00019`
+(`examples/kepler_example.ipynb`), and `examples/TOI4051_01_example.ipynb`
+passes `2677e-6`. TRICERATOPS 1.1.0 documents `tdepth` as fractional
+(`triceratops-1.1.0.py:725-726`) and uses the same
+`aperture_depth / flux_ratios` calculation with the greater-than-1 zeroing
+(`:805-818`). Given a
+ppm-scale value, every star's depth is set to zero and `calc_probs` returns at
+once with all scenarios equal; measured on TOI-682.01 with a ppm input, FPP was
+0.75 in 2 ms with no warning.
+
+TREX takes `depth_ppm` in ppm. `target.from_tic` requires a finite depth in
+`(0, 1e6)` and raises `ValueError("depth_ppm must be finite in (0, 1e6)")`
+(`src/acquisition/scene.py:306-308`; `docs/inputs.md:826`). `bind_scene`
+requires `0 < depth_ppm < 1e6` and otherwise raises
+`ValueError("positive depth/exposure, non-negative scalar bin width and positive per-bin widths are required")`
+(`src/app/target.py:397-399`). Pre-draw engine admission checks that `depth_ppm`
+is finite and positive and otherwise raises
+`ValueError("depth_ppm must be finite and positive")` (`src/app/engine.py:278-286`;
+`src/evidence/mc_target.py:489-495`). Out-of-domain values are refused.
+`depth_ppm` only positions proposals and selects depth-capable neighbours, not
+the likelihood (`docs/inputs.md:103-117`).
 
 ## Execution
 

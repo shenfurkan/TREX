@@ -232,15 +232,16 @@ A passband is an instrument-qualified response, not a filter letter. The
 `trex.stellar_light.response.SpectralResponse` record keeps the source's
 wavelength convention, detector type (energy or photon counter), declared
 components (filter, instrument, detector, atmosphere) and zero-point system.
-TREX refuses a negative response rather than clipping it, and implements no
-bandpass conversion: a TESS contrast curve cannot be converted to another band,
-and a response table cannot be relabelled as another instrument.
+TREX refuses a negative response rather than clipping it, and a response table
+cannot be relabelled as another instrument. The only band conversion is the
+conservative native-to-TESS conversion of a contrast curve measured in a
+retained contrast band (see Contrast curves below).
 
 The packaged and verified reader foundations are:
 
 | Foundation | Reader | What it accepts | Current limit |
 |---|---|---|---|
-| TESS | canonical `TESS/TESS.T` | Folded TESS photometry and the packaged limb-darkening grid | The folded route is TESS-only; a non-TESS contrast curve is refused |
+| TESS | canonical `TESS/TESS.T` | Folded TESS photometry and the packaged limb-darkening grid | The folded route is TESS-only; a contrast curve is TESS-band or converted from a retained native band |
 | Roman/WFI | `trex.acquisition.passbands.read_roman_effective_area` | One GSFC per-SCA effective-area column in m², for SCA 1-18, with the file's own m² declaration and an explicit wavelength unit | Pre-launch released parameters, not an in-flight calibration; historical WFIRST labels such as `W146` are refused, and no Roman wide-band limb-darkening table is installed |
 | Roman/WFI zero points | `read_roman_zero_points` | The released per-SCA Vega, AB and ST magnitudes | The three systems are kept separate; they are not interchangeable without the source's own conversion |
 | PLATO | `read_plato_transmission` | One declared DLR-TN-0113 v2 N-CAM or F-CAM transmission column, in nm | Optics and filters only, with no detector quantum efficiency; pre-launch as-designed or expected curves, not an in-flight calibration |
@@ -613,12 +614,18 @@ Rules:
 - finite, strictly increasing, positive separations,
 - no monotonicity requirement on the delta magnitudes; a non-monotonic measured
   curve is used as measured,
-- the band must be the TESS band; the name is matched case-insensitively,
-- a non-TESS curve is refused, because TREX evaluates companion contrasts in the
-  TESS band and implements no verified bandpass conversion:
+- the band must be TESS or a retained native band (`Keck/NIRC2.Brgamma`,
+  `Keck/NIRC2.J`, `Gemini/Zorro.EO_562`, `Gemini/Zorro.EO_832`,
+  `Gemini/Alopeke.EO_562`, `Gemini/Alopeke.EO_832`, `GAIA/GAIA3.G`); TESS is
+  matched case-insensitively,
+- a native-band curve is converted once, at binding, to a conservative
+  TESS-equivalent curve through the band's retained photon response and the
+  measured host Teff and radius (a scene without them refuses it); the native
+  curve is kept under `contrast_provenance.native_curve`,
+- any other band is refused rather than converted with a neighbouring filter:
 
 ```text
-TREX evaluates companion contrasts in the TESS band only; no verified bandpass conversion is implemented, so a non-TESS contrast curve is refused
+no retained filter response for contrast band '...'; retain that filter's own SVO/instrument table before converting its contrast
 ```
 
 The curve is read in its measured direction: for a separation, it gives the
@@ -818,7 +825,7 @@ before the expensive run.
 | `target metallicity requires measured-source provenance` | `feh_dex` supplied without `metallicity_provenance` |
 | `caller metallicity provenance is incomplete or invalid` | wrong keys, quantity, missing citation/URI, or `value_dex` not equal to `feh_dex` |
 | `a scene requires a measured contrast curve or the catalog resolution limit` | neither a curve nor `unresolved_resolution_limit_arcsec` |
-| `TREX evaluates companion contrasts in the TESS band only; ...` | `contrast_band` is not TESS |
+| `no retained filter response for contrast band ...` | `contrast_band` is neither TESS nor a retained native band |
 | `contrast curve requires matching separation and contrast arrays` | fewer than two points or mismatched vectors |
 | `contrast curve separations must be positive and strictly increasing` | separations out of order, duplicated, or non-positive |
 | `exptime must equal the bound native exposure [days]; do not use a guessed default` | `calc_probs` exposure differs from the binding |

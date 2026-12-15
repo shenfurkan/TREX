@@ -378,16 +378,22 @@ Requirements:
 - at least two points,
 - finite, positive, strictly increasing separations,
 - finite contrast values; contrast monotonicity is not imposed,
-- `contrast_band="TESS"` when the curve is passed to `from_scene`.
+- `contrast_band` naming TESS or a retained native band when the curve is
+  passed to `from_scene`.
 
-TREX evaluates companion contrasts in the TESS band. It has no verified
-bandpass conversion, so a curve measured in another filter is refused rather
-than converted:
+TREX evaluates companion contrasts in the TESS band. A curve measured in a
+retained native band (`Keck/NIRC2.Brgamma`, `Keck/NIRC2.J`,
+`Gemini/Zorro.EO_562`, `Gemini/Zorro.EO_832`, `Gemini/Alopeke.EO_562`,
+`Gemini/Alopeke.EO_832`, `GAIA/GAIA3.G`) is converted once, at binding, to a
+conservative TESS-equivalent curve through that band's retained photon response
+and the scene's measured host Teff and radius; the native curve is kept under
+`contrast_provenance.native_curve`. A scene without a measured host Teff or
+radius refuses a native-band curve. Any other band is refused rather than
+converted with a neighbouring filter:
 
 ```text
-ValueError: TREX evaluates companion contrasts in the TESS band only; no
-verified bandpass conversion is implemented, so a non-TESS contrast curve is
-refused
+ValueError: no retained filter response for contrast band '...'; retain that
+filter's own SVO/instrument table before converting its contrast
 ```
 
 `contrast_band` is required when you pass `contrast_curve` to `from_scene`.

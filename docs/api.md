@@ -110,7 +110,8 @@ for the folded route. For joint observations, pass `joint_observations`, set
 observations own their exposure, aperture and baseline models.
 
 `contrast_curve` accepts a two-column file, a `(separations, delta_magnitudes)`
-pair, or a `(2, N)` array. `contrast_band` is then required and must be `TESS`;
+pair, or a `(2, N)` array. `contrast_band` is then required and must be `TESS` or a retained native band
+converted to TESS at binding ([Inputs](inputs.md));
 supplying `contrast_band` without `contrast_curve` raises `ValueError`. A curve
 replaces the scene's previous curve; without one, the scene's existing curve or
 resolution limit applies.
@@ -501,8 +502,9 @@ Validation responsibilities owned by the constructor:
 - Paired contrast arrays, strictly increasing positive separations, and a
   measured-curve or resolution-limit bound. A measured curve defaults the
   unresolved limit to `GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC` (2.2 arcsec).
-- A TESS-band `contrast_provenance` record when one is supplied; a non-TESS band
-  is refused because no band conversion is implemented.
+- A TESS-band `contrast_provenance` record when one is supplied; a native-band
+  curve is converted to TESS at binding, so a stored record of another band is
+  refused.
 - Unique nonempty neighbour `source_id` values; missing stellar parameters or
   `delta_mag` must carry a nonempty reason; negative parameter errors are
   refused.

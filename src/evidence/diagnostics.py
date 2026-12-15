@@ -139,6 +139,9 @@ class TrexResult:
     # carries the Monte Carlo phase's measurement from its checkpoint so the
     # accelerator share of a split run stays measurable.
     phase_wall_seconds: Dict[str, Optional[float]] = field(default_factory=dict)
+    # Optional compact per-scenario JAX profile captured for the first TP and
+    # first EB scenario when TREX_PROFILE_TRACE was set; None otherwise.
+    jax_profile: Optional[Dict[str, Any]] = None
     # Joint draw-level sampling uncertainty of the normalized FPP/NFPP. The
     # record is explicit about missing per-scenario evidence errors and never
     # substitutes zero; population/model spread is not part of this estimate.

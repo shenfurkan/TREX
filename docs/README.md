@@ -5,6 +5,27 @@ from something other than a planet orbiting the target star. For a signal you
 have already found and measured, it reports a **false-positive probability
 (FPP)** and a **nearby false-positive probability (NFPP)**.
 
+## What TREX covers
+
+- TREX implements the TRICERATOPS scenario framework (Giacalone et al. 2021)
+  for TESS light curves, with differences listed on the
+  [differences page](differences-from-triceratops.md).
+- It also supports multi-band ground-based transit photometry (the addition of
+  TRICERATOPS+; Gomez Barrientos et al. 2025, AJ 170, 148,
+  DOI 10.3847/1538-3881/ade68b) and high-resolution imaging contrast curves.
+  Contrast curves existed in the original TRICERATOPS; no side-by-side
+  TRICERATOPS+ benchmark has been run.
+- In one comparison on two targets (LHS 3844 b and TOI-1333.01), shared
+  prepared inputs, seed 1729 and 1,000,000 initial draws per scenario, TREX's
+  isolated target-planet effective sample size was 17.7 and 16.5 times that of
+  parallel TRICERATOPS 1.1.0. This is one scenario on two targets, not a speed
+  measurement at matched accuracy.
+- Batched likelihood evaluation can run on NVIDIA GPUs through JAX when the
+  cuda12 extra is installed and a compatible GPU is visible; CPU is the default.
+
+See the [differences page](differences-from-triceratops.md) and the
+[research note](../paper/rnaas/main.pdf).
+
 ## Why this question comes up
 
 TESS records the brightness of stars for weeks at a time. When a planet passes
@@ -65,9 +86,9 @@ depth. The light curve arrives by one of two routes:
 | Folded TESS photometry from one or more sectors | `target.from_tic` or `target.from_scene`, then `calc_probs`, or a version-1 prepared directory | Phase-folded TDB days from transit midpoint | One fixed calibrated `sigma`, shared by every point or supplied per point |
 | Native-time observations in one or more passbands, not folded | `run_observation_vetting`, or `export_observation_input` then a version-2 prepared directory | Native TDB days relative to one shared split-JD reference | Each observation keeps its own band response, exposure quadrature, aperture shares and fixed fractional uncertainty |
 
-Choose the folded route for the ordinary TESS vetting case: it is the route the
-scenario definitions, limb-darkening tables and contrast-curve handling are
-calibrated for. Choose the joint route only when you have independent
+Choose the folded route for the ordinary TESS vetting case: it is the route
+with the packaged TESS limb-darkening table and TESS-band contrast handling.
+Choose the joint route only when you have independent
 observations whose passbands, exposures and apertures you can calibrate per
 dataset; it evaluates the same scenarios but does not fold the data or reuse a
 TESS sky-aperture model.
@@ -176,6 +197,8 @@ If you already know the field and need an interface:
 - [Background population](background-population.md): TRILEGAL and the fallback.
 - [FAQ and troubleshooting](faq.md): failure messages and what to do next.
 - [Glossary](glossary.md): terms used across these pages.
+- [Research note](../paper/rnaas/main.pdf): the two-target effective sample
+  size comparison and its qualifications.
 
 [The documentation index](index.md) lists every page with a one-line
 description. The Fezadan-hosted HTML viewer renders
@@ -206,6 +229,14 @@ definitions TREX uses. TREX computes them with its own estimator, population
 models and scene handling; [Relationship to TRICERATOPS](differences-from-triceratops.md)
 records the source-level differences and the adopted upstream corrections.
 
+The multi-band ground-based transit support follows the addition of
+TRICERATOPS+ (Gomez Barrientos et al. 2025, *AJ* 170, 148,
+<https://doi.org/10.3847/1538-3881/ade68b>); high-resolution imaging contrast
+curves are from the original TRICERATOPS framework. No side-by-side
+TRICERATOPS+ benchmark has been run. The
+[research note](../paper/rnaas/main.pdf) describes the two-target effective
+sample size comparison.
+
 Please cite TREX as described in `CITATION.cff` in the TREX repository, and cite
 the Giacalone et al. paper for the scenario framework. Individual model
 components carry their own references, listed on the page that uses them.
@@ -234,8 +265,9 @@ deferral is a statement about convergence, not a probability of zero.
 ## Runtime
 
 A full-budget synthetic run takes hours on a few CPU cores and tens of minutes
-on a supported GPU. A real target can take longer, and a laptop may be too slow
-for the production budget. Runtime depends on the light curve, the scene,
+to over an hour on a supported GPU. A real target can take longer, and a laptop
+may be too slow for the production budget. Runtime depends on the light curve,
+the scene,
 whether low-ESS scenarios need refinement, and the hardware. The 4,096-draw
 example finishes in minutes; production uses 1,000,000 draws per scenario.
 

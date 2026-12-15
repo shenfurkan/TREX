@@ -417,6 +417,7 @@ def _run_jax_chunks(
     chunk_size_divisor: int,
     chunk_plan: Optional[dict] = None,
     _allocated_devices: Optional[tuple] = None,
+    _executor: Optional[ThreadPoolExecutor] = None,
 ) -> np.ndarray:
     """Disjoint draw slices with one concurrent, work-taking worker per device.
 
@@ -426,6 +427,7 @@ def _run_jax_chunks(
     waiting for a slower peer's static assignment. Different-sized chunks retain
     original draw order; no reduction or scientific model changes here. Explicit
     CPU placement remains authoritative (including the accelerator lease path).
+    A caller-owned executor is reused and left open for later chunks.
     """
     if isinstance(chunk_size_divisor, bool) or not isinstance(chunk_size_divisor, int) or chunk_size_divisor < 1:
         raise ValueError("chunk_size_divisor must be a positive integer")
@@ -440,6 +442,7 @@ def _run_jax_chunks(
             return _models()._run_jax_chunks(
                 n_items, n_points, nsamples, evaluate, chunk_size_divisor, chunk_plan,
                 _allocated_devices=allocated or (_models().jax.devices("cpu")[0],),
+                _executor=_executor,
             )
     devices = _allocated_devices
     if chunk_plan and any(device not in chunk_plan for device in devices):
@@ -458,7 +461,8 @@ def _run_jax_chunks(
     chunks = _planned_chunks(evaluate, devices, n_items, n_points, nsamples, per_device_items,
                              planner, chunk_size_divisor, chunk_plan)
     _execute_chunks(evaluate, devices, chunks, first, n_items, result,
-                    _ChunkReplanner(evaluate, planner, per_device_items, chunk_size_divisor, chunk_plan))
+                    _ChunkReplanner(evaluate, planner, per_device_items, chunk_size_divisor, chunk_plan),
+                    _executor)
     return result
 
 
@@ -573,7 +577,7 @@ def _evaluate_span(evaluate, device, result, start, end, chunk, stop) -> Tuple[i
     return working_chunk, reduced
 
 
-def _execute_chunks(evaluate, devices, chunks, first, n_items, result, replan) -> None:
+def _execute_chunks(evaluate, devices, chunks, first, n_items, result, replan, executor=None) -> None:
     next_start = min(first + sum(chunks), n_items)
     queue_lock = Lock()
     stop = Event()
@@ -604,16 +608,26 @@ def _execute_chunks(evaluate, devices, chunks, first, n_items, result, replan) -
         return
     from contextvars import copy_context
 
-    with ThreadPoolExecutor(max_workers=len(devices)) as pool:
-        futures = []
-        offset = first
-        try:
-            for device, chunk in zip(devices, chunks):
-                if offset < n_items:
-                    futures.append(pool.submit(copy_context().run, worker, device, offset, chunk))
-                offset += chunk
-            for future in futures:
+    pool = ThreadPoolExecutor(max_workers=len(devices)) if executor is None else executor
+    futures = []
+    offset = first
+    try:
+        for device, chunk in zip(devices, chunks):
+            if offset < n_items:
+                futures.append(pool.submit(copy_context().run, worker, device, offset, chunk))
+            offset += chunk
+        for future in futures:
+            future.result()
+    except BaseException:
+        stop.set()
+        for future in futures:
+            future.cancel()
+        for future in futures:
+            try:
                 future.result()
-        except BaseException:
-            stop.set()
-            raise
+            except BaseException:
+                pass
+        raise
+    finally:
+        if executor is None:
+            pool.shutdown(wait=True)

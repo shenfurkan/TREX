@@ -46,7 +46,7 @@ target.from_tic(
 | `policy` | network allowed | `NetworkPolicy` for archive requests |
 | `search_radius_arcsec` | `60.0` | minimum Gaia cone radius; the aperture reach can widen it |
 | `trilegal_population` | `None` | a retained `trilegal_query.json` for this field, reused instead of a new simulation |
-| `contrast_curve`, `contrast_band` | `None` | optional measured TESS-band contrast curve; the band is required with the curve |
+| `contrast_curve`, `contrast_band` | `None` | optional measured contrast curve in TESS or a retained native band; the band is required with the curve |
 | `target_metallicity` | `None` | optional composition record: `source="caller-supplied"`, `quantity` (`[Fe/H]` or `[M/H]`), `value_dex`, `uncertainty_dex`, and a citation or URI |
 | `lamost_response` | `None` | optional original VizieR LAMOST DR4 VOTable to use for the target if composition was not supplied |
 
@@ -343,9 +343,10 @@ star = target.from_tic(
 ```
 
 The curve is validated before any request is written and becomes part of the
-scene request. A resumed acquisition cannot drop or switch it. A non-TESS band
-is refused rather than converted: TREX evaluates companion contrasts in the
-TESS band only, and no verified bandpass conversion is implemented.
+scene request. A resumed acquisition cannot drop or switch it. TREX evaluates
+companion contrasts in the TESS band: a curve in a retained native band is
+converted once to a conservative TESS-equivalent curve, and any other band is
+refused ([Inputs](inputs.md)).
 
 ### 7. Diffuse priors that are not acquired
 

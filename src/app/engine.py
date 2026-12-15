@@ -60,6 +60,7 @@ from trex.evidence.mc_importance import run_mc_importance as _run_mc_importance
 from trex.evidence.mc_importance import validate_state as _validate_mc_importance_state
 from trex.app.doctor import INPUT_ADMISSION, record_engine_execution
 from trex.runtime.logging import host_logger
+from trex.runtime.jax_profile import monte_carlo_profile
 from trex.populations._validation import real_scalar
 from trex.populations.companion_priors import MOE2017_PRIMARY_MASS_MAXIMUM_SOLAR
 from trex.populations.mass_ratio_priors import MOE2017_Q_BREAK_LOW
@@ -586,6 +587,7 @@ def run_trex_vetting(
     scenario_support: dict = {}
     scenario_jax_fallbacks: dict = {}
     scenario_fits: dict = {}
+    jax_profile_summary = None
 
     mass, radius, teff = scene.M_s_Msun, scene.R_s_Rsun, scene.Teff_K
     if scene.target_distribution is not None:
@@ -745,26 +747,28 @@ def run_trex_vetting(
                 escalation_deadline_monotonic, resume=resume_initial_monte_carlo,
             )
         token = _mc_importance_pilot_seed.set(stage_seed if n_draws >= _TREX_DEFAULT_N_DRAWS else None)
-        try:
-            lnZ, _ = calc_target_evidences(
-                **evidence_inputs,
-                n_draws=n_draws,
-                random_seed=random_seed,
-                progress_callback=progress_callback,
-                ldc_provenance=mc_ldc_events,
-                ess_out=scenario_ess,
-                support_state_out=scenario_support,
-                jax_fallback_out=scenario_jax_fallbacks,
-                representative_fit_out=scenario_fits,
-                importance_centres_out=centres,
-                target_source_id=(scene.target_source_id if joint_observations is not None else str(scene.tic_id)),
-                depth_sigma_ppm=depth_sigma_ppm,
-                duration_days=duration_days,
-                duration_sigma_days=duration_sigma_days,
-                **({"initial_mc_recovery": recovery} if recovery is not None else {}),
-            )
-        finally:
-            _mc_importance_pilot_seed.reset(token)
+        with monte_carlo_profile() as mc_profile:
+            try:
+                lnZ, _ = calc_target_evidences(
+                    **evidence_inputs,
+                    n_draws=n_draws,
+                    random_seed=random_seed,
+                    progress_callback=progress_callback,
+                    ldc_provenance=mc_ldc_events,
+                    ess_out=scenario_ess,
+                    support_state_out=scenario_support,
+                    jax_fallback_out=scenario_jax_fallbacks,
+                    representative_fit_out=scenario_fits,
+                    importance_centres_out=centres,
+                    target_source_id=(scene.target_source_id if joint_observations is not None else str(scene.tic_id)),
+                    depth_sigma_ppm=depth_sigma_ppm,
+                    duration_days=duration_days,
+                    duration_sigma_days=duration_sigma_days,
+                    **({"initial_mc_recovery": recovery} if recovery is not None else {}),
+                )
+            finally:
+                _mc_importance_pilot_seed.reset(token)
+        jax_profile_summary = mc_profile.summary if mc_profile is not None else None
         monte_carlo_seconds = _time.monotonic() - monte_carlo_started
         if recovery is not None:
             monte_carlo_seconds += recovery.prior_seconds
@@ -1064,6 +1068,8 @@ def run_trex_vetting(
         _SCENARIO_NAMES.get(index, "N{0}".format(index)): dict(record)
         for index, record in scenario_jax_fallbacks.items()
     }
+    if jax_profile_summary is not None:
+        result.jax_profile = jax_profile_summary
     # The handoff preserves initial Monte Carlo and completed MC-pilot timings.
     # A resumed MC-pilot without a completed outcome still reports this invocation only.
     result.phase_wall_seconds = {

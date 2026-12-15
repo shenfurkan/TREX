@@ -7,12 +7,31 @@ TREX reports, in the order they appear in a run. Each term also appears in the
 If you want the implementation details behind these definitions, read
 [How TREX works](how-trex-works.md) next.
 
+## Implementation scope
+
+TREX implements the TRICERATOPS scenario framework (Giacalone et al. 2021) for
+TESS light curves; the [differences page](differences-from-triceratops.md) lists
+the differences. It also supports multi-band ground-based transit photometry
+(the addition of TRICERATOPS+; Gomez Barrientos et al. 2025, AJ 170, 148,
+DOI 10.3847/1538-3881/ade68b) and high-resolution imaging contrast curves.
+Contrast curves existed in the original TRICERATOPS, and no side-by-side
+TRICERATOPS+ benchmark has been run. In one comparison on two targets
+(LHS 3844 b and TOI-1333.01), shared prepared inputs, seed 1729 and 1,000,000
+initial draws per scenario, TREX's isolated target-planet effective sample
+size was 17.7 and 16.5 times that of parallel TRICERATOPS 1.1.0; this is one
+scenario on two targets, not a speed measurement at matched accuracy. Batched
+likelihood evaluation can run on NVIDIA GPUs through JAX when the cuda12 extra
+is installed and a compatible GPU is visible; CPU is the default. See the
+[research note](../paper/rnaas/main.pdf).
+
 ## 1. Transits, candidates and false positives
 
 A **light curve** is a series of brightness measurements of a star over time.
-TREX expects a **phase-folded** light curve: the measurements stacked on the
-candidate period so that every orbit overlaps, with time measured in days from
-the midpoint of the transit. The out-of-transit flux is normalized to about 1.
+The folded route expects a **phase-folded** light curve: the measurements
+stacked on the candidate period so that every orbit overlaps, with time
+measured in days from the midpoint of the transit. The out-of-transit flux is
+normalized to about 1. The joint-observation route keeps native-time
+observations for one or more bands; see [Prepared runs](prepared-runs.md).
 
 A **transit** is the dip produced when a body passes in front of a star. For a
 planet, the fractional depth of a central transit is approximately
@@ -348,3 +367,5 @@ Three conventions cause avoidable mistakes:
 - [Background population](background-population.md): the TRILEGAL stars behind
   the `D*` and `B*` scenarios.
 - [Glossary](glossary.md): every term in one place.
+- [Research note](../paper/rnaas/main.pdf): the two-target effective sample
+  size comparison and its qualifications.

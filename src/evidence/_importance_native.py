@@ -1,6 +1,33 @@
 """Ordered float64 likelihood execution for native importance refinement."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import numpy as np
+
+
+_ESTIMATION_EXECUTOR = ContextVar("trex_importance_estimation_executor", default=None)
+
+
+@contextmanager
+def native_importance_session(*, accelerated, leased):
+    """Hold one accelerator lease scope and worker executor for a refinement phase."""
+    if not (accelerated and leased):
+        yield 0
+        return
+    from trex.accelerators import _jax_models as models
+    from trex.runtime.accelerator_pool import accelerator_execution_scope
+
+    with accelerator_execution_scope(models._usable_jax_devices()) as devices:
+        if not devices:
+            raise RuntimeError("no accelerator lease was admitted for MC-pilot importance")
+        with ThreadPoolExecutor(max_workers=len(devices)) as executor:
+            token = _ESTIMATION_EXECUTOR.set(executor)
+            try:
+                yield len(devices)
+            finally:
+                _ESTIMATION_EXECUTOR.reset(token)
 
 
 def native_importance_evaluator(*, accelerated):
@@ -41,7 +68,7 @@ def native_importance_evaluator(*, accelerated):
                 result = models._run_jax_chunks(
                     len(evaluator.points), len(evaluator.reference.time), evaluator.reference.nsamples,
                     evaluator, 1, chunk_plan={device: len(evaluator.points) for device in admitted},
-                    _allocated_devices=admitted,
+                    _allocated_devices=admitted, _executor=_ESTIMATION_EXECUTOR.get(),
                 )
                 if evaluator._integrity_failures:
                     if evaluator._numerical_failure is not None:

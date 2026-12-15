@@ -16,6 +16,23 @@ have already found and measured, it reports a **false-positive probability
 Python package. It does not search for transits, and it does not validate or
 confirm planets.
 
+## What TREX is
+
+- TREX implements the TRICERATOPS scenario framework (Giacalone et al. 2021)
+  for TESS light curves, with the differences listed in the
+  [differences page](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/differences-from-triceratops.md).
+- It also supports multi-band ground-based transit photometry (the addition of
+  TRICERATOPS+; Gomez Barrientos et al. 2025), and high-resolution imaging
+  contrast curves. No side-by-side TRICERATOPS+ benchmark has been run.
+- In [one comparison](paper/rnaas/main.pdf) on two targets (LHS 3844 b and
+  TOI-1333.01), using shared prepared inputs, seed 1729 and 1,000,000 initial
+  draws per scenario, TREX's isolated target-planet effective sample size was
+  17.7 and 16.5 times that of parallel TRICERATOPS 1.1.0. This is one scenario
+  on two targets, not a speed measurement at matched accuracy.
+- Batched likelihood evaluation in the evidence calculation can run on NVIDIA
+  GPUs through JAX when the `cuda12` extra is installed and a compatible GPU is
+  visible; CPU is the default.
+
 ## Why this question comes up
 
 TESS records the brightness of stars for weeks at a time. When a planet passes
@@ -147,8 +164,8 @@ as an exit code. AstroImageJ tables are read first with
 [Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/prepared-runs.md).
 
 With 1,000,000 draws per scenario, a run takes hours on a few CPU cores and
-tens of minutes on a supported GPU; a crowded field takes longer. These are
-expectations, not a benchmark.
+can take from tens of minutes to over an hour on a supported GPU; a crowded
+field takes longer. These are expectations, not a benchmark.
 
 ## Reading the result
 
@@ -177,6 +194,7 @@ expectations, not a benchmark.
 - [Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/outputs.md)
 - [FAQ and troubleshooting](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/faq.md)
 - [Relationship to TRICERATOPS](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/differences-from-triceratops.md)
+- [Research note](paper/rnaas/main.pdf)
 - [Full documentation index](https://github.com/shenfurkan/TREX/blob/v1.0.3/docs/index.md)
 
 ## Help, credits and licence

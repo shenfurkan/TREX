@@ -2,6 +2,23 @@
 
 > TREX 1.0.3 estimates conditional false-positive probabilities for TESS
 > transit signals. It does not validate or confirm planets.
+>
+> TREX implements the TRICERATOPS scenario framework (Giacalone et al. 2021)
+> for TESS light curves, with differences listed on the differences page
+> (differences-from-triceratops.md). It also supports multi-band ground-based
+> transit photometry (the addition of TRICERATOPS+; Gomez Barrientos et al.
+> 2025, AJ 170, 148, DOI 10.3847/1538-3881/ade68b) and high-resolution imaging
+> contrast curves; contrast curves existed in the original TRICERATOPS, and no
+> side-by-side TRICERATOPS+ benchmark has been run.
+>
+> In one comparison on two targets (LHS 3844 b and TOI-1333.01), shared
+> prepared inputs, seed 1729 and 1,000,000 initial draws per scenario, TREX's
+> isolated target-planet effective sample size was 17.7 and 16.5 times that of
+> parallel TRICERATOPS 1.1.0. This is one scenario on two targets, not a speed
+> measurement at matched accuracy.
+>
+> Batched likelihood evaluation can run on NVIDIA GPUs through JAX when the
+> cuda12 extra is installed and a compatible GPU is visible; CPU is the default.
 
 Resolve these links relative to this file to stay on the same release.
 
@@ -23,6 +40,7 @@ Resolve these links relative to this file to stay on the same release.
 - [Concepts](concepts.md): transits, false positives, scenarios, FPP/NFPP and ESS
 - [How TREX works](how-trex-works.md): priors, forward model, evidence and limits
 - [Relationship to TRICERATOPS](differences-from-triceratops.md): provenance and source-level differences
+- [Research note](../paper/rnaas/main.pdf): two-target effective sample size comparison and its qualifications
 
 ## Measurement records
 

@@ -798,7 +798,10 @@ class target:
                 phase_wall_seconds=result.phase_wall_seconds,
                 nested_evidence_escalation=result.nested_evidence_escalation,
                 supplemental_nested_evidence=result.supplemental_nested_evidence,
-                jax_batch_fallbacks=result.jax_batch_fallbacks, diagnostics=result.diagnostics,
+                jax_batch_fallbacks=result.jax_batch_fallbacks,
+                **({"jax_profile": result.jax_profile}
+                   if getattr(result, "jax_profile", None) is not None else {}),
+                diagnostics=result.diagnostics,
                 limb_darkening_grid=summarize_ldc_grid_provenance((self.calculation_provenance or {}).get("limb_darkening", [])),
                 calculation_provenance=self.calculation_provenance,
             ), "summary.json"

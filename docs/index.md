@@ -4,6 +4,21 @@ TREX `1.0.3`. TREX estimates conditional false-positive probabilities for
 TESS transit signals using the scenario framework of Giacalone et al. (2021).
 It does not validate or confirm planets.
 
+TREX implements the TRICERATOPS scenario framework (Giacalone et al. 2021) for
+TESS light curves, with differences listed on the
+[differences page](differences-from-triceratops.md). It also supports
+multi-band ground-based transit photometry (the addition of TRICERATOPS+;
+Gomez Barrientos et al. 2025, AJ 170, 148, DOI 10.3847/1538-3881/ade68b) and
+high-resolution imaging contrast curves; contrast curves existed in the
+original TRICERATOPS, and no side-by-side TRICERATOPS+ benchmark has been run.
+In one comparison on two targets (LHS 3844 b and TOI-1333.01), shared prepared
+inputs, seed 1729 and 1,000,000 initial draws per scenario, TREX's isolated
+target-planet effective sample size was 17.7 and 16.5 times that of parallel
+TRICERATOPS 1.1.0; this is one scenario on two targets, not a speed measurement
+at matched accuracy. Batched likelihood evaluation can run on NVIDIA GPUs
+through JAX when the cuda12 extra is installed and a compatible GPU is visible;
+CPU is the default. See the [research note](../paper/rnaas/main.pdf).
+
 Start with installation and the offline tutorial. For a measured signal,
 use the TIC route to acquire a scene, or the prepared-run route if you already
 have calibrated inputs. The output guide explains the result files.
@@ -39,6 +54,7 @@ have calibrated inputs. The output guide explains the result files.
 | [Glossary](glossary.md) | Every term and threshold in one place |
 | [FAQ and troubleshooting](faq.md) | Common questions, error messages and what to check |
 | [Relationship to TRICERATOPS](differences-from-triceratops.md) | Source-level differences and the adopted corrections, for provenance |
+| [Research note](../paper/rnaas/main.pdf) | Two-target effective sample size comparison against TRICERATOPS 1.1.0, with its qualifications |
 
 ## Measurement records
 

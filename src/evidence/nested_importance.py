@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 from threading import Thread
 from time import monotonic as _monotonic
@@ -16,7 +17,7 @@ from trex.foundation.errors import NumericalLikelihoodError
 from trex.runtime.hardware import resolve_n_jobs
 from trex.runtime.logging import collect_worker_warnings, start_worker_warning_spool, worker_warning_report
 from trex.evidence._importance_checkpoint import ImportanceCheckpoint
-from trex.evidence._importance_native import native_importance_evaluator
+from trex.evidence._importance_native import native_importance_evaluator, native_importance_session
 from trex.evidence.nested_checkpoint import checkpoint_context as _checkpoint_context
 from trex.evidence.nested_checkpoint import checkpoint_identity as _checkpoint_identity
 from trex.evidence.nested_controls import (
@@ -34,6 +35,8 @@ from trex.evidence.nested_sampling import _cached_importance_block, _worker_pool
 _PROPOSAL_KERNEL_MIXTURE = "kernel-mixture"
 _PROPOSAL_PROBIT_GAUSSIAN = "probit-gaussian"
 _PROPOSAL_CHOICES = (_PROPOSAL_KERNEL_MIXTURE, _PROPOSAL_PROBIT_GAUSSIAN)
+# Fill the capacity-adaptive block pipeline inside each leased estimation call.
+_ESTIMATION_BLOCKS_PER_DEVICE = 128
 
 
 def _validate_proposal(proposal):
@@ -564,12 +567,13 @@ def _run_importance_sampler(
                 else:
                     adaptive_batch.points = points
                 return evaluate_native_batch(adaptive_batch)
-            samples, weights, adaptation = _adapt_proposal(
-                samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
-                proposal=proposal,
-            )
-            if adaptive_batch is not None:
-                adaptation_provenance = adaptive_batch.provenance()
+            with native_importance_session(accelerated=accelerated, leased=stage_identity is not None):
+                samples, weights, adaptation = _adapt_proposal(
+                    samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
+                    proposal=proposal,
+                )
+                if adaptive_batch is not None:
+                    adaptation_provenance = adaptive_batch.provenance()
         else:
             # No native scenario callback: the identical proposal is shaped by
             # the float64 scalar unit-cube integrand the scenario declares.
@@ -629,28 +633,36 @@ def _run_importance_sampler(
             if stage_identity is not None:
                 execution["stage_device_pilots"] = list(pilots.values())
         else:
-            # Keep the actual device-admission/pilot/lease scheduler in each
-            # recovery wave; never call a bare callback on an unleased device.
+            # Keep the actual device-admission/pilot/lease scheduler over the
+            # recovery waves; never call a bare callback on an unleased device.
             evaluate = NativeUnitCubeBatch(native, draws[inside])
-            group = max(_IMPORTANCE_EVALUATION_CHUNK, evaluate.block)
-            session_index = len(executions)
-            for start in range(completed, inside.size, group):
-                end = min(start + group, inside.size)
-                started = _perf_counter()
-                part = evaluate_native_batch(evaluate, slice(start, end), leased=stage_identity is not None)
-                timings["likelihood_seconds"] += _perf_counter() - started
-                log_l_parts.append(part)
-                record = evaluate.provenance()
-                if not accelerated:
-                    record["backend"] = "jax-native-cpu"
-                if stage_identity is not None:
-                    record["stage_device_pilots"] = list(pilots.values())
-                record["logical_likelihood_calls"] = end - completed
-                if len(executions) == session_index:
-                    executions.append(record)
-                else:
-                    executions[session_index] = record
-                checkpoint.retain_estimation(log_l_parts, inside.size)
+            session = (native_importance_session(accelerated=accelerated, leased=stage_identity is not None)
+                       if completed < inside.size else nullcontext(0))
+            with session as active_devices:
+                # A leased pipeline group spans enough blocks per device for the
+                # capacity-adaptive pipeline to overlap launches; checkpoint saves
+                # still advance only at completed ordered prefixes.
+                group = max(_IMPORTANCE_EVALUATION_CHUNK, evaluate.block)
+                if active_devices:
+                    group = max(group, evaluate.block * _ESTIMATION_BLOCKS_PER_DEVICE * active_devices)
+                session_index = len(executions)
+                for start in range(completed, inside.size, group):
+                    end = min(start + group, inside.size)
+                    started = _perf_counter()
+                    part = evaluate_native_batch(evaluate, slice(start, end), leased=stage_identity is not None)
+                    timings["likelihood_seconds"] += _perf_counter() - started
+                    log_l_parts.append(part)
+                    record = evaluate.provenance()
+                    if not accelerated:
+                        record["backend"] = "jax-native-cpu"
+                    if stage_identity is not None:
+                        record["stage_device_pilots"] = list(pilots.values())
+                    record["logical_likelihood_calls"] = end - completed
+                    if len(executions) == session_index:
+                        executions.append(record)
+                    else:
+                        executions[session_index] = record
+                    checkpoint.retain_estimation(log_l_parts, inside.size)
             log_l = np.concatenate(log_l_parts) if log_l_parts else np.empty(0, dtype=float)
             execution = {"backend": "jax-native-cpu" if not accelerated else "jax-native-unit-cube",
                          "logical_likelihood_calls": int(inside.size),

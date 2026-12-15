@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from trex.runtime.logging import host_logger
+from trex.runtime.jax_profile import jax_profile_scenario
 import contextvars
 import math
 import traceback
@@ -773,86 +774,87 @@ def _scenario_stages(
             options["secondary_angular_profile"] = second.angular_profile
         return {**options, **noise_options}
 
-    if np.any(transit_mask):
-        evaluated = False
-        if jax_call is not None:
-            try:
-                values = jax_call()
-                if not screening:
-                    record_numerical_failure(idx_fast, values, "jax")
-                else:
-                    def full_grid(draws):
-                        call = likelihood_call(slice(None), idx_fast[draws])
-                        full = _retry_jax_batch(batch, *call.args, **call.keywords)
-                        record_numerical_failure(idx_fast[draws], full, "jax-full-grid")
-                        return full
+    with jax_profile_scenario(ldc_scenario, is_EB):
+        if np.any(transit_mask):
+            evaluated = False
+            if jax_call is not None:
+                try:
+                    values = jax_call()
+                    if not screening:
+                        record_numerical_failure(idx_fast, values, "jax")
+                    else:
+                        def full_grid(draws):
+                            call = likelihood_call(slice(None), idx_fast[draws])
+                            full = _retry_jax_batch(batch, *call.args, **call.keywords)
+                            record_numerical_failure(idx_fast[draws], full, "jax-full-grid")
+                            return full
 
-                    fast_log_weight = log_weight[idx_fast]
-                    values = _screened_lnL(values, fast_log_weight, full_grid)
-                    if capture_pilot and ess_out is not None and not np.any(numerical_failures[idx_fast]):
-                        skipped = np.flatnonzero(np.isneginf(values))
-                        # The evidence cutoff bounds weights at power one only; pilot
-                        # tempering can restore their influence. A scalar tail can
-                        # lower ESS, so complete the grid before testing combined ESS.
-                        if skipped.size and (idx_reference.size
-                                             or _log_weight_ess(values + fast_log_weight)
-                                             < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE):
-                            values[skipped] = full_grid(skipped)
-                lnL[idx_fast] = values
-                evaluated = True
-            except (MemoryError, OSError, RuntimeError) as exc:
-                # Re-evaluate the original draws when the device fails during either grid.
+                        fast_log_weight = log_weight[idx_fast]
+                        values = _screened_lnL(values, fast_log_weight, full_grid)
+                        if capture_pilot and ess_out is not None and not np.any(numerical_failures[idx_fast]):
+                            skipped = np.flatnonzero(np.isneginf(values))
+                            # The evidence cutoff bounds weights at power one only; pilot
+                            # tempering can restore their influence. A scalar tail can
+                            # lower ESS, so complete the grid before testing combined ESS.
+                            if skipped.size and (idx_reference.size
+                                                 or _log_weight_ess(values + fast_log_weight)
+                                                 < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE):
+                                values[skipped] = full_grid(skipped)
+                    lnL[idx_fast] = values
+                    evaluated = True
+                except (MemoryError, OSError, RuntimeError) as exc:
+                    # Re-evaluate the original draws when the device fails during either grid.
+                    kind = "EB" if is_EB else "TP"
+                    _warn_jax_batch_fallback(kind, exc)
+                    _record_jax_batch_fallback(jax_fallback_out, kind, idx_fast.size, exc)
+            for i in (idx_reference if evaluated else idx):
+                a_cm_val = float(a_cm[i]) if isinstance(a_cm, np.ndarray) else float(a_cm)
                 kind = "EB" if is_EB else "TP"
-                _warn_jax_batch_fallback(kind, exc)
-                _record_jax_batch_fallback(jax_fallback_out, kind, idx_fast.size, exc)
-        for i in (idx_reference if evaluated else idx):
-            a_cm_val = float(a_cm[i]) if isinstance(a_cm, np.ndarray) else float(a_cm)
-            kind = "EB" if is_EB else "TP"
-            error = None
-            try:
-                if joint_observations is not None:
-                    def take(value, index=i):
-                        return None if value is None else float(np.broadcast_to(value, (n_draws,))[index])
+                error = None
+                try:
+                    if joint_observations is not None:
+                        def take(value, index=i):
+                            return None if value is None else float(np.broadcast_to(value, (n_draws,))[index])
 
-                    if (bound_companion is not None or background_star is not None) and not dataset_dilutions:
-                        raise TrexEvidenceUnavailableError("joint population did not retain per-dataset dilution")
-                    value, diagnostics = joint_observations.evaluate(
-                        host_mass=float(M_host_arr[i]), host_radius=float(R_host[i]),
-                        host_teff=take(host_teff_k), host_metallicity=take(host_metallicity),
-                        host_av=take(host_av_mag), period_days=eff_period, inc_deg=float(inc[i]),
-                        a_cm=a_cm_val, ecc=float(ecc[i]), argp_deg=float(w[i]),
-                        planet_radius=None if is_EB else float(R_p[i]),
-                        secondary_mass=float(M_EB[i]) if is_EB else None,
-                        secondary_radius=float(R_EB[i]) if is_EB else None,
-                        secondary_teff=(float(stellar_relations(np.array([M_EB[i]]))[1][0])
-                                        if is_EB else None),
+                        if (bound_companion is not None or background_star is not None) and not dataset_dilutions:
+                            raise TrexEvidenceUnavailableError("joint population did not retain per-dataset dilution")
+                        value, diagnostics = joint_observations.evaluate(
+                            host_mass=float(M_host_arr[i]), host_radius=float(R_host[i]),
+                            host_teff=take(host_teff_k), host_metallicity=take(host_metallicity),
+                            host_av=take(host_av_mag), period_days=eff_period, inc_deg=float(inc[i]),
+                            a_cm=a_cm_val, ecc=float(ecc[i]), argp_deg=float(w[i]),
+                            planet_radius=None if is_EB else float(R_p[i]),
+                            secondary_mass=float(M_EB[i]) if is_EB else None,
+                            secondary_radius=float(R_EB[i]) if is_EB else None,
+                            secondary_teff=(float(stellar_relations(np.array([M_EB[i]]))[1][0])
+                                            if is_EB else None),
+                            companion_is_host=companion_is_host,
+                            return_diagnostics=True,
+                            dataset_dilutions=({key: take(value) for key, value in dataset_dilutions[0].items()}
+                                               if dataset_dilutions else None))
+                        lnL[i] = value
+                        if joint_best is None or value > joint_best[0]:
+                            joint_best = (value, diagnostics)
+                        record_numerical_failure([i], [lnL[i]], f"joint-scalar-{kind}")
+                        continue
+                    occultor_args = ((float(R_EB[i]), None) if is_EB else (float(R_p[i]),))
+                    lnL[i] = (lnL_EB if is_EB else lnL_TP)(
+                        time, flux, sigma, *occultor_args,
+                        eff_period, float(inc[i]), a_cm_val,
+                        float(R_host[i]), float(host_u1[i]), float(host_u2[i]), exptime_days,
+                        ecc=float(ecc[i]), argp_deg=float(w[i]),
+                        companion_fluxratio=float(companion_fluxratio[i]),
                         companion_is_host=companion_is_host,
-                        return_diagnostics=True,
-                        dataset_dilutions=({key: take(value) for key, value in dataset_dilutions[0].items()}
-                                           if dataset_dilutions else None))
-                    lnL[i] = value
-                    if joint_best is None or value > joint_best[0]:
-                        joint_best = (value, diagnostics)
-                    record_numerical_failure([i], [lnL[i]], f"joint-scalar-{kind}")
-                    continue
-                occultor_args = ((float(R_EB[i]), None) if is_EB else (float(R_p[i]),))
-                lnL[i] = (lnL_EB if is_EB else lnL_TP)(
-                    time, flux, sigma, *occultor_args,
-                    eff_period, float(inc[i]), a_cm_val,
-                    float(R_host[i]), float(host_u1[i]), float(host_u2[i]), exptime_days,
-                    ecc=float(ecc[i]), argp_deg=float(w[i]),
-                    companion_fluxratio=float(companion_fluxratio[i]),
-                    companion_is_host=companion_is_host,
-                    nsamples=nsamples,
-                    bin_integration_days=bin_integration_days,
-                    **(dict(u1_EB=float(eb_u1[i]), u2_EB=float(eb_u2[i]),
-                            secondary_to_host_flux_ratio=float(secondary_to_host_ratio[i])) if is_EB else {}),
-                    **angular_options(i),
-                )
-            except NumericalLikelihoodError as exc:
-                error = exc
-                lnL[i] = np.nan
-            record_numerical_failure([i], [lnL[i]], f"scalar-{kind}", error)
+                        nsamples=nsamples,
+                        bin_integration_days=bin_integration_days,
+                        **(dict(u1_EB=float(eb_u1[i]), u2_EB=float(eb_u2[i]),
+                                secondary_to_host_flux_ratio=float(secondary_to_host_ratio[i])) if is_EB else {}),
+                        **angular_options(i),
+                    )
+                except NumericalLikelihoodError as exc:
+                    error = exc
+                    lnL[i] = np.nan
+                record_numerical_failure([i], [lnL[i]], f"scalar-{kind}", error)
 
     # Evidence = log(mean_i(exp(lnL_i + lnprior_i))). The companion occurrence
     # prior varies draw by draw for the unresolved-companion scenarios, so it

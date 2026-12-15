@@ -451,8 +451,9 @@ posteriors. Do not use them for atmosphere models or limb darkening.
 | `population_atmosphere_demand(...)` | `trex.stellar_light.support` | Plan the atmosphere cells a population will request |
 | `UnsupportedAtmosphereError` | `trex.stellar_light.interpolation` | The requested atmosphere is unavailable, which is not zero probability |
 
-A non-TESS contrast band is refused rather than converted; no verified bandpass
-conversion is implemented. Physical light requires the target's own `A_V` and
+A contrast curve in a retained native band is converted once to a conservative
+TESS-equivalent curve (`trex.stellar_light.contrast_bands`); any other band is
+refused rather than converted. Physical light requires the target's own `A_V` and
 does not fall back to a solar analog.
 
 ## `trex.accelerators` and `trex.runtime`
