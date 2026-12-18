@@ -37,13 +37,14 @@ from trex.evidence.evidence_escalation_calls import (
     NestedEvidenceUnavailableError,
 )
 from trex.evidence.evidence_escalation_policy import (
-    _IMPORTANCE_AGREEMENT_SIGMA,
     _MAXIMUM_ENSEMBLE_STANDARD_ERROR_NATS,
+    _blackjax_accepts_stated_error,
     _ensemble_summary,
     _format_nats,
     _importance_refusal,
     _is_unresolved_nested_run,
     _nested_likelihood_call_cap,
+    _scenario_record,
     residual_could_flip_decision,
 )
 from trex.evidence.marginal_likelihoods import (
@@ -53,7 +54,12 @@ from trex.evidence.marginal_likelihoods import (
 )
 from trex.evidence.mc_target import N_TARGET_SCENARIOS
 from trex.evidence.nested_checkpoint import NestedCheckpointPaused
-from trex.evidence.nested_controls import _DEFAULT_EVIDENCE_TOLERANCE, _selected_nested_estimator
+from trex.evidence.nested_controls import (
+    _DEFAULT_EVIDENCE_TOLERANCE,
+    _accelerator_nested_estimator_available,
+    _nested_estimator_requested,
+    _selected_nested_estimator,
+)
 
 
 def _record_numerical_failure(outcome, name, exc):
@@ -125,6 +131,11 @@ def run_nested_escalation(
     Log evidences and errors are in nats; probabilities are dimensionless.
     This is integration-policy orchestration, not a new physical model, and
     never changes the owning diagnostic's ``claim_eligible: false`` invariant.
+
+    On an admitted accelerator, an unset ``TREX_NESTED_ESTIMATOR`` first runs
+    the calibrated BlackJAX route; a resolved result whose stated uncertainty
+    meets the 0.1-nat bar is accepted directly, otherwise dynesty runs with
+    the configured workers. An explicit environment selection is honoured.
 
     ``n_live_points`` is an optional explicit live count; BlackJAX uses its
     calibrated 3,200 default when it is omitted and refuses a lower value.
@@ -241,6 +252,12 @@ def run_nested_escalation(
         **({"stellar_light": stellar_light} if stellar_light is not None else {}),
         **({"joint_observations": joint_observations} if joint_observations is not None else {}),
     )
+    requested_estimator = _nested_estimator_requested()
+    auto_gpu = (requested_estimator is None and n_live_points is None
+                and baseline is None and target_distribution is None
+                and joint_observations is None
+                and _accelerator_nested_estimator_available())
+    fallback_estimator = "dynesty" if auto_gpu else None
     attempted = 0
     for index in ordered:
         plan = plans.get(index)
@@ -265,30 +282,51 @@ def run_nested_escalation(
         outcome["attempted_scenarios"].append(name)
         scenario_seed = seeds[index * _ENSEMBLE_RUNS]
         started = _time.monotonic()
-        try:
-            first = _nested_call(
-                plan, **call_inputs, random_seed=scenario_seed, n_live_points=n_live_points,
-            )
-        except NestedCheckpointPaused:
-            raise
-        except NumericalLikelihoodError as exc:
-            _record_numerical_failure(outcome, name, exc)
-            host_logger("trex").warning("TREX nested escalation of %s failed: %s: %s",
-                                       name, type(exc).__name__, exc,
-                                       extra={"event": "trex.nested.failed", "scenario": name})
-            _record_unmet(outcome, name, "{0}: {1}".format(type(exc).__name__, exc))
-            continue
-        except NestedEvidenceUnavailableError as exc:
-            _record_unmet(outcome, name, str(exc))
-            continue
-        except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
-            # An unavailable integrator defers this scenario; checkpoint and write errors must escape.
-            _record_numerical_failure(outcome, name, exc)
-            host_logger("trex").warning("TREX nested escalation of %s failed: %s: %s",
-                                       name, type(exc).__name__, exc, exc_info=exc,
-                                       extra={"event": "trex.nested.failed", "scenario": name})
-            _record_unmet(outcome, name, "{0}: {1}".format(type(exc).__name__, exc))
-            continue
+        first = None
+        if auto_gpu:
+            try:
+                candidate = _nested_call(
+                    plan, **call_inputs, random_seed=scenario_seed, n_live_points=n_live_points,
+                    estimator="blackjax", checkpoint_suffix="nested-gpu",
+                )
+            except NestedCheckpointPaused:
+                raise
+            except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
+                host_logger("trex").warning(
+                    "TREX GPU nested escalation of %s fell back to dynesty: %s: %s",
+                    name, type(exc).__name__, exc,
+                    extra={"event": "trex.nested.fallback", "scenario": name})
+            else:
+                if (not _is_unresolved_nested_run(candidate)
+                        and math.isfinite(candidate.log_evidence)
+                        and _blackjax_accepts_stated_error(candidate)):
+                    first = candidate
+        if first is None:
+            try:
+                first = _nested_call(
+                    plan, **call_inputs, random_seed=scenario_seed, n_live_points=n_live_points,
+                    **({"estimator": fallback_estimator} if fallback_estimator else {}),
+                )
+            except NestedCheckpointPaused:
+                raise
+            except NumericalLikelihoodError as exc:
+                _record_numerical_failure(outcome, name, exc)
+                host_logger("trex").warning("TREX nested escalation of %s failed: %s: %s",
+                                           name, type(exc).__name__, exc,
+                                           extra={"event": "trex.nested.failed", "scenario": name})
+                _record_unmet(outcome, name, "{0}: {1}".format(type(exc).__name__, exc))
+                continue
+            except NestedEvidenceUnavailableError as exc:
+                _record_unmet(outcome, name, str(exc))
+                continue
+            except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
+                # An unavailable integrator defers this scenario; checkpoint and write errors must escape.
+                _record_numerical_failure(outcome, name, exc)
+                host_logger("trex").warning("TREX nested escalation of %s failed: %s: %s",
+                                           name, type(exc).__name__, exc, exc_info=exc,
+                                           extra={"event": "trex.nested.failed", "scenario": name})
+                _record_unmet(outcome, name, "{0}: {1}".format(type(exc).__name__, exc))
+                continue
         first_cap = _nested_likelihood_call_cap(first)
         if _is_unresolved_nested_run(first):
             if first.stopped_short or first.budget_exhausted or (
@@ -351,7 +389,9 @@ def run_nested_escalation(
         ensemble_sem = float("nan")
         mean_evidence = first.log_evidence
         acceptance = "single-run-below-bound"
-        if single_run_probability_bound > (
+        if _blackjax_accepts_stated_error(first):
+            acceptance = "blackjax-stated-error"
+        elif single_run_probability_bound > (
             MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY * _BOUND_ACCEPTANCE_FRACTION
         ):
             acceptance = "ensemble"
@@ -475,102 +515,18 @@ def run_nested_escalation(
                 )
             calibrated = bool(calibrated)
         selected_light = plan.get("stellar_light") or stellar_light
-        total_calls = sum(int(run.n_likelihood_calls) for run in nested_runs)
-        total_monitored = sum(int(run.monitored_likelihood_calls) for run in nested_runs)
-        if refined is not None:
-            total_calls += int(refined.n_likelihood_calls)
-            total_monitored += int(refined.n_likelihood_calls)
-        total_iterations = sum(int(run.n_iterations) for run in nested_runs)
-        outcome["records"][name] = {
-            **({"stellar_light": selected_light.model_configuration()} if selected_light is not None else {}),
-            "scenario": name,
-            "index": index,
-            "kind": plan["kind"],
-            "use_2xP": bool(plan["use_2xP"]),
-            "proposal_support": (
-                dict(support_state[index])
-                if isinstance(support_state.get(index), Mapping)
-                else None
-            ),
-            "estimator": "nested-sampling" if refined is None else refined.estimator,
-            "acceptance": acceptance,
-            "log_evidence": float(
-                refined.log_evidence
-                if refined is not None
-                else mean_evidence if acceptance == "ensemble" else first.log_evidence
-            ),
-            "importance_sampling": (
-                None
-                if refined is None
-                else {
-                    "log_evidence": float(refined.log_evidence),
-                    "log_evidence_error_nats": float(refined.log_evidence_error),
-                    "n_draws": int(refined.n_draws),
-                    "n_likelihood_calls": int(refined.n_likelihood_calls),
-                    "effective_sample_size": float(refined.effective_sample_size),
-                    "maximum_weight_share": float(refined.maximum_weight_share),
-                    "n_centres": int(refined.n_centres),
-                    "defensive_fraction": float(refined.defensive_fraction),
-                    "random_seed": int(refined.random_seed),
-                    "execution_provenance": getattr(refined, "execution_provenance", None),
-                    "agreement_standard_errors": _IMPORTANCE_AGREEMENT_SIGMA,
-                }
-            ),
-            "log_evidence_values": [float(value) for value in evidence_values],
-            "ensemble_standard_error_nats": (
-                None if not math.isfinite(ensemble_sem) else float(ensemble_sem)
-            ),
-            "substituted_probability": None,
-            "single_run_probability_upper_bound": (
-                single_run_probability_bound
-                if acceptance == "single-run-below-bound"
-                else None
-            ),
-            "seeds": [
-                int(seeds[index * _ENSEMBLE_RUNS + k])
-                for k in range(len(evidence_values))
-            ],
-            "n_live_points": int(first.n_live_points),
-            "max_likelihood_calls": first_cap,
-            # None marks a non-BlackJAX estimator; this marker describes that route.
-            "calibrated_configuration": calibrated,
-            "n_likelihood_calls": total_calls,
-            "n_iterations": total_iterations,
-            "sampler": first.sampler,
-            "sampler_version": first.sampler_version,
-            "reported_log_evidence_error_nats": float(
-                refined.log_evidence_error if refined is not None
-                else ensemble_sem if acceptance == "ensemble" else first.log_evidence_error),
-            "runs": [
-                {
-                    "random_seed": int(run.random_seed),
-                    "log_evidence": float(run.log_evidence),
-                    "reported_log_evidence_error_nats": float(run.log_evidence_error),
-                    "n_live_points": int(run.n_live_points),
-                    "n_likelihood_calls": int(run.n_likelihood_calls),
-                    "n_iterations": int(run.n_iterations),
-                    "sampler": run.sampler,
-                    "sampler_version": run.sampler_version,
-                    "stopped_short": bool(run.stopped_short),
-                    "monitored_likelihood_calls": int(run.monitored_likelihood_calls),
-                    "budget_exhausted": bool(run.budget_exhausted),
-                    "stopped_on_evidence_tolerance": bool(
-                        run.stopped_on_evidence_tolerance
-                    ),
-                    "stop_reason": str(run.stop_reason),
-                    "base_run_delta_logz": (
-                        float(run.base_run_delta_logz)
-                        if math.isfinite(run.base_run_delta_logz)
-                        else None
-                    ),
-                }
-                for run in nested_runs
-            ],
-            "total_n_likelihood_calls": total_calls,
-            "total_monitored_likelihood_calls": total_monitored,
-            "total_n_iterations": total_iterations,
-            "wall_seconds": _time.monotonic() - started,
-        }
+        outcome["records"][name] = _scenario_record(
+            name=name, index=index, plan=plan, support_state=support_state,
+            acceptance=acceptance, first=first, refined=refined, nested_runs=nested_runs,
+            evidence_values=evidence_values,
+            single_run_probability_bound=single_run_probability_bound,
+            ensemble_sem=ensemble_sem, mean_evidence=mean_evidence, first_cap=first_cap,
+            calibrated=calibrated,
+            seeds=seeds[index * _ENSEMBLE_RUNS:index * _ENSEMBLE_RUNS + len(evidence_values)],
+            wall_seconds=_time.monotonic() - started,
+            stellar_light_configuration=(
+                selected_light.model_configuration() if selected_light is not None else None),
+        )
         post_probs, _ = _normalize_probabilities(_period_weighted_evidences(substituted, period_days))
         if unconverged_probability_mass(
             post_probs, remaining, substituted

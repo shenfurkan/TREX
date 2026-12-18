@@ -37,9 +37,9 @@ time offset (exposure or phase-bin quadrature node) applied to an observation
 and extends each window half-width by ``2 pi max_offset_days / P``, so a
 sample is kept when a neighbouring exposure can reduce the observed flux.
 
-All arithmetic is float64 JAX, angles are degrees, times are TDB days, and
-radii are in units of the occulted body's radius (``radius_ratio`` is the
-occultor radius in those units).
+All arithmetic is JAX in the inputs' common floating dtype, angles are
+degrees, times are TDB days, and radii are in units of the occulted body's
+radius (``radius_ratio`` is the occultor radius in those units).
 """
 
 from __future__ import annotations
@@ -109,8 +109,11 @@ def contact_windows(ecc, argp_deg, a_rs, radius_ratio, period_days, max_offset_d
     finite sample on invalid geometry. The separate caller validity flags
     remain responsible for NaN/+inf failures.
     """
-    values = tuple(jnp.asarray(value, dtype=jnp.float64) for value in
-                   (ecc, argp_deg, a_rs, radius_ratio, period_days, max_offset_days))
+    raw = (ecc, argp_deg, a_rs, radius_ratio, period_days, max_offset_days)
+    dtype = jnp.result_type(*raw)
+    if not jnp.issubdtype(dtype, jnp.floating):
+        dtype = jnp.float64
+    values = tuple(jnp.asarray(value, dtype=dtype) for value in raw)
     ecc, argp_deg, a_rs, radius_ratio, period_days, max_offset_days = values
     finite = jnp.isfinite(values[0])
     for value in values[1:]:

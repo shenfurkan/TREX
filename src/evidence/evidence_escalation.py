@@ -18,6 +18,12 @@ Scope and boundaries
 * Escalation is attempted only at or above the registered production draw
   budget (``run_trex_vetting`` passes it as ``escalation_budget_floor``).
   Smaller test budgets defer if convergence is unmet.
+* Where an admitted accelerator can host the native estimator and no explicit
+  ``TREX_NESTED_ESTIMATOR`` is set, the first escalation attempt uses the
+  calibrated BlackJAX GPU route. A resolved result whose stated error meets the
+  0.1-nat bar is accepted; any refusal, invalid configuration or wider stated
+  error falls back to dynesty with the caller's worker count. An explicit
+  environment selection is honoured unchanged.
 * Eligibility follows the available scenario integrators, not the proposal
   support label. Missing inputs remain unresolved. Accepted records retain
   the support classification as diagnostic provenance.

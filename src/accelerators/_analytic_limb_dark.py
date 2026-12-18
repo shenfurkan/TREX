@@ -47,11 +47,15 @@ def _cel_with_steps(kc, p, a, b, n_steps: int):
     steps. ``n_steps`` stays as the termination bound for an input the budget
     itself cannot resolve.
     """
-    dtype = jnp.float64
-    kc = jnp.asarray(kc, dtype=dtype)
-    p = jnp.asarray(p, dtype=dtype)
-    a = jnp.asarray(a, dtype=dtype)
-    b = jnp.asarray(b, dtype=dtype)
+    values = tuple(jnp.asarray(value) for value in (kc, p, a, b))
+    dtype = jnp.result_type(*values)
+    if not jnp.issubdtype(dtype, jnp.floating):
+        dtype = jnp.float64
+    kc, p, a, b = (jnp.asarray(value, dtype=dtype) for value in values)
+    relative_gap = (
+        _CEL_RELATIVE_GAP if dtype == jnp.float64
+        else 8.0 * float(jnp.finfo(dtype).eps)
+    )
 
     # The p <= 0 Cauchy-principal-value branch of Bulirsch's algorithm is not
     # implemented, so p == 0 (logarithmic singularity) and every non-finite or
@@ -76,7 +80,7 @@ def _cel_with_steps(kc, p, a, b, n_steps: int):
         scale = ratio + scale
         previous_mean = arithmetic
         arithmetic = modulus + arithmetic
-        converged = jnp.abs(1.0 - modulus / previous_mean) <= _CEL_RELATIVE_GAP
+        converged = jnp.abs(1.0 - modulus / previous_mean) <= relative_gap
         candidate = 0.5 * jnp.pi * (current * arithmetic + weight) / (
             arithmetic * (arithmetic + scale)
         )
@@ -262,11 +266,13 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
 
     No custom JVP is registered: TREX has no gradient use for this kernel.
     """
-    dtype = jnp.float64
-    u1 = jnp.asarray(u1, dtype=dtype)
-    u2 = jnp.asarray(u2, dtype=dtype)
-    separation = jnp.asarray(separation, dtype=dtype)
-    radius_ratio = jnp.asarray(radius_ratio, dtype=dtype)
+    values = tuple(jnp.asarray(value) for value in (u1, u2, separation, radius_ratio))
+    dtype = jnp.result_type(*values)
+    if not jnp.issubdtype(dtype, jnp.floating):
+        dtype = jnp.float64
+    u1, u2, separation, radius_ratio = (
+        jnp.asarray(value, dtype=dtype) for value in values)
+    contact_tolerance = 1e-12 if dtype == jnp.float64 else 8.0 * float(jnp.finfo(dtype).eps)
 
     valid = (
         jnp.isfinite(u1) & jnp.isfinite(u2) & jnp.isfinite(separation)
@@ -283,8 +289,8 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
     one_minus_a = ((p + 1.0) - z) * (z - (p - 1.0))
     q = -gap * (p + z)
     outside = z >= 1.0 + p
-    # Match the scalar full-coverage limit at float64 conjunction residue.
-    complete = (p >= 1.0) & (z <= p - 1.0 + 1e-12)
+    # Match the scalar full-coverage limit at conjunction residue.
+    complete = (p >= 1.0) & (z <= p - 1.0 + contact_tolerance)
     concentric = (z == 0.0) & (p < 1.0)
 
     # Factored contact distances retain the small gaps lost in 1 - a or b - 1.
@@ -325,9 +331,11 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
     )
     lambda_centre = -(2.0 / 3.0) * jnp.expm1(1.5 * jnp.log1p(-p2))
     lambda_sum = jnp.where(limb, lambda1, lambda2) + jnp.where(z < p, 2.0 / 3.0, 0.0)
-    lambda_sum = jnp.where(jnp.abs(gap) < 1e-14, lambda_tangent, lambda_sum)
+    tangent_tolerance = 1e-14 if dtype == jnp.float64 else contact_tolerance * (1.0 + p + z)
+    lambda_sum = jnp.where(jnp.abs(gap) < tangent_tolerance, lambda_tangent, lambda_sum)
     lambda_sum = jnp.where(concentric, lambda_centre, lambda_sum)
-    lambda_sum = jnp.where((p < 1.0) & (jnp.abs(z - (1.0 - p)) < 1e-14), lambda5, lambda_sum)
+    lambda_sum = jnp.where(
+        (p < 1.0) & (jnp.abs(z - (1.0 - p)) < tangent_tolerance), lambda5, lambda_sum)
 
     # atan2 retains the contact angle; the large-occultor series avoids subtracting O(p^3) terms.
     lens = jnp.sqrt(jnp.maximum(0.0, one_minus_a * b_minus_one))
@@ -361,3 +369,4 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
     # Final guard so no residual non-finite value is ever reported as valid.
     valid = valid & jnp.isfinite(delta_flux)
     return jnp.where(valid, delta_flux, jnp.nan), valid
+

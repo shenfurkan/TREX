@@ -113,8 +113,14 @@ def _jax_chunk_size(n_points: int, nsamples: int, device=None) -> int:
     return max(1, budget // per_draw) if budget is not None else 1
 
 
+def _pilot_tolerance() -> float:
+    return (_models().DEVICE_PILOT_LNL_TOLERANCE_FLOAT32
+            if _models().MONTE_CARLO_PRECISION == "float32"
+            else _models().DEVICE_PILOT_LNL_TOLERANCE)
+
+
 def _pilot_parity(reference: np.ndarray, values: np.ndarray) -> dict:
-    """Float64 agreement of one device with the CPU reference on identical draws."""
+    """Model-precision agreement of one device with the CPU reference on identical draws."""
     same_nonfinite = all(
         np.array_equal(test(reference), test(values)) for test in (np.isnan, np.isposinf, np.isneginf)
     )
@@ -124,11 +130,12 @@ def _pilot_parity(reference: np.ndarray, values: np.ndarray) -> dict:
         max_abs = float(np.max(np.abs(values[relevant] - reference[relevant])))
     else:
         max_abs = 0.0
+    tolerance = _pilot_tolerance()
     return {
         "same_nonfinite_pattern": same_nonfinite,
         "max_abs_lnL_difference": max_abs,
-        "tolerance": _models().DEVICE_PILOT_LNL_TOLERANCE,
-        "passed": bool(same_nonfinite and max_abs <= _models().DEVICE_PILOT_LNL_TOLERANCE),
+        "tolerance": tolerance,
+        "passed": bool(same_nonfinite and max_abs <= tolerance),
     }
 
 
@@ -274,7 +281,8 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
             rate = used / seconds if seconds > 0 else float("inf")
             row.update(draws=used, seconds=seconds, draws_per_second=rate, parity=parity,
                        eligible=parity["passed"],
-                       reason=None if parity["passed"] else "float64 parity with the CPU reference failed")
+                       reason=None if parity["passed"] else (
+                           f"{_models().MONTE_CARLO_PRECISION} parity with the CPU reference failed"))
             if parity["passed"]:
                 eligible.append(device)
                 accelerator_rate += rate
@@ -286,8 +294,10 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
     cpu_rate = rows[0]["draws_per_second"] or float("inf")
     chosen = tuple(eligible) if eligible and accelerator_rate > cpu_rate else (cpu,)
     reason = (
-        "eligible accelerators beat the CPU at float64 parity" if chosen != (cpu,)
-        else "no accelerator passed float64 parity" if not eligible
+        f"eligible accelerators beat the CPU at {_models().MONTE_CARLO_PRECISION} parity"
+        if chosen != (cpu,)
+        else f"no accelerator passed {_models().MONTE_CARLO_PRECISION} parity"
+        if not eligible
         else "CPU throughput >= summed eligible accelerator throughput"
     )
     for row, device in zip(rows, (cpu, *(d for d in devices if d.platform not in ("cpu", "interpreter")))):

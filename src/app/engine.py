@@ -626,11 +626,15 @@ def run_trex_vetting(
         **({"joint_observations": joint_observations} if joint_observations is not None else {}),
         **({"target_distribution": scene.target_distribution} if scene.target_distribution is not None else {}),
     )
+    # The model precision is fixed per process and changes every likelihood, so a
+    # checkpoint from the other precision is never resumed.
+    from trex.accelerators._jax_runtime import MONTE_CARLO_PRECISION
+
     input_identity = _input_identity(
         scene,
         ({**evidence_inputs, "period_measure": period_posterior.identity_payload()}
          if period_posterior is not None else evidence_inputs),
-        depth_sigma_ppm, duration_days, duration_sigma_days,
+        depth_sigma_ppm, duration_days, duration_sigma_days, MONTE_CARLO_PRECISION,
     )
     # Refuse another scene's MC checkpoint before building escalation inputs.
     expected_scenarios = N_TARGET_SCENARIOS + (
@@ -1095,6 +1099,7 @@ def run_trex_vetting(
         "bin_integration_days": (bin_integration_days.tolist() if isinstance(bin_integration_days, np.ndarray)
                                  else float(bin_integration_days)),
         "nsamples": int(nsamples),
+        "monte_carlo_precision": MONTE_CARLO_PRECISION,
         "time_domain": "native-chronological-TDB-days-from-conjunction" if baseline is not None else "phase-relative-days-from-transit-midpoint",
         "flux_unit": "normalized-relative-aperture-flux",
         "representative_origin": "monte-carlo-max-lnL; not a posterior or nested best fit",

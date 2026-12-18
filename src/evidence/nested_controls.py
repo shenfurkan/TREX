@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import os
 from typing import NamedTuple, Optional, Tuple
@@ -42,9 +44,10 @@ _DEFAULT_EVIDENCE_TOLERANCE: float = 0.05
 
 _SAMPLER_NAME: str = "dynesty.DynamicNestedSampler"
 
-# NUMERICAL_POLICY: opt-in BlackJAX nested slice sampling, selected only by
-# TREX_NESTED_ESTIMATOR=blackjax; dynesty stays the default until the
-# known-Z/coverage calibration passes. Yallup et al. (2026, arXiv 2601.23252v2,
+# NUMERICAL_POLICY: BlackJAX nested slice sampling runs at its calibrated
+# 3,200-live controls. Low-level calls default to dynesty; escalation selects
+# this route by default on an admitted accelerator and explicitly through
+# TREX_NESTED_ESTIMATOR=blackjax. Yallup et al. (2026, arXiv 2601.23252v2,
 # appendix) delete k = m/2 per batch and use p = d inner slice steps, tripled
 # to 3d on harder problems; the driver's fixed isotropic directions mix worse
 # than their adaptive ones, so the tripled setting is used.
@@ -64,12 +67,51 @@ _BLACKJAX_DIRECTIONS = {"eye": "fixed-isotropic", "pilot": "fixed-pilot", "split
 _IMPORTANCE_PROPOSALS = ("kernel-mixture", "probit-gaussian")
 
 
+_nested_estimator_override = ContextVar("trex_nested_estimator_override", default=None)
+
+
 def _selected_nested_estimator():
     """Validate the opt-in before dispatch or completed-result reuse."""
+    override = _nested_estimator_override.get()
+    if override is not None:
+        return override
     estimator = os.environ.get(_NESTED_ESTIMATOR_ENV, "dynesty")
     if estimator not in {"dynesty", "blackjax"}:
         raise ValueError("unknown TREX nested estimator {0!r}; select dynesty or blackjax".format(estimator))
     return estimator
+
+
+def _nested_estimator_requested() -> Optional[str]:
+    """Return the explicit environment selection, or ``None`` when it is unset."""
+    if _NESTED_ESTIMATOR_ENV not in os.environ:
+        return None
+    return _selected_nested_estimator()
+
+
+@contextmanager
+def _nested_estimator_selection(estimator: str):
+    """Bind one call to an estimator without changing the process environment."""
+    if estimator not in {"dynesty", "blackjax"}:
+        raise ValueError("unknown TREX nested estimator {0!r}; select dynesty or blackjax".format(estimator))
+    token = _nested_estimator_override.set(estimator)
+    try:
+        yield estimator
+    finally:
+        _nested_estimator_override.reset(token)
+
+
+def _accelerator_nested_estimator_available() -> bool:
+    """Whether an admitted accelerator can host the native nested path."""
+    if os.environ.get("JAX_PLATFORMS", "").strip().lower() == "cpu":
+        return False
+    from trex.accelerators import _jax_models as models
+
+    if not models.HAS_JAX_TREX:
+        return False
+    configured = models.jax.config.jax_default_device
+    if configured is not None:
+        return configured.platform not in ("cpu", "interpreter")
+    return bool(models._usable_jax_devices())
 
 
 def _selected_importance_proposal() -> str:

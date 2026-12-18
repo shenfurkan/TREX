@@ -11,6 +11,7 @@ import numpy as np
 from trex.foundation._numerics import _normalize_probabilities
 from trex.evidence.diagnostics import residual_could_change_decision
 from trex.evidence.evidence_escalation_calls import (
+    _BLACKJAX_SAMPLER_NAME,
     _MAXIMUM_NESTED_LIKELIHOOD_CALLS,
     _failing_indices,
     _scenario_name,
@@ -110,6 +111,110 @@ def _format_nats(value: float) -> str:
     return "{0:.3g}".format(value) if math.isfinite(value) else "unmeasured"
 
 
+def _scenario_record(
+    *, name: str, index: int, plan: Mapping[str, Any], support_state: Mapping[int, Any],
+    acceptance: str, first: Any, refined: Any, nested_runs: List[Any], evidence_values: List[float],
+    single_run_probability_bound: float, ensemble_sem: float, mean_evidence: float,
+    first_cap: int, calibrated: Optional[bool], seeds: List[int], wall_seconds: float,
+    stellar_light_configuration: Optional[dict],
+) -> dict:
+    """Build the committed per-scenario provenance record for one acceptance."""
+    total_calls = sum(int(run.n_likelihood_calls) for run in nested_runs)
+    total_monitored = sum(int(run.monitored_likelihood_calls) for run in nested_runs)
+    if refined is not None:
+        total_calls += int(refined.n_likelihood_calls)
+        total_monitored += int(refined.n_likelihood_calls)
+    total_iterations = sum(int(run.n_iterations) for run in nested_runs)
+    return {
+        **({"stellar_light": stellar_light_configuration}
+           if stellar_light_configuration is not None else {}),
+        "scenario": name,
+        "index": index,
+        "kind": plan["kind"],
+        "use_2xP": bool(plan["use_2xP"]),
+        "proposal_support": (
+            dict(support_state[index])
+            if isinstance(support_state.get(index), Mapping)
+            else None
+        ),
+        "estimator": "nested-sampling" if refined is None else refined.estimator,
+        "acceptance": acceptance,
+        "log_evidence": float(
+            refined.log_evidence
+            if refined is not None
+            else mean_evidence if acceptance == "ensemble" else first.log_evidence
+        ),
+        "importance_sampling": (
+            None
+            if refined is None
+            else {
+                "log_evidence": float(refined.log_evidence),
+                "log_evidence_error_nats": float(refined.log_evidence_error),
+                "n_draws": int(refined.n_draws),
+                "n_likelihood_calls": int(refined.n_likelihood_calls),
+                "effective_sample_size": float(refined.effective_sample_size),
+                "maximum_weight_share": float(refined.maximum_weight_share),
+                "n_centres": int(refined.n_centres),
+                "defensive_fraction": float(refined.defensive_fraction),
+                "random_seed": int(refined.random_seed),
+                "execution_provenance": getattr(refined, "execution_provenance", None),
+                "agreement_standard_errors": _IMPORTANCE_AGREEMENT_SIGMA,
+            }
+        ),
+        "log_evidence_values": [float(value) for value in evidence_values],
+        "ensemble_standard_error_nats": (
+            None if not math.isfinite(ensemble_sem) else float(ensemble_sem)
+        ),
+        "substituted_probability": None,
+        "single_run_probability_upper_bound": (
+            single_run_probability_bound
+            if acceptance == "single-run-below-bound"
+            else None
+        ),
+        "seeds": [int(value) for value in seeds],
+        "n_live_points": int(first.n_live_points),
+        "max_likelihood_calls": first_cap,
+        # None marks a non-BlackJAX estimator; this marker describes that route.
+        "calibrated_configuration": calibrated,
+        "n_likelihood_calls": total_calls,
+        "n_iterations": total_iterations,
+        "sampler": first.sampler,
+        "sampler_version": first.sampler_version,
+        "reported_log_evidence_error_nats": float(
+            refined.log_evidence_error if refined is not None
+            else ensemble_sem if acceptance == "ensemble" else first.log_evidence_error),
+        "runs": [
+            {
+                "random_seed": int(run.random_seed),
+                "log_evidence": float(run.log_evidence),
+                "reported_log_evidence_error_nats": float(run.log_evidence_error),
+                "n_live_points": int(run.n_live_points),
+                "n_likelihood_calls": int(run.n_likelihood_calls),
+                "n_iterations": int(run.n_iterations),
+                "sampler": run.sampler,
+                "sampler_version": run.sampler_version,
+                "stopped_short": bool(run.stopped_short),
+                "monitored_likelihood_calls": int(run.monitored_likelihood_calls),
+                "budget_exhausted": bool(run.budget_exhausted),
+                "stopped_on_evidence_tolerance": bool(
+                    run.stopped_on_evidence_tolerance
+                ),
+                "stop_reason": str(run.stop_reason),
+                "base_run_delta_logz": (
+                    float(run.base_run_delta_logz)
+                    if math.isfinite(run.base_run_delta_logz)
+                    else None
+                ),
+            }
+            for run in nested_runs
+        ],
+        "total_n_likelihood_calls": total_calls,
+        "total_monitored_likelihood_calls": total_monitored,
+        "total_n_iterations": total_iterations,
+        "wall_seconds": wall_seconds,
+    }
+
+
 def _nested_likelihood_call_cap(run: Any) -> int:
     """The run's own likelihood ceiling, or the dynesty-era default.
 
@@ -132,6 +237,18 @@ def _is_unresolved_nested_run(run: Any) -> bool:
         or str(run.stop_reason) not in (_STOP_REASON_EVIDENCE_TOLERANCE, _STOP_REASON_LIKELIHOOD_PLATEAU)
         or int(run.n_likelihood_calls) >= _nested_likelihood_call_cap(run)
     )
+
+
+def _blackjax_accepts_stated_error(run: Any) -> bool:
+    """Whether a calibrated BlackJAX run states an error within the 0.1-nat bar."""
+    if getattr(run, "sampler", None) != _BLACKJAX_SAMPLER_NAME:
+        return False
+    error = getattr(run, "log_evidence_error", float("nan"))
+    if (isinstance(error, bool) or not isinstance(error, (int, float, np.floating))
+            or not math.isfinite(float(error)) or float(error) < 0.0
+            or float(error) > _MAXIMUM_ENSEMBLE_STANDARD_ERROR_NATS):
+        return False
+    return bool(getattr(run, "configuration_calibrated", False))
 
 
 def residual_could_flip_decision(

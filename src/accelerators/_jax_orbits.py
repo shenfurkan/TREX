@@ -18,6 +18,11 @@ from __future__ import annotations
 from typing import Tuple
 
 from trex.accelerators._analytic_limb_dark import quadratic_disc_flux
+from trex.accelerators._limb_dark_quadrature import (
+    quadratic_limb_dark_coefficients,
+    quadratic_limb_dark_curve,
+    quadratic_limb_dark_deficit_precise_from_coefficients,
+)
 from trex.accelerators._jax_runtime import jax, jnp, core_limb_dark
 from trex.accelerators._kepler_culling import _mean_anomaly, contact_windows, in_contact_window
 from trex.foundation.constants import Rearth, Rsun
@@ -107,7 +112,7 @@ def _contact_geometry(time, period, a_rs, inc_deg, ecc, argp_deg, t0, ratio, *, 
     p0, pw, s0, sw = contact_windows(ecc, argp_deg, a_rs, ratio, period, 0.0)
     # A small angular roundoff allowance protects an endpoint computed by a
     # different sequence of arithmetic than the Kepler solution.
-    margin = 64 * jnp.finfo(jnp.float64).eps * (1.0 + jnp.abs(M))
+    margin = 64 * jnp.finfo(M.dtype).eps * (1.0 + jnp.abs(M))
     active = in_contact_window(M, p0 - margin, pw + 2 * margin)
     if secondary:
         active |= in_contact_window(M, s0 - margin, sw + 2 * margin)
@@ -173,7 +178,8 @@ def _exposure_grid(time, exptime_days, nsamples):
     """Midpoint sub-exposure times, shape (n_time, nsamples), or the times themselves."""
     if nsamples <= 1:
         return time
-    sub_offsets = exptime_days * ((jnp.arange(nsamples) + 0.5) / nsamples - 0.5)
+    offsets = (jnp.arange(nsamples, dtype=time.dtype) + 0.5) / nsamples - 0.5
+    sub_offsets = exptime_days * offsets
     return time[:, None] + sub_offsets[None, :]
 
 
@@ -194,16 +200,36 @@ def _jax_transit(
     argp_deg: float = 90.0,
     nsamples: int = 20,
     t0_days: float = 0.0,
+    compute_dtype=None,
 ) -> jnp.ndarray:
     """Evaluate quadratic Mandel-Agol flux with numerical Keplerian supersampling."""
-    f64 = jnp.float64
-    t_grid = _exposure_grid(jnp.asarray(time, dtype=f64), exptime_days, nsamples)
-    radius = jnp.asarray(rp_rs, dtype=f64)
+    dtype = jnp.float64 if compute_dtype is None else compute_dtype
+    single_precision = compute_dtype is not None and dtype != jnp.float64
+    geometry_dtype = jnp.float64 if single_precision else dtype
+    t_grid = _exposure_grid(
+        jnp.asarray(time, dtype=geometry_dtype),
+        jnp.asarray(exptime_days, dtype=geometry_dtype), nsamples)
+    radius = jnp.asarray(rp_rs, dtype=geometry_dtype)
     d, front, valid = _contact_geometry(
-        t_grid, period_days, a_rs, inc_deg, ecc, argp_deg, t0_days, radius, secondary=False,
+        t_grid, jnp.asarray(period_days, dtype=geometry_dtype),
+        jnp.asarray(a_rs, dtype=geometry_dtype),
+        jnp.asarray(inc_deg, dtype=geometry_dtype),
+        jnp.asarray(ecc, dtype=geometry_dtype),
+        jnp.asarray(argp_deg, dtype=geometry_dtype),
+        jnp.asarray(t0_days, dtype=geometry_dtype),
+        radius, secondary=False,
     )
-    delta = core_limb_dark(jnp.array([u1, u2], dtype=f64), jnp.where(front, d, jnp.inf), radius)
-    return 1.0 + _exposure_mean(jnp.where(valid, delta, jnp.nan), nsamples)
+    if single_precision:
+        delta = quadratic_limb_dark_curve(
+            jnp.stack((jnp.asarray(u1, dtype=dtype), jnp.asarray(u2, dtype=dtype))),
+            jnp.where(front, d, jnp.asarray(jnp.inf, dtype=geometry_dtype)),
+            radius, dtype=dtype)
+    else:
+        delta = core_limb_dark(
+            jnp.array([u1, u2], dtype=jnp.float64), jnp.where(front, d, jnp.inf), radius)
+    return 1.0 + _exposure_mean(
+        jnp.where(valid, delta, jnp.asarray(jnp.nan, dtype=jnp.float64
+                                            if single_precision else dtype)), nsamples)
 
 
 def _jax_secondary_eclipse_phase(ecc: jnp.ndarray, argp_deg: jnp.ndarray) -> jnp.ndarray:
@@ -229,14 +255,35 @@ def _simulate_tp_jax(
     companion_fluxratio: float = 0.0,
     companion_is_host: bool = False,
     nsamples: int = 20,
+    compute_dtype=None,
 ) -> jnp.ndarray:
     """Simulate a transiting planet light curve using JAX with third-light dilution."""
-    rp_rs = R_p_earth * Rearth / (R_s_solar * Rsun)
-    a_rs = a_cm / (R_s_solar * Rsun)
-    flux = _jax_transit(time, P_orb, rp_rs, a_rs, inc_deg, u1, u2, exptime_days,
-                        ecc, argp_deg, nsamples, t0_days=0.0)
-    host = jnp.where(companion_is_host, companion_fluxratio, 1.0 - companion_fluxratio)
-    return jnp.where(companion_fluxratio > 0.0, host * flux + (1.0 - host), flux)
+    dtype = jnp.float64 if compute_dtype is None else compute_dtype
+    single_precision = compute_dtype is not None and dtype != jnp.float64
+    geometry_dtype = jnp.float64 if single_precision else dtype
+
+    def cast_geometry(value):
+        return jnp.asarray(value, dtype=geometry_dtype)
+
+    r_p = cast_geometry(R_p_earth)
+    period = cast_geometry(P_orb)
+    inc = cast_geometry(inc_deg)
+    axis = cast_geometry(a_cm)
+    host_radius = cast_geometry(R_s_solar)
+    u1_value = cast_geometry(u1)
+    u2_value = cast_geometry(u2)
+    exposure = cast_geometry(exptime_days)
+    ecc_value = cast_geometry(ecc)
+    argp = cast_geometry(argp_deg)
+    companion = cast_geometry(companion_fluxratio)
+    rp_rs = r_p * Rearth / (host_radius * Rsun)
+    a_rs = axis / (host_radius * Rsun)
+    flux = _jax_transit(
+        cast_geometry(time), period, rp_rs, a_rs, inc, u1_value, u2_value,
+        exposure, ecc_value, argp, nsamples, t0_days=cast_geometry(0.0),
+        compute_dtype=compute_dtype)
+    host = jnp.where(companion_is_host, companion, 1.0 - companion)
+    return jnp.where(companion > 0.0, host * flux + (1.0 - host), flux)
 
 
 def _simulate_eb_jax(
@@ -259,6 +306,7 @@ def _simulate_eb_jax(
     u1_EB: float,
     u2_EB: float,
     secondary_to_host_flux_ratio=None,
+    compute_dtype=None,
 ) -> jnp.ndarray:
     """Simulate an eclipsing binary light curve using JAX (primary + secondary eclipse).
 
@@ -271,30 +319,66 @@ def _simulate_eb_jax(
     solution is shared. ``k`` must be positive: zero gives a non-finite model,
     which the batch scheduler records as a numerical failure.
     """
-    f64 = jnp.float64
-    k = jnp.asarray(R_EB_solar / R_s_solar, dtype=f64)
-    a_rs = a_cm / (R_s_solar * Rsun)
-    t_grid = _exposure_grid(jnp.asarray(time, dtype=f64), exptime_days, nsamples)
+    dtype = jnp.float64 if compute_dtype is None else compute_dtype
+    single_precision = compute_dtype is not None and dtype != jnp.float64
+    geometry_dtype = jnp.float64 if single_precision else dtype
+
+    def cast(value):
+        return jnp.asarray(value, dtype=dtype)
+
+    def cast_geometry(value):
+        return jnp.asarray(value, dtype=geometry_dtype)
+
+    radius_eb = cast_geometry(R_EB_solar)
+    host_radius = cast_geometry(R_s_solar)
+    k = radius_eb / host_radius
+    axis = cast_geometry(a_cm)
+    a_rs = axis / (host_radius * Rsun)
+    exposure = cast_geometry(exptime_days)
+    t_grid = _exposure_grid(cast_geometry(time), exposure, nsamples)
     d, eb_in_front, valid = _contact_geometry(
-        t_grid, P_orb, a_rs, inc_deg, ecc, argp_deg, 0.0, k, secondary=True,
+        t_grid, cast_geometry(P_orb), a_rs, cast_geometry(inc_deg),
+        cast_geometry(ecc), cast_geometry(argp_deg), cast_geometry(0.0), k,
+        secondary=True,
     )
-    primary_delta, secondary_delta = _quadratic_pair_delta(
-        d, k, jnp.array([u1, u2], dtype=f64), jnp.array([u1_EB, u2_EB], dtype=f64), eb_in_front,
-        disc_kernel=_verified_disc_delta,
-    )
-    primary_flux = 1.0 + _exposure_mean(jnp.where(valid, primary_delta, jnp.nan), nsamples)
-    secondary_flux = 1.0 + _exposure_mean(jnp.where(valid, secondary_delta, jnp.nan), nsamples)
+    if single_precision:
+        g_primary = quadratic_limb_dark_coefficients(
+            jnp.stack((cast_geometry(u1), cast_geometry(u2))))
+        g_secondary = quadratic_limb_dark_coefficients(
+            jnp.stack((cast_geometry(u1_EB), cast_geometry(u2_EB))))
+        distance = jnp.where(eb_in_front, d, d / k)
+        ratio = jnp.where(eb_in_front, k, 1.0 / k)
+        g_nodes = jnp.where(eb_in_front[..., None], g_primary, g_secondary)
+        selected_delta = quadratic_limb_dark_deficit_precise_from_coefficients(
+            g_nodes, distance, ratio, dtype=dtype)
+        primary_delta = jnp.where(eb_in_front, selected_delta, 0.0)
+        secondary_delta = jnp.where(eb_in_front, 0.0, selected_delta)
+    else:
+        primary_delta, secondary_delta = _quadratic_pair_delta(
+            d, k, jnp.stack((cast(u1), cast(u2))), jnp.stack((cast(u1_EB), cast(u2_EB))),
+            eb_in_front, disc_kernel=_verified_disc_delta,
+        )
+    primary_flux = 1.0 + _exposure_mean(
+        jnp.where(valid, primary_delta, jnp.nan), nsamples)
+    secondary_flux = 1.0 + _exposure_mean(
+        jnp.where(valid, secondary_delta, jnp.nan), nsamples)
+    weight_dtype = jnp.float64 if single_precision else dtype
+    companion = jnp.asarray(companion_fluxratio, dtype=weight_dtype)
 
     if secondary_to_host_flux_ratio is None:
-        companion = companion_fluxratio / (1.0 - companion_fluxratio)
-        secondary = EB_fluxratio / (1.0 - EB_fluxratio)
-        host = jnp.where(companion_is_host, companion, 1.0)
-        other = jnp.where(companion_is_host, 1.0, companion)
+        eb_fluxratio = jnp.asarray(EB_fluxratio, dtype=weight_dtype)
+        companion_ratio = companion / (1.0 - companion)
+        secondary = eb_fluxratio / (1.0 - eb_fluxratio)
+        host = jnp.where(companion_is_host, companion_ratio, 1.0)
+        other = jnp.where(companion_is_host, 1.0, companion_ratio)
         total = host + secondary + other
         weights = host / total, secondary / total, other / total
     else:
-        weights = binary_flux_weights(secondary_to_host_flux_ratio, companion_fluxratio,
-                                      companion_is_host, array_module=jnp)
+        weights = binary_flux_weights(
+            jnp.asarray(secondary_to_host_flux_ratio, dtype=weight_dtype), companion,
+            companion_is_host, array_module=jnp)
     model = weights[0] * primary_flux + weights[1] * secondary_flux + weights[2]
     # Invalid radius ratios must remain failures, not diluted flat curves.
-    return jnp.where((k > 0.0) & jnp.isfinite(k), model, jnp.nan)
+    failure = (jnp.asarray(jnp.nan, dtype=jnp.float64) if single_precision
+               else cast(jnp.nan))
+    return jnp.where((k > 0.0) & jnp.isfinite(k), model, failure)

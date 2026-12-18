@@ -40,6 +40,7 @@ from trex.evidence.nested_controls import (
     _NATIVE_INNER_STEPS_PER_DIMENSION,
     _NATIVE_UNIT_LIKELIHOOD_VERSION,
     _native_kernel_policy_identity,
+    _nested_estimator_selection,
     _selected_importance_proposal,
     _selected_nested_estimator,
     _validate_scalar,
@@ -78,7 +79,7 @@ _MAXIMUM_NESTED_LIKELIHOOD_CALLS: int = 2_000_000
 # scenario left over keeps its Monte Carlo entry so the gate defers honestly.
 _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN: int = 18
 
-# NUMERICAL_POLICY: the opt-in BlackJAX route runs at the 3,200-live configuration
+# NUMERICAL_POLICY: the BlackJAX route runs at the 3,200-live configuration
 # that passed the preregistered known-Z Gaussian control (48/50 within 0.1 nat;
 # the 400-live setting was 29/50 local/r9, 33/50 remote). Dynesty keeps its own
 # default and cap above.
@@ -373,6 +374,8 @@ def _nested_call(
     baseline=None,
     stellar_light=None,
     joint_observations=None,
+    estimator: Optional[str] = None,
+    checkpoint_suffix: str = "nested",
 ) -> Any:
     """Run one nested scenario estimate for a planned slot.
 
@@ -382,7 +385,14 @@ def _nested_call(
     explicit lower live count is refused rather than silently run uncalibrated.
     """
     require_joint_stellar_light(joint_observations, stellar_light)
-    estimator = _selected_nested_estimator()
+    selected = _selected_nested_estimator()
+    if estimator is not None:
+        if estimator not in {"dynesty", "blackjax"}:
+            raise ValueError("unknown TREX nested estimator {0!r}; select dynesty or blackjax".format(estimator))
+        if importance_posterior is not None:
+            raise ValueError("nested estimator override applies only to nested runs")
+        selected = estimator
+    estimator = selected
     common = dict(
         time=time,
         flux=flux,
@@ -474,7 +484,8 @@ def _nested_call(
             "status": "interrupted", "wall_seconds": 0.0, "reused": False}
     started = _time.monotonic()
     prefix = None if directory is None else directory / "{0}-{1}-{2}".format(
-        _scenario_name(plan["index"]), random_seed, "importance" if importance_posterior is not None else "nested")
+        _scenario_name(plan["index"]), random_seed,
+        "importance" if importance_posterior is not None else checkpoint_suffix)
     # CPU allocation is operational. A restored sampler retains its proposal
     # queue/RNG; a completed result can be reused on a differently sized host.
     identity_inputs = (dict(plan), {k: v for k, v in common.items() if k != "n_jobs"}, estimator)
@@ -500,7 +511,7 @@ def _nested_call(
             result = cached
             cost["reused"] = True
         else:
-            with nested_checkpoint(prefix, deadline=deadline):
+            with _nested_estimator_selection(estimator), nested_checkpoint(prefix, deadline=deadline):
                 if plan["kind"] == "tp":
                     result = tp_scenario_nested_evidence(
                         use_flat_priors=bool(plan["use_flat_priors"]), **common

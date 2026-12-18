@@ -6,8 +6,9 @@ sub-cadence numerical supersampling. The orbit and light-curve physics, with
 its sources, lives in ``trex.accelerators._jax_orbits``; this module owns
 batching, device placement and the log-likelihood reduction.
 
-All internal operations execute under full double precision (float64).
-Time, period, and exposure duration use days; semimajor axis uses cm;
+Model evaluation runs in float64 by default or float32 when
+``TREX_MC_PRECISION=float32``; likelihood and evidence reductions stay in
+float64. Time, period, and exposure duration use days; semimajor axis uses cm;
 radii use R_earth / R_sun; angles use degrees; flux is normalized to unity.
 Without a phase-bin box, sub-exposure integration averages ``nsamples``
 midpoint nodes, the PyTransit 2.2 rule TRICERATOPS uses, matching the batman
@@ -37,6 +38,8 @@ from trex.accelerators._jax_runtime import (
     JAX_ALLOCATION_POLICY as JAX_ALLOCATION_POLICY,
     JAX_CUDA_LIBRARY_POLICY as JAX_CUDA_LIBRARY_POLICY,
     JAX_SETUP_FAILURE as JAX_SETUP_FAILURE,
+    MONTE_CARLO_PRECISION as MONTE_CARLO_PRECISION,
+    MONTE_CARLO_PRECISION_ENVIRONMENT_VARIABLE as MONTE_CARLO_PRECISION_ENVIRONMENT_VARIABLE,
 )
 
 # Dispatch helpers are re-exported here on purpose: ``_jax_dispatch._models()``
@@ -124,6 +127,7 @@ if HAS_JAX_TREX:
     from trex.accelerators import _jax_orbits
 
     jax, jnp, core_limb_dark = _jax_runtime.jax, _jax_runtime.jnp, _jax_runtime.core_limb_dark
+    _MODEL_COMPUTE_DTYPE = jnp.float32 if MONTE_CARLO_PRECISION == "float32" else None
 
     @partial(jax.jit, static_argnames=("companion_is_host", "nsamples"))
     def _batch_lnL_TP_jit(
@@ -151,7 +155,7 @@ if HAS_JAX_TREX:
                 exptime_days, ecc=ecc_val, argp_deg=w_val,
                 companion_fluxratio=cfr_val,
                 companion_is_host=companion_is_host,
-                nsamples=nsamples,
+                nsamples=nsamples, compute_dtype=_MODEL_COMPUTE_DTYPE,
             )
             if bin_weights is not None:
                 # ``time`` arrived expanded to one row of quadrature nodes per
@@ -202,6 +206,7 @@ if HAS_JAX_TREX:
                 nsamples=nsamples,
                 u1_EB=eb_u1, u2_EB=eb_u2,
                 secondary_to_host_flux_ratio=f_eb if secondary_to_host else None,
+                compute_dtype=_MODEL_COMPUTE_DTYPE,
             )
             if bin_weights is not None:
                 # Same trapezoid-kernel treatment as the TP path above.
@@ -253,6 +258,10 @@ DEVICE_PILOT_DRAWS = 1 << 14
 # drift and above every measured difference; an accelerator that cannot meet it
 # is refused and recorded rather than silently used.
 DEVICE_PILOT_LNL_TOLERANCE = 1e-8
+# Float32 CPU and accelerator transcendental rounding differ by up to a few
+# 1e-4 nat on high-likelihood draws; the wider bar still refuses a mismatched
+# model while allowing the accelerator to run the selected model precision.
+DEVICE_PILOT_LNL_TOLERANCE_FLOAT32 = 1e-2
 # Draws more than this far below the pilot maximum underflow exp() relative to
 # it in float64 (smallest subnormal ~ exp(-745)) and cannot move an evidence.
 _FLOAT64_LOG_UNDERFLOW = 745.0
