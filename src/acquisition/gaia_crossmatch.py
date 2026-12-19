@@ -1,6 +1,7 @@
 """Validate Gaia DR3-to-DR2 neighbourhood associations."""
 
 import math
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping
@@ -9,7 +10,7 @@ from urllib.parse import urlencode, urlparse
 from .gaia_release import gaia_table
 from .identity import gaia_identifier as _gaia_identifier
 from .storage import write_bytes
-from .transport import AcquisitionFailure, AcquisitionTransport, catalog_attempt
+from .transport import AcquisitionError, AcquisitionFailure, AcquisitionTransport, catalog_attempt, fetch_tap_async
 from .votable import parse_votable_bytes
 
 # Gaia DR3 documentation 1.3, section 16.3: true counterparts fall within ~100 mas,
@@ -126,11 +127,20 @@ def neighbourhood_rows(body, field, chunk):
     return rows
 
 
+def _supports_aip_async(service) -> bool:
+    """Whether ``service`` can submit a bounded AIP TAP UWS query."""
+    return (
+        str(getattr(service, "AIP_GAIA_TAP_URL", "")).endswith("/sync")
+        and (getattr(service, "policy", None) is not None or hasattr(service, "timeout"))
+    )
+
+
 def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id):
     """Query and retain complete Gaia DR3/DR2 cross-match responses.
 
     ``field`` is the column the identifiers are matched on (``dr3_source_id`` or
-    ``dr2_source_id``). Each batch tries the ESA archive, then AIP and ARI;
+    ``dr2_source_id``). Each batch tries the ESA archive, then AIP and ARI, and
+    finally the AIP TAP UWS queue when the service exposes a policy or timeout;
     a mirror is also tried when the first answers HTTP 200 with an incomplete
     or malformed VOTable, and every received body is retained. Each response's
     status distinguishes accepted rows from failed bodies kept for diagnosis,
@@ -185,6 +195,49 @@ def query_gaia_neighborhood(output_dir, service, field, source_ids, retrieval_id
                     {**attempt, "status": "unavailable", "reason": reason, "chunk": index})
                 failure = AcquisitionFailure(urlparse(endpoint).hostname or endpoint, "provider", True, 1,
                                              reason, None, type(exc).__name__)
+        if chunk_rows is None and _supports_aip_async(service):
+            backend = "gaia-aip-async"
+            endpoint = service.AIP_GAIA_TAP_URL
+            try:
+                body, uri = fetch_tap_async(
+                    service,
+                    endpoint,
+                    query,
+                    deadline=time.monotonic() + 90.0,
+                    maxrec=None,
+                )
+            except (AcquisitionError, RuntimeError, TimeoutError) as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+                record.setdefault("backend_failures", []).append({
+                    "backend": backend, "uri": endpoint, "status": "unavailable",
+                    "reason": reason, "chunk": index,
+                })
+                failure = AcquisitionFailure(
+                    urlparse(endpoint).hostname or endpoint, "provider", True, 1,
+                    reason, None, type(exc).__name__,
+                )
+            else:
+                name = f"gaia_dr2_neighbourhood_{retrieval_id}_{field}_part{index:02d}_async.xml"
+                write_bytes(output_dir / name, body)
+                response = {
+                    "path": name, "uri": uri, "backend": backend,
+                    "retrieved_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "source_ids": chunk,
+                }
+                record["responses"].append(response)
+                try:
+                    chunk_rows = neighbourhood_rows(body, field, chunk)
+                    response["status"] = "available"
+                    record["backend"] = backend
+                except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+                    reason = f"{type(exc).__name__}: {exc}"
+                    response.update(status="unavailable", reason=reason)
+                    record.setdefault("backend_failures", []).append(
+                        {**response, "attempt": 1, "chunk": index, "reason": reason})
+                    failure = AcquisitionFailure(
+                        urlparse(endpoint).hostname or endpoint, "provider", True, 1,
+                        reason, None, type(exc).__name__,
+                    )
         if chunk_rows is None:
             detail = "; ".join(f"{item['backend']}: {item['reason']}" for item in record["backend_failures"]
                                 if item["chunk"] == index)

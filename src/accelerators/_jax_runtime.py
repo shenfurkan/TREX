@@ -1,9 +1,79 @@
 """Shared JAX setup for the TREX accelerator kernels."""
 
+import os
+from pathlib import Path
+import sys
+
 from trex.foundation.environment import read_environment
-from trex.runtime.hardware import configure_jax_memory
+from trex.runtime.hardware import available_cpu_count, configure_jax_memory
 from trex.runtime.jax_cuda_runtime import prepare_jax_cuda_libraries
 from trex.runtime.logging import host_logger
+
+
+JAX_COMPILATION_CACHE_ENVIRONMENT_VARIABLE: str = "JAX_COMPILATION_CACHE_DIR"
+JAX_COMPILATION_CACHE_RELATIVE_PATH = Path("trex") / "jax-compile-cache"
+HOST_DEVICE_FLAG = "--xla_force_host_platform_device_count"
+
+
+def configure_jax_compilation_cache():
+    """Point JAX's persistent compilation cache at a host directory once.
+
+    An explicit ``JAX_COMPILATION_CACHE_DIR`` wins because a job may keep its
+    cache on a volume that survives the session. An imported JAX is updated
+    through its config; before import the environment variable is enough. An
+    unwritable directory remains JAX's own warning, never a failed run.
+    """
+    configured = (os.environ.get(JAX_COMPILATION_CACHE_ENVIRONMENT_VARIABLE) or "").strip()
+    if configured:
+        directory = configured
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+        directory = str(Path(base) / JAX_COMPILATION_CACHE_RELATIVE_PATH)
+        os.environ[JAX_COMPILATION_CACHE_ENVIRONMENT_VARIABLE] = directory
+    jax = sys.modules.get("jax")
+    if jax is None:
+        return directory
+    try:
+        jax.config.update("jax_compilation_cache_dir", directory)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return directory
+
+
+def configure_jax_host_devices() -> str:
+    """Expose the process CPU allocation as JAX host devices before import.
+
+    The existing device split can then shard draws across cores when no
+    accelerator is admitted. An explicit ``XLA_FLAGS`` device count wins, and
+    ``TREX_N_JOBS``/``EXONYM_N_JOBS`` bounds the host device count when a
+    supervisor divides the machine.
+    """
+    existing = os.environ.get("XLA_FLAGS") or ""
+    # XLA reads its flags once, when JAX starts its backends. After that a new
+    # value changes nothing but the environment a host process records about
+    # itself, so a library import leaves it alone.
+    if "jax" in sys.modules:
+        return existing
+    if any(token.startswith(HOST_DEVICE_FLAG) for token in existing.split()):
+        return existing
+    override = read_environment("TREX_N_JOBS", "EXONYM_N_JOBS")
+    if override is not None and override.strip():
+        try:
+            count = int(override.strip())
+        except ValueError as exc:
+            raise ValueError(
+                "TREX_N_JOBS must be a positive integer, got {0!r}".format(override)
+            ) from exc
+        if count < 1:
+            raise ValueError("TREX_N_JOBS must be a positive integer, got {0!r}".format(override))
+    else:
+        count = available_cpu_count()
+    flags = existing.strip()
+    flag = "{0}={1}".format(HOST_DEVICE_FLAG, max(1, int(count)))
+    # Keep the host-device flag ahead of any unprefixed intra-op token a
+    # supervisor appended; XLA stops parsing flags after such a token.
+    os.environ["XLA_FLAGS"] = " ".join(part for part in (flag, flags) if part)
+    return os.environ["XLA_FLAGS"]
 
 
 # The Monte Carlo model precision is selected once per process because JAX
@@ -32,6 +102,8 @@ def monte_carlo_precision() -> str:
 
 MONTE_CARLO_PRECISION = monte_carlo_precision()
 
+JAX_COMPILATION_CACHE_DIRECTORY = configure_jax_compilation_cache()
+JAX_HOST_DEVICE_XLA_FLAGS = configure_jax_host_devices()
 JAX_ALLOCATION_POLICY = configure_jax_memory()
 JAX_SETUP_FAILURE = None
 JAX_CUDA_LIBRARY_POLICY = {"preloaded": False, "reason": "CUDA library preparation has not completed"}

@@ -7,6 +7,7 @@ import contextvars
 import math
 import traceback
 import warnings
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from functools import partial, wraps
@@ -88,8 +89,11 @@ def _retry_jax_batch(batch, *args, _prepared=None, **kwargs):
     Only a second failure reaches the warned, recorded NumPy fallback.
     No random draws, likelihood inputs, or scientific settings are regenerated.
     """
+    requested_plan = kwargs.get("_chunk_plan")
     if _prepared is not None:
         batch, args, kwargs = _prepared, (), {}
+        if requested_plan:
+            kwargs["_chunk_plan"] = requested_plan
     kwargs["_chunk_plan"] = kwargs.get("_chunk_plan") or {}
     try:
         return batch(*args, **kwargs)
@@ -102,6 +106,104 @@ def _retry_jax_batch(batch, *args, _prepared=None, **kwargs):
     # chunk's device buffers while the retry tries to allocate a smaller batch.
     kwargs["chunk_size_divisor"] = 2 * kwargs.get("chunk_size_divisor", 1)
     return batch(*args, **kwargs)
+
+
+def _planned_devices():
+    from trex.accelerators import _jax_models
+    from trex.runtime.accelerator_pool import execution_devices
+
+    configured = _jax_models.jax.config.jax_default_device
+    return ((configured,) if configured is not None and configured.platform in ("cpu", "interpreter")
+            else execution_devices(_jax_models._usable_jax_devices())
+            or (_jax_models.jax.devices("cpu")[0],))
+
+
+def _real_accelerator_admitted() -> bool:
+    """Whether the measured device set contains an actual JAX accelerator."""
+    if not HAS_JAX_TREX:
+        return False
+    try:
+        from trex.accelerators import _jax_models
+
+        usable = _jax_models._usable_jax_devices()
+        if not usable:
+            return False
+        real = tuple(
+            device for device in _jax_models.jax.devices()
+            if getattr(device, "platform", None) not in ("cpu", "interpreter")
+        )
+        return any(device in real for device in usable)
+    except (AttributeError, ImportError, RuntimeError, TypeError):
+        return False
+
+
+def _all_cpu_decision(decision) -> bool:
+    return bool(decision) and all(
+        getattr(device, "platform", None) in ("cpu", "interpreter") for device in decision
+    )
+
+
+def _cached_screening_decision(prepared):
+    """Return the cached device choice for a prepared screening batch, or None."""
+    if prepared is None:
+        return None
+    try:
+        from trex.accelerators import _jax_dispatch
+
+        key = _jax_dispatch._decision_key(
+            prepared.evaluate, _planned_devices(), prepared.n_points, prepared.nsamples
+        )
+        return _jax_dispatch._cached_decision(key)
+    except (AttributeError, ImportError, TypeError, ValueError):
+        return None
+
+
+def _cached_full_grid_cpu_device(prepared, time, flux, sigma, bin_integration_days,
+                                 exptime_days, nsamples):
+    """Chosen CPU device for the full observation-grid batch when already measured."""
+    if prepared is None or not HAS_JAX_TREX:
+        return None
+    try:
+        from trex.accelerators import _jax_models
+
+        shared = getattr(_jax_models, "_shared_observation_inputs", None)
+        if shared is None:
+            return None
+        _, eval_times, _, exposure_samples = shared(
+            time, flux, sigma, bin_integration_days, exptime_days, nsamples
+        )
+        kernel = getattr(getattr(prepared, "evaluate", None), "_device_pilot_key", None)
+        if kernel is None:
+            kernel = getattr(getattr(prepared, "evaluate", None), "kernel", None)
+        work = int(eval_times.size) * max(int(exposure_samples), 1)
+        key = (kernel, work, tuple(str(device) for device in _planned_devices()))
+        decision = _jax_models._DEVICE_DECISIONS.get(key)
+        return decision[0] if _all_cpu_decision(decision) else None
+    except (AttributeError, ImportError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _prefetch_cpu_screening(prepared, log_name: str, decision):
+    """Evaluate a prepared screening batch on its chosen CPU device before submission.
+
+    The main thread already prepares the next scenario while the previous one
+    evaluates; running a CPU-chosen screening batch there keeps the accelerator
+    free for the preceding scenario's likelihood stage. The device decision and
+    chunking of the ordinary dispatch path determine the values, so the batch
+    stays bit-identical; any setup failure falls back to the normal path.
+    """
+    if not _all_cpu_decision(decision):
+        return None
+    try:
+        return prepared(_chunk_plan={
+            device: int(prepared.evaluate.n_items) for device in decision
+        })
+    except (MemoryError, OSError, RuntimeError) as exc:
+        host_logger("trex").warning(
+            "TREX %s: screening prefetch failed; retrying in evaluation (%s: %s)",
+            log_name, type(exc).__name__, exc,
+        )
+        return None
 
 
 def _warn_jax_batch_fallback(kind: str, exc: Exception) -> None:
@@ -697,6 +799,7 @@ def _scenario_stages(
 
     log_weight = lnprior_arr + occultor_log_weight + inclination_log_weight
     prepared = None
+    prescreened = None
     jax_call = None
     angular_model = stellar_light is not None and stellar_light.grid.angular is not None
     if np.any(transit_mask):
@@ -750,8 +853,37 @@ def _scenario_stages(
                         log_name, type(exc).__name__,
                     )
                     prepared = None
-            jax_call = partial(_retry_jax_batch, batch, *batch_call.args,
-                               **batch_call.keywords, _prepared=prepared)
+            screening_decision = (
+                _cached_screening_decision(prepared)
+                if screening and prepared is not None and _real_accelerator_admitted() else None
+            )
+            screening_plan = ({device: int(idx_fast.size) for device in screening_decision}
+                              if _all_cpu_decision(screening_decision) else None)
+            full_cpu_device = None
+            if screening_plan is not None:
+                full_cpu_device = _cached_full_grid_cpu_device(
+                    prepared, time, flux, sigma, bin_integration_days,
+                    exptime_days, nsamples,
+                )
+            jax_call = partial(
+                _retry_jax_batch, batch, *batch_call.args,
+                **batch_call.keywords, _prepared=prepared,
+                **({"_chunk_plan": screening_plan} if screening_plan else {}),
+            )
+            if screening_plan is not None and _real_accelerator_admitted():
+                prescreened = _prefetch_cpu_screening(prepared, log_name, screening_decision)
+                if prepared is not None:
+                    try:
+                        prepared._trex_cpu_only = full_cpu_device is not None
+                        prepared._trex_full_cpu_device = full_cpu_device
+                    except (AttributeError, TypeError):
+                        pass
+            elif prepared is not None:
+                try:
+                    prepared._trex_cpu_only = False
+                    prepared._trex_full_cpu_device = None
+                except (AttributeError, TypeError):
+                    pass
 
     # RNG, masking, slicing, quadrature, upload and compilation stay on the
     # caller. Accelerator timing and MC evaluation follow the yield.
@@ -779,13 +911,18 @@ def _scenario_stages(
             evaluated = False
             if jax_call is not None:
                 try:
-                    values = jax_call()
+                    values = prescreened if prescreened is not None else jax_call()
                     if not screening:
                         record_numerical_failure(idx_fast, values, "jax")
                     else:
                         def full_grid(draws):
                             call = likelihood_call(slice(None), idx_fast[draws])
-                            full = _retry_jax_batch(batch, *call.args, **call.keywords)
+                            full_plan = ({full_cpu_device: max(1, int(np.asarray(draws).size))}
+                                         if full_cpu_device is not None else None)
+                            full = _retry_jax_batch(
+                                batch, *call.args, **call.keywords,
+                                **({"_chunk_plan": full_plan} if full_plan else {}),
+                            )
                             record_numerical_failure(idx_fast[draws], full, "jax-full-grid")
                             return full
 
@@ -1039,14 +1176,21 @@ class _ScenarioOverlap:
     def __init__(self) -> None:
         self._enabled = _eval_scenario is _ORIGINAL_EVAL_SCENARIO
         self._executor = ThreadPoolExecutor(max_workers=1) if self._enabled else None
-        self._pending = None
+        self._cpu_executor = ThreadPoolExecutor(max_workers=1) if self._enabled else None
+        self._pending = deque()
+        self._last = None
+
+    def _commit_one(self) -> None:
+        future, record, _, _ = self._pending.popleft()
+        record(future.result())
 
     def submit(self, call: partial, record) -> None:
         if not self._enabled:
             record(call())
             return
-        previous = ((self._pending[0], self._pending[2], self._pending[3])
-                    if self._pending is not None else None)
+        if len(self._pending) >= 2:
+            self._commit_one()
+        previous = self._last
         stages = _scenario_stages(*call.args, **call.keywords, _previous_scenario=previous)
         try:
             prepared = next(stages)
@@ -1057,19 +1201,33 @@ class _ScenarioOverlap:
         except BaseException:
             self.wait()
             raise
-        self.wait()
         kernel = getattr(getattr(prepared, "evaluate", None), "kernel", None)
+        cpu_only = bool(getattr(prepared, "_trex_cpu_only", False))
+        executor = self._cpu_executor if cpu_only else self._executor
         # The device lease lives in context variables, so the worker runs in a copy.
-        future = self._executor.submit(contextvars.copy_context().run, _finish_stages, stages)
-        self._pending = (future, record, call.keywords.get("ldc_scenario"),
-                         kernel)
+        future = executor.submit(contextvars.copy_context().run, _finish_stages, stages)
+        self._pending.append((future, record, call.keywords.get("ldc_scenario"), kernel))
+        self._last = (future, call.keywords.get("ldc_scenario"), kernel)
 
     def wait(self) -> None:
-        if self._pending is not None:
-            future, record, _, _ = self._pending
-            self._pending = None
-            record(future.result())
+        error = None
+        while self._pending:
+            future, record, _, _ = self._pending.popleft()
+            try:
+                value = future.result()
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+                continue
+            if error is None:
+                record(value)
+        if error is not None:
+            raise error
 
     def close(self) -> None:
-        if self._executor is not None:
-            self._executor.shutdown(wait=True)
+        try:
+            self.wait()
+        finally:
+            for executor in (self._executor, self._cpu_executor):
+                if executor is not None:
+                    executor.shutdown(wait=True)

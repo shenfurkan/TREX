@@ -55,6 +55,11 @@ from trex.accelerators._jax_dispatch import _whole_blocks as _whole_blocks
 from trex.accelerators._jax_dispatch import _PreparedBatch as _PreparedBatch
 from trex.accelerators._jax_dispatch import _plan_batch_chunk as _plan_batch_chunk
 from trex.accelerators._jax_dispatch import _run_jax_chunks as _run_jax_chunks
+from trex.accelerators._kepler_culling import (
+    _WINDOW_MIN_DRAWS as _WINDOW_MIN_DRAWS,
+    _WindowedBatchEvaluator as _WindowedBatchEvaluator,
+    _observation_window_set as _observation_window_set,
+)
 
 # Retain every eligible device. Placement belongs to each runtime batch, not
 # process-global JAX configuration. Capacity is a policy, not a speed prediction.
@@ -222,6 +227,100 @@ if HAS_JAX_TREX:
             ecc_arr, w_arr, cfr_arr,
         )
 
+    def _row_window_arrays(time, bin_weights, row_indices):
+        if bin_weights is None:
+            return time[row_indices], None
+        n_nodes = bin_weights.shape[-1]
+        times = time.reshape((time.size // n_nodes, n_nodes))[row_indices]
+        weights = (bin_weights[row_indices] if bin_weights.ndim == 2
+                   else jnp.broadcast_to(bin_weights, row_indices.shape + (n_nodes,)))
+        return times, weights
+    def _out_of_window_chi2(chi2_in, chi2_base, baseline, moments):
+        sdd, sd, sde, se, see, s0 = moments
+        offset = baseline - 1.0
+        total = sdd + offset * offset * s0 + baseline * baseline * see - 2.0 * offset * sd - 2.0 * baseline * sde + 2.0 * offset * baseline * se
+        return -0.5 * (total - chi2_base + chi2_in)
+    def _window_draw_inputs(time, flux_obs, inv_sigma_sq, bin_weights, row_indices, row_weights):
+        flux_vec = jnp.broadcast_to(flux_obs, inv_sigma_sq.shape)
+        inv_vec = jnp.broadcast_to(inv_sigma_sq, inv_sigma_sq.shape)
+        times, all_weights = _row_window_arrays(time, bin_weights, row_indices)
+        weights = (all_weights if bin_weights is not None else
+                   jnp.zeros(row_indices.shape, dtype=flux_vec.dtype))
+        return times, weights, flux_vec[row_indices], inv_vec[row_indices], row_weights[row_indices]
+    @partial(jax.jit, static_argnames=("nsamples",))
+    def _batch_lnL_windowed_TP_jit(
+        time, flux_obs, inv_sigma_sq, p_orb, exptime_days, companion_is_host, nsamples,
+        bin_weights, baseline_moments, row_weights, rp_arr, inc_arr, a_cm_arr, R_host_arr,
+        u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr, row_indices, row_mask,
+    ):
+        times, weights_all, flux_sel, inv_sel, row_weight_sel = _window_draw_inputs(
+            time, flux_obs, inv_sigma_sq, bin_weights, row_indices, row_weights)
+
+        def single_eval(r_p, inc_val, a_val, r_host, u1_val, u2_val, ecc_val, w_val, cfr_val,
+                        t_draw, f_draw, i_draw, mask_draw, w_draw, a_draw):
+            model = _jax_orbits._simulate_tp_jax(
+                t_draw, r_p, p_orb, inc_val, a_val, r_host, u1_val, u2_val,
+                exptime_days, ecc=ecc_val, argp_deg=w_val, companion_fluxratio=cfr_val,
+                companion_is_host=companion_is_host, nsamples=nsamples,
+                compute_dtype=_MODEL_COMPUTE_DTYPE)
+            if bin_weights is not None:
+                model = jnp.sum(model * w_draw, axis=-1)
+            chi2_in = jnp.sum(jnp.where(mask_draw, i_draw * jnp.square(f_draw - model), 0.0))
+            host = jnp.where(companion_is_host, cfr_val, 1.0 - cfr_val)
+            baseline = jnp.where(cfr_val > 0.0, host * 1.0 + (1.0 - host), 1.0)
+            chi2_base = jnp.sum(jnp.where(
+                mask_draw, i_draw * jnp.square(f_draw - baseline * a_draw), 0.0))
+            return chi2_in, chi2_base, baseline
+
+        chi2_in, chi2_base, baseline = jax.vmap(single_eval)(
+            rp_arr, inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr,
+            times, flux_sel, inv_sel, row_mask, weights_all, row_weight_sel)
+        return _out_of_window_chi2(chi2_in, chi2_base, baseline, baseline_moments)
+    @partial(jax.jit, static_argnames=("nsamples", "secondary_to_host"))
+    def _batch_lnL_windowed_EB_jit(
+        time, flux_obs, inv_sigma_sq, p_orb, exptime_days, companion_is_host, nsamples,
+        bin_weights, secondary_to_host, baseline_moments, row_weights, reb_arr, feb_arr,
+        inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr, eb_u1_arr, eb_u2_arr, ecc_arr,
+        w_arr, cfr_arr, row_indices, row_mask,
+    ):
+        times, weights_all, flux_sel, inv_sel, row_weight_sel = _window_draw_inputs(
+            time, flux_obs, inv_sigma_sq, bin_weights, row_indices, row_weights)
+
+        def single_eval(r_eb, f_eb, inc_val, a_val, r_host, u1_val, u2_val, eb_u1, eb_u2,
+                        ecc_val, w_val, cfr_val, t_draw, f_draw, i_draw, mask_draw,
+                        w_draw, a_draw):
+            model = _jax_orbits._simulate_eb_jax(
+                t_draw, r_eb, None if secondary_to_host else f_eb, p_orb, inc_val, a_val,
+                r_host, u1_val, u2_val, exptime_days, ecc=ecc_val, argp_deg=w_val,
+                companion_fluxratio=cfr_val, companion_is_host=companion_is_host,
+                nsamples=nsamples, u1_EB=eb_u1, u2_EB=eb_u2,
+                secondary_to_host_flux_ratio=f_eb if secondary_to_host else None,
+                compute_dtype=_MODEL_COMPUTE_DTYPE)
+            if bin_weights is not None:
+                model = jnp.sum(model * w_draw, axis=-1)
+            chi2_in = jnp.sum(jnp.where(mask_draw, i_draw * jnp.square(f_draw - model), 0.0))
+            if secondary_to_host:
+                host = jnp.where(companion_is_host, cfr_val, 1.0 - cfr_val)
+                secondary = f_eb * host
+                total = 1.0 + secondary
+                weights = host / total, secondary / total, (1.0 - host) / total
+            else:
+                companion = cfr_val / (1.0 - cfr_val)
+                secondary = f_eb / (1.0 - f_eb)
+                host = jnp.where(companion_is_host, companion, 1.0)
+                other = jnp.where(companion_is_host, 1.0, companion)
+                total = host + secondary + other
+                weights = host / total, secondary / total, other / total
+            baseline = (weights[0] + weights[1]) + weights[2]
+            chi2_base = jnp.sum(jnp.where(
+                mask_draw, i_draw * jnp.square(f_draw - baseline * a_draw), 0.0))
+            return chi2_in, chi2_base, baseline
+
+        chi2_in, chi2_base, baseline = jax.vmap(single_eval)(
+            reb_arr, feb_arr, inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr,
+            eb_u1_arr, eb_u2_arr, ecc_arr, w_arr, cfr_arr,
+            times, flux_sel, inv_sel, row_mask, weights_all, row_weight_sel)
+        return _out_of_window_chi2(chi2_in, chi2_base, baseline, baseline_moments)
 
 # NUMERICAL_POLICY: multiplier on the nominal model-grid size to account for the
 # temporaries XLA holds per draw (Kepler solve, sky separation, limb-darkened
@@ -329,11 +428,22 @@ def _shared_observation_inputs(time, flux_obs, sigma, bin_integration_days, expt
 
 
 def _evaluate_batch(kernel, shared, draws, n_items, eval_times, exposure_samples,
-                    chunk_size_divisor, chunk_plan, prepare_only):
-    evaluate = BatchEvaluator(
-        jax, jnp, kernel, shared, draws, eval_times.size * exposure_samples,
-        static_arguments=("companion_is_host", "nsamples", "secondary_to_host"),
-    )
+                    chunk_size_divisor, chunk_plan, prepare_only, *, family=None, window_meta=None):
+    if (HAS_JAX_TREX and window_meta is not None and family is not None
+            and n_items >= _WINDOW_MIN_DRAWS):
+        window_kernel = (_batch_lnL_windowed_TP_jit if family == "tp"
+                         else _batch_lnL_windowed_EB_jit)
+        evaluate = _WindowedBatchEvaluator(
+            jax, jnp, kernel, window_kernel, shared, draws,
+            eval_times.size * exposure_samples,
+            static_arguments=("companion_is_host", "nsamples", "secondary_to_host"),
+            family=family, window_meta=window_meta, pilot_draws=DEVICE_PILOT_DRAWS,
+        )
+    else:
+        evaluate = BatchEvaluator(
+            jax, jnp, kernel, shared, draws, eval_times.size * exposure_samples,
+            static_arguments=("companion_is_host", "nsamples", "secondary_to_host"),
+        )
     if prepare_only:
         return _PreparedBatch(evaluate, eval_times.size, exposure_samples)
     return _run_jax_chunks(
@@ -392,7 +502,13 @@ def batch_lnL_TP(
         cfr_arr=_per_draw(companion_fluxratio, n_items, "companion_fluxratio"),
     )
     return _evaluate_batch(_batch_lnL_TP_jit, shared, draws, n_items, eval_times, exposure_samples,
-                           chunk_size_divisor, _chunk_plan, _prepare_only)
+                           chunk_size_divisor, _chunk_plan, _prepare_only,
+                           family="tp",
+                           window_meta=(
+                               _observation_window_set(
+                                   time, eval_times, bin_weights, exposure_samples,
+                                   exptime_days, float(p_orb))
+                               if n_items >= _WINDOW_MIN_DRAWS else None))
 
 
 def batch_lnL_EB(
@@ -466,7 +582,13 @@ def batch_lnL_EB(
         cfr_arr=_per_draw(companion_fluxratio, n_items, "companion_fluxratio"),
     )
     return _evaluate_batch(_batch_lnL_EB_jit, shared, draws, n_items, eval_times, exposure_samples,
-                           chunk_size_divisor, _chunk_plan, _prepare_only)
+                           chunk_size_divisor, _chunk_plan, _prepare_only,
+                           family="eb",
+                           window_meta=(
+                               _observation_window_set(
+                                   time, eval_times, bin_weights, exposure_samples,
+                                   exptime_days, float(p_orb))
+                               if n_items >= _WINDOW_MIN_DRAWS else None))
 
 
 __all__ = [

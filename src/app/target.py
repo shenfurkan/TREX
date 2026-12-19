@@ -616,7 +616,7 @@ class target:
     @record_target_failure
     def calc_probs(self, time: np.ndarray, flux_0: np.ndarray, flux_err_0: float, P_orb,
                    contrast_curve_file: str = None, filt: str = "TESS", N: int = 1000000,
-                   parallel: bool = False, drop_scenario: list = [],  # noqa: B006 - upstream API
+                   parallel: bool = True, drop_scenario: list = [],  # noqa: B006 - upstream API
                    verbose: int = 1, flatpriors: bool = False, exptime: float = 0.00139,
                    nsamples: int = 20, molusc_file: str = None,
                    escalation_checkpoint_directory=None, escalation_state_in=None,
@@ -628,8 +628,9 @@ class target:
         are normalized aperture flux and its fixed, noise-calibrated uncertainty.
         N defaults to 1,000,000 per scenario; smaller budgets are for tests only.
         ``exptime`` must equal the bound native exposure: the legacy default is
-        not evidence of a measured cadence. ``parallel`` selects nested-worker
-        concurrency; the MC engine retains its measured device/resource policy.
+        not evidence of a measured cadence. ``parallel`` defaults to using every
+        resolved core for nested-worker concurrency; the MC engine retains its
+        measured device/resource policy.
         Unsupported upstream options raise rather than silently altering priors.
         With ``escalation_state_out``, pending state is returned in that
         mapping without publishing incomplete probability or fit fields.

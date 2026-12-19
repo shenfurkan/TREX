@@ -26,7 +26,6 @@ from trex.accelerators._limb_dark_quadrature import (
 from trex.accelerators._jax_runtime import jax, jnp, core_limb_dark
 from trex.accelerators._kepler_culling import _mean_anomaly, contact_windows, in_contact_window
 from trex.foundation.constants import Rearth, Rsun
-from trex.models.flux_calibration import binary_flux_weights
 from jaxoplanet.core.kepler import kepler as _device_kepler
 
 
@@ -374,9 +373,11 @@ def _simulate_eb_jax(
         total = host + secondary + other
         weights = host / total, secondary / total, other / total
     else:
-        weights = binary_flux_weights(
-            jnp.asarray(secondary_to_host_flux_ratio, dtype=weight_dtype), companion,
-            companion_is_host, array_module=jnp)
+        secondary_ratio = jnp.asarray(secondary_to_host_flux_ratio, dtype=weight_dtype)
+        host = jnp.where(companion_is_host, companion, 1.0 - companion)
+        secondary = secondary_ratio * host
+        total = 1.0 + secondary
+        weights = host / total, secondary / total, (1.0 - host) / total
     model = weights[0] * primary_flux + weights[1] * secondary_flux + weights[2]
     # Invalid radius ratios must remain failures, not diluted flat curves.
     failure = (jnp.asarray(jnp.nan, dtype=jnp.float64) if single_precision
