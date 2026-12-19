@@ -15,7 +15,7 @@ from trex.evidence.nested_checkpoint import CheckpointInputMismatch, NestedCheck
 from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
 
 
-VERSION = "mc-pilot-defensive-v3"
+VERSION = "mc-pilot-defensive-v4"
 ESTIMATOR = "mc-pilot-defensive-importance"
 pilot_seed = ContextVar("trex_mc_importance_pilot_seed", default=None)
 native_stage = ContextVar("trex_mc_importance_native_stage", default=None)
@@ -73,14 +73,13 @@ def make_centres(logw, occultor, eccentricity, argument, inclination, band_low,
     finite = np.flatnonzero(np.isfinite(logw))
     if finite.size == 0:
         return None
-    # At pilot ESS near 1 the plain weights name one draw, which leaves a singular kernel covariance.
-    power = tempering_exponent(logw[finite], controls._IMPORTANCE_PILOT_ESS)
-    weights = np.exp(power * (logw[finite] - np.max(logw[finite])))
-    weights /= weights.sum()
+    # Equal weights on the finite pilot support select centres from the transit geometry alone;
+    # likelihood-weighted selection would depend on differences below the pilot's own noise.
     tag = int.from_bytes(hashlib.sha256(repr(scenario).encode()).digest()[:8], "little")
     rng = np.random.default_rng(np.random.SeedSequence([int(seed), tag, 0]))
     positions = (rng.random() + np.arange(controls._IMPORTANCE_CENTRES)) / controls._IMPORTANCE_CENTRES
-    selected = finite[np.minimum(np.searchsorted(np.cumsum(weights), positions), finite.size - 1)]
+    cumulative = np.arange(1, finite.size + 1) / finite.size
+    selected = finite[np.minimum(np.searchsorted(cumulative, positions), finite.size - 1)]
     # Invert nested_integrands' transit-conditioned inclination transform; all values are unitless.
     band = np.asarray(band_low)[selected]
     if not np.isfinite(band).all() or np.any(band < 0.0) or np.any(band >= 1.0):

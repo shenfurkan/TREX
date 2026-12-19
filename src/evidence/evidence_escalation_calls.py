@@ -8,6 +8,7 @@ from trex.runtime.logging import host_logger
 import math
 import json
 import os
+import threading
 import time as _time
 import traceback
 from contextvars import ContextVar
@@ -121,6 +122,18 @@ def _blackjax_likelihood_call_cap(
 # earlier remaining host deadline when setup/earlier phases used that allowance.
 _DEFAULT_ESCALATION_WALL_SECONDS = 540 * 60.0
 _escalation_runtime = ContextVar("trex_escalation_runtime", default=None)
+_JOURNAL_LOCKS_GUARD = threading.Lock()
+_JOURNAL_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _journal_lock(directory: Path) -> threading.Lock:
+    key = str(directory)
+    with _JOURNAL_LOCKS_GUARD:
+        lock = _JOURNAL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _JOURNAL_LOCKS[key] = lock
+        return lock
 
 
 # Proposal-support diagnostic labels retained for callers. They describe
@@ -537,15 +550,18 @@ def _nested_call(
         raise
     finally:
         cost["wall_seconds"] = _time.monotonic() - started
-        costs.append(cost)
-        if directory is not None:
-            temporary = directory / "attempts.jsonl.tmp"
-            with temporary.open("w", encoding="utf-8") as stream:
-                for entry in costs:
-                    stream.write(json.dumps(entry) + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, directory / "attempts.jsonl")
+        if directory is None:
+            costs.append(cost)
+        else:
+            with _journal_lock(directory):
+                costs.append(cost)
+                temporary = directory / "attempts.jsonl.tmp"
+                with temporary.open("w", encoding="utf-8") as stream:
+                    for entry in costs:
+                        stream.write(json.dumps(entry) + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, directory / "attempts.jsonl")
     wall_seconds = _time.monotonic() - started
     name = _scenario_name(plan["index"])
     stop = result.stop_reason if importance_posterior is None else result.estimator

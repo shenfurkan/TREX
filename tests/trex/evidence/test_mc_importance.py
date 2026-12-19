@@ -39,21 +39,29 @@ def _unit_points(dimensions=4, value=0.5):
     return np.full((controls._IMPORTANCE_CENTRES, dimensions), value).tolist()
 
 
-def test_centres_invert_the_inclination_band_and_sort_the_background(monkeypatch):
-    monkeypatch.setattr(controls, "_IMPORTANCE_PILOT_ESS", 1.0)
+def test_centres_invert_the_inclination_band_and_sort_the_background():
     logw = np.array([-np.inf, -50.0, 0.0, -50.0])
-    inclination = np.array([0.1, 0.2, 0.5, 0.9])
+    inclination = np.array([0.9, 0.4, 0.5, 0.9])
     band_low = np.full(4, 0.25)
-    occultor, ecc, argument = (np.array([0.1, 0.2, 0.3, 0.4]) * scale for scale in (1.0, 2.0, 0.5))
-    magnitudes = np.array([12.0, 10.0, 10.0, 11.0])
-    rows = np.array([3, 0, 2, 1])
-    population = {"tess_mag": magnitudes, "resolved_match": [False, True, False, False]}
+    occultor, ecc, argument = (np.array([0.4, 0.2, 0.3, 0.4]) * scale for scale in (1.0, 2.0, 0.5))
+    magnitudes = np.array([11.0, 12.0, 10.0, 11.0])
+    rows = np.array([0, 1, 2, 3])
+    population = {"tess_mag": magnitudes, "resolved_match": [True, False, False, False]}
     centres = stage.make_centres(logw, occultor, ecc, argument, inclination, band_low,
                                  [(rows, np.array([0.1, 0.2, 0.7, 0.4]))], population,
                                  seed=5, scenario=("BTP", True, False), target_tess_mag=10.0)
-    # Only draw 2 carries weight; row 2 is first once resolved row 1 is excluded.
-    np.testing.assert_allclose(centres, np.tile([0.3, 0.6, 0.15, (0.5-0.25)/0.75, 0.5/3, 0.7],
-                                                 (controls._IMPORTANCE_CENTRES, 1)))
+    # Equal weights sample the three finite draws; the -inf draw is excluded. Row 2 is first
+    # once resolved row 0 is excluded.
+    expected = np.array([
+        [0.2, 0.4, 0.1, (0.4-0.25)/0.75, 2.5/3, 0.2],
+        [0.3, 0.6, 0.15, (0.5-0.25)/0.75, 0.5/3, 0.7],
+        [0.4, 0.8, 0.2, (0.9-0.25)/0.75, 1.5/3, 0.4],
+    ])
+    matches = np.all(np.isclose(centres[:, None, :], expected[None, :, :]), axis=2)
+    assert np.all(matches.sum(axis=1) == 1)
+    counts = matches.sum(axis=0)
+    assert counts.min() >= controls._IMPORTANCE_CENTRES // 3 - 1
+    assert counts.max() <= controls._IMPORTANCE_CENTRES // 3 + 1
 
 
 def test_handoff_refuses_a_changed_seed_centre_or_version():

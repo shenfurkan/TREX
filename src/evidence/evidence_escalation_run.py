@@ -5,6 +5,9 @@ from __future__ import annotations
 from trex.runtime.logging import host_logger
 
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from functools import partial
 import math
 import time as _time
 from pathlib import Path
@@ -60,6 +63,7 @@ from trex.evidence.nested_controls import (
     _nested_estimator_requested,
     _selected_nested_estimator,
 )
+from trex.runtime.hardware import resolve_n_jobs
 
 
 def _record_numerical_failure(outcome, name, exc):
@@ -78,6 +82,25 @@ def _record_unmet(outcome, name, reason):
     outcome["unmet_reasons"][name] = reason
     if outcome["unmet_reason"] is None:
         outcome["unmet_reason"] = reason
+
+
+def _ensemble_extra_runs(plan, call_inputs, extra_seeds, n_live_points):
+    """Yield the additional ensemble runs in seed order, sharing workers when available."""
+    workers = resolve_n_jobs(call_inputs.get("n_jobs"))
+    if workers <= 1 or len(extra_seeds) <= 1:
+        for seed in extra_seeds:
+            yield _nested_call(plan, **call_inputs, random_seed=seed, n_live_points=n_live_points)
+        return
+    extra_inputs = {**call_inputs, "n_jobs": max(1, workers // len(extra_seeds))}
+    with ThreadPoolExecutor(max_workers=len(extra_seeds)) as pool:
+        futures = [
+            pool.submit(copy_context().run, partial(
+                _nested_call, plan, **extra_inputs, random_seed=seed, n_live_points=n_live_points,
+            ))
+            for seed in extra_seeds
+        ]
+        for future in futures:
+            yield future.result()
 
 
 @_bounded_escalation
@@ -395,13 +418,11 @@ def run_nested_escalation(
             MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY * _BOUND_ACCEPTANCE_FRACTION
         ):
             acceptance = "ensemble"
+            extra_seeds = [
+                seeds[index * _ENSEMBLE_RUNS + extra] for extra in range(1, _ENSEMBLE_RUNS)
+            ]
             try:
-                for extra in range(1, _ENSEMBLE_RUNS):
-                    more = _nested_call(
-                        plan, **call_inputs,
-                        random_seed=seeds[index * _ENSEMBLE_RUNS + extra],
-                        n_live_points=n_live_points,
-                    )
+                for more in _ensemble_extra_runs(plan, call_inputs, extra_seeds, n_live_points):
                     more_cap = _nested_likelihood_call_cap(more)
                     if _is_unresolved_nested_run(more):
                         if more.stopped_short or more.budget_exhausted or (
