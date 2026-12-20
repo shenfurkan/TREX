@@ -8,7 +8,7 @@ from tests.fixtures.synthetic_observations import (
 )
 from trex.accelerators import _jax_models as models
 from trex.accelerators import _jax_orbits
-from trex.evidence import _jax_eb_unit_integrand, mc_importance, nested_controls, nested_importance
+from trex.evidence import _jax_unit_integrand, mc_importance, nested_controls, nested_importance
 from trex.evidence.marginal_likelihoods import SCENARIO_EB, calc_target_evidences, compute_fpp_nfpp
 from trex.evidence.nested_integrands import _EclipsingPairIntegrand
 from trex.foundation.constants import Rsun
@@ -112,13 +112,13 @@ def test_native_eb_traces_one_quadratic_disc_kernel(monkeypatch):
     )
     native = reference.jax_unit_integrand(device=models.jax.devices("cpu")[0])
     calls = []
-    original = _jax_eb_unit_integrand._quadratic_flux_delta
+    original = _jax_unit_integrand._quadratic_flux_delta
 
     def record(*args):
         calls.append(args[1].shape)
         return original(*args)
 
-    monkeypatch.setattr(_jax_eb_unit_integrand, "_quadratic_flux_delta", record)
+    monkeypatch.setattr(_jax_unit_integrand, "_quadratic_flux_delta", record)
     with models.jax.default_device(models.jax.devices("cpu")[0]):
         models.jax.make_jaxpr(models.jax.vmap(native.evaluate))(np.full((2, 4), 0.5))
     assert len(calls) == 1, f"native CPU EB: expected one quadratic disc calculation per node, traced {calls}"

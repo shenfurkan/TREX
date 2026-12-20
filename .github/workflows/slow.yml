@@ -48,6 +48,7 @@ jobs:
               --ignore=tests/trex/evidence/test_trex_blackjax_reassessment.py
               --ignore=tests/trex/evidence/test_trex_blackjax_shrinkage_diagnosis.py
               --ignore=tests/trex/evidence/test_trex_blackjax_vectorized_calibration.py
+            xdist: "-n 4"
           - name: accelerators
             timeout: 350
             paths: tests/trex/accelerators
@@ -70,4 +71,4 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv python install 3.14
       - run: uv sync --locked --python 3.14
-      - run: uv run pytest -q -m 'slow and not network' ${{ matrix.paths }}
+      - run: uv run pytest -q ${{ matrix.xdist || '' }} -m 'slow and not network' ${{ matrix.paths }}
