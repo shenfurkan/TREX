@@ -66,8 +66,8 @@ differences. Do not treat either number as ground truth.
 
 ### Which version is this documentation for?
 
-TREX `1.0.3`, the version declared in `pyproject.toml`. The Git tag
-`v1.0.3` identifies the source for the wheel and source distribution.
+TREX `1.0.4`, the version declared in `pyproject.toml`. The Git tag
+`v1.0.4` identifies the source for the wheel and source distribution.
 
 ### Is TREX on PyPI?
 

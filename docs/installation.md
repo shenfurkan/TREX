@@ -2,7 +2,7 @@
 
 This page covers installing TREX, the platforms it can run on, and the checks
 that show an installation is intact. The package metadata declares `trex`
-version `1.0.3` and Python `>=3.12,<3.15`.
+version `1.0.4` and Python `>=3.12,<3.15`.
 
 ## Requirements and support status
 

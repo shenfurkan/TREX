@@ -64,7 +64,10 @@ def test_gpu_working_set_is_not_limited_by_unrelated_host_model_grid_memory(monk
     import trex.runtime.hardware as hardware
     from trex.accelerators import _jax_models as models
 
-    if not models.HAS_JAX_TREX or not models.JAX_USABLE_DEVICES:
+    if not models.HAS_JAX_TREX or not any(
+        device.platform not in ("cpu", "interpreter")
+        for device in models.JAX_USABLE_DEVICES
+    ):
         pytest.skip("requires an actual accelerator for compiler memory analysis")
     _accelerator_chosen(monkeypatch, models)
     inputs = _inputs()
@@ -209,7 +212,10 @@ def test_the_next_block_is_dispatched_before_the_current_one_is_read(monkeypatch
 def test_auto_gpu_tail_reuses_the_planned_compiled_shape(monkeypatch):
     from trex.accelerators import _jax_models as models
 
-    if not models.HAS_JAX_TREX or not models.JAX_USABLE_DEVICES:
+    if not models.HAS_JAX_TREX or not any(
+        device.platform not in ("cpu", "interpreter")
+        for device in models.JAX_USABLE_DEVICES
+    ):
         pytest.skip("requires accelerator compiler memory analysis")
     _accelerator_chosen(monkeypatch, models)
     inputs = _inputs()
@@ -238,7 +244,10 @@ def test_auto_batch_reduces_a_compiler_allocation_failure_before_reference_fallb
     from trex.runtime.accelerator_pool import observe_accelerator_admissions
     from trex.accelerators import _jax_models as models
 
-    if not models.HAS_JAX_TREX or not models.JAX_USABLE_DEVICES:
+    if not models.HAS_JAX_TREX or not any(
+        device.platform not in ("cpu", "interpreter")
+        for device in models.JAX_USABLE_DEVICES
+    ):
         pytest.skip("requires accelerator compiler memory analysis")
     _accelerator_chosen(monkeypatch, models)
     from jax.stages import Lowered

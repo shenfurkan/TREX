@@ -71,7 +71,7 @@ from archives or accept an externally calibrated `TargetScene`.
   host application may call them, but TREX does not depend on the host's
   workspace layout, private records or candidate metadata.
 
-This documentation describes TREX `1.0.3`, the version declared in the
+This documentation describes TREX `1.0.4`, the version declared in the
 package metadata. If a page and the source disagree, the source is
 authoritative. TREX is licensed under GPL-3.0-or-later; bundled catalogue tables
 keep their own attribution notices.
