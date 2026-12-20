@@ -30,7 +30,7 @@ from trex.stellar_light import passband as bandpass
 from trex.foundation import physical_constants as physical
 from trex.populations import priors
 from trex.populations.mass_ratio_priors import broken_power_law_coefficients
-from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _disc_flux, _photometry_on_device, _quadratic_flux_delta
+from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _disc_flux_pair, _photometry_on_device
 from trex.foundation.constants import G, Msun, Rsun
 from trex.stellar_light import host_limb_darkening as ldc
 
@@ -78,6 +78,7 @@ class FixedHostEclipsingPairUnitIntegrand:
     """Actual EB/EBx2P integrand; setup retains coefficients, evaluation is JAX."""
 
     claim_eligible = False
+    window_is_eb = True
 
     def __init__(self, reference, *, device):
         if reference.hosted or reference.population is not None:
@@ -93,6 +94,20 @@ class FixedHostEclipsingPairUnitIntegrand:
             raise ValueError("target_feh must be finite for secondary limb darkening")
         self.device = device
         self.time, self.weights, self.flux, self.sigma, self.u_coeffs = _photometry_on_device(reference, device)
+        self.observation_time = np.asarray(reference.time, dtype=np.float64)
+        self.exptime_days = float(reference.exptime_days)
+        self.nsamples = int(reference.nsamples)
+        weights_host = np.asarray(self.weights, dtype=np.float64)
+        if weights_host.ndim == 1:
+            row_weights = np.full(self.observation_time.size,
+                                  float(np.sum(weights_host, dtype=np.float64)),
+                                  dtype=np.float64)
+        else:
+            row_weights = np.sum(weights_host, axis=-1, dtype=np.float64)
+        self.row_weights = models.jax.device_put(
+            models.jnp.asarray(row_weights, dtype=models.jnp.float64), device)
+        self._window_meta = None
+        self._window_meta_ready = False
         self.baseline = (None if reference.baseline_likelihood is None
                          else reference.baseline_likelihood.on_device(device))
         self.period_days = float(reference.effective_period)
@@ -340,16 +355,9 @@ class FixedHostEclipsingPairUnitIntegrand:
                 # geometry as the Monte Carlo paths; it is not a second orbit.
                 separation, front = _jax_orbits._sky_geometry(
                     self.time, self.period_days, axis, inc, ecc, argp, 0.0)
-                if primary_profile is None and secondary_profile is None:
-                    primary_delta, secondary_delta = _jax_orbits._quadratic_pair_delta(
-                        separation, k, primary_u, secondary_u, front, disc_kernel=_quadratic_flux_delta,
-                        vectorized=True)
-                    primary_instant, secondary_instant = 1.0 + primary_delta, 1.0 + secondary_delta
-                else:
-                    primary_instant = _disc_flux(separation, k, primary_u, front,
-                                                  angular_profile=primary_profile)
-                    secondary_instant = _disc_flux(separation / k, 1.0 / k, secondary_u, ~front,
-                                                    angular_profile=secondary_profile)
+                primary_instant, secondary_instant = _disc_flux_pair(
+                    separation, k, primary_u, secondary_u,
+                    primary_profile, secondary_profile, front)
                 primary = jnp.sum(primary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
                 secondary = jnp.sum(secondary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
                 valid_p = jnp.isfinite(separation).all() & jnp.isfinite(primary_instant).all()
@@ -370,6 +378,128 @@ class FixedHostEclipsingPairUnitIntegrand:
             # support (-inf, valid), exactly as the scalar integrand returns
             # -inf before the relation is evaluated; the relation's NaN there is
             # not a numerical failure and must not abort the native sampler.
+            mass = q * self.host_mass
+            in_relation_domain = ((mass >= stellar.STELLAR_RELATIONS_MASS_MIN_SOLAR)
+                                  & (mass <= stellar.STELLAR_RELATIONS_MASS_MAX_SOLAR))
+
+            def on_finite(_unused):
+                return jax.lax.cond(in_relation_domain & support, on_support, lambda _unused: zero, None)
+
+            return jax.lax.cond(jnp.isfinite(parameters).all()
+                                & (jnp.isfinite(teff) | ~in_relation_domain),
+                                on_finite, lambda _unused: failure, None)
+
+        return jax.lax.cond(jnp.isfinite(point).all(),
+                            lambda _unused: jax.lax.cond(jnp.all((point >= 0.0) & (point < 1.0)), on_cube, lambda _unused: zero, None),
+                            lambda _unused: failure, None)
+
+    def window_metadata(self):
+        """Observation rows and per-row quadrature offsets for host-side culling."""
+        if not hasattr(self, "_window_meta_ready"):
+            return None
+        if not self._window_meta_ready:
+            from trex.accelerators import _kepler_culling as culling
+
+            self._window_meta = culling._observation_window_set(
+                self.observation_time, np.asarray(self.time, dtype=np.float64),
+                np.asarray(self.weights, dtype=np.float64), self.nsamples,
+                self.exptime_days, self.period_days)
+            if self._window_meta is not None and self.photon_light is None:
+                u1, u2 = (float(value) for value in np.asarray(self.u_coeffs, dtype=np.float64))
+                if not (math.isfinite(u1) and math.isfinite(u2)) or (6.0 - 2.0 * u1 - u2) / 6.0 == 0.0:
+                    self._window_meta = None
+            self._window_meta_ready = True
+        return self._window_meta
+
+    def window_bounds(self, unit_point):
+        """Device orbital geometry for the conservative contact windows."""
+        jnp = models.jnp
+        point = jnp.asarray(unit_point, dtype=jnp.float64)
+        if point.shape != (4,):
+            raise ValueError("the fixed-host EB unit point must have shape (4,)")
+        q, ecc, argp, _inc = self.prior_transform(point)
+        radius, _teff = self.secondary_geometry(q)
+        axis = self._axis(q)
+        return jnp.stack((ecc, argp, axis, radius / self.host_radius))
+
+    def _selected_support_model(self, q, ecc, argp, inc, radius, teff, k, axis,
+                                row_indices, row_mask):
+        jnp = models.jnp
+        primary_u = self.u_coeffs
+        primary_profile, secondary_profile = None, None
+        if self.photon_light is None:
+            secondary_u, grid_valid, clamped = self.secondary_grid(q, radius, teff)
+            ratio = self.secondary_flux_ratio(q, radius, teff)
+        else:
+            first, first_valid = self.photon_light.prepare_component(
+                self.host_teff, self.host_mass, self.host_radius, self.host_metallicity, self.host_av_mag)
+            second, second_valid = self.photon_light.prepare_component(
+                teff, q*self.host_mass, radius, self.host_metallicity, self.host_av_mag)
+            ratio = (radius/self.host_radius)**2 * second.surface_photon_flux/first.surface_photon_flux
+            primary_u, secondary_u = jnp.stack((first.u1, first.u2)), jnp.stack((second.u1, second.u2))
+            primary_profile, secondary_profile = first.angular_profile, second.angular_profile
+            grid_valid, clamped = first_valid & second_valid, jnp.asarray(False)
+        n_obs = self.observation_time.size
+        n_nodes = self.weights.shape[-1]
+        selected_time = self.time.reshape((n_obs, n_nodes))[row_indices].reshape(-1)
+        separation, front = _jax_orbits._sky_geometry(
+            selected_time, self.period_days, axis, inc, ecc, argp, 0.0)
+        primary_instant, secondary_instant = _disc_flux_pair(
+            separation, k, primary_u, secondary_u,
+            primary_profile, secondary_profile, front)
+        selected_weights = self.weights if self.weights.ndim == 1 else self.weights[row_indices]
+        primary = jnp.sum(primary_instant.reshape((-1, n_nodes)) * selected_weights, axis=1)
+        secondary = jnp.sum(secondary_instant.reshape((-1, n_nodes)) * selected_weights, axis=1)
+        scatter_index = jnp.where(row_mask, row_indices, n_obs)
+        base = jnp.concatenate((self.row_weights, jnp.zeros((1,), dtype=jnp.float64)))
+        primary_full = base.at[scatter_index].set(
+            jnp.where(row_mask, primary, 0.0))[:n_obs]
+        secondary_full = base.at[scatter_index].set(
+            jnp.where(row_mask, secondary, 0.0))[:n_obs]
+        valid_p = jnp.isfinite(separation).all() & jnp.isfinite(primary_instant).all()
+        valid_s = ((k > 0.0) & jnp.isfinite(separation).all()
+                   & jnp.isfinite(secondary_instant).all())
+        from trex.models.flux_calibration import binary_flux_weights
+
+        weights = binary_flux_weights(ratio, self.companion_fluxratio,
+                                      self.companion_is_host, array_module=jnp)
+        model = weights[0] * primary_full + weights[1] * secondary_full + weights[2]
+        return model, grid_valid & valid_p & valid_s, clamped
+
+    def evaluate_selected_rows(self, unit_point, row_indices, row_mask):
+        """Evaluate only host-selected observation rows; inactive rows carry the exact baseline."""
+        jax, jnp = models.jax, models.jnp
+        point = jnp.asarray(unit_point, dtype=jnp.float64)
+        if point.shape != (4,):
+            raise ValueError("the fixed-host EB unit point must have shape (4,)")
+        row_indices = jnp.asarray(row_indices, dtype=jnp.int32)
+        row_mask = jnp.asarray(row_mask, dtype=jnp.bool_)
+        zero = UnitIntegrandEvaluation(jnp.asarray(-jnp.inf), jnp.asarray(True), jnp.asarray(False))
+        failure = UnitIntegrandEvaluation(jnp.asarray(jnp.nan), jnp.asarray(False), jnp.asarray(False))
+
+        def on_cube(_unused):
+            parameters = self.prior_transform(point)
+            q, ecc, argp, inc = parameters
+            radius, teff = self.secondary_geometry(q)
+            k = radius / self.host_radius
+            axis = self._axis(q)
+            band = 1.0 - self._band_low(k, ecc, argp, axis)
+            impact = jnp.abs(axis * jnp.cos(jnp.radians(inc)))
+            factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
+            support = (band > 0.0) & (impact * factor <= 1.0 + k) & (axis * (1.0 - ecc) >= 1.0 + k)
+            support &= (q >= self.q_twin) if self.use_2xP else (q < self.q_twin)
+            if self.photon_light is None:
+                support &= self.in_band_table(teff)
+
+            def on_support(_unused):
+                model, valid, clamped = self._selected_support_model(
+                    q, ecc, argp, inc, radius, teff, k, axis, row_indices, row_mask)
+                likelihood = (self.baseline(model) if self.baseline is not None else
+                              -0.5 * jnp.sum((self.flux - model) ** 2 / self.sigma ** 2))
+                value = likelihood + jnp.log(band)
+                valid = valid & jnp.isfinite(value)
+                return UnitIntegrandEvaluation(jnp.where(valid, value, jnp.nan), valid, clamped)
+
             mass = q * self.host_mass
             in_relation_domain = ((mass >= stellar.STELLAR_RELATIONS_MASS_MIN_SOLAR)
                                   & (mass <= stellar.STELLAR_RELATIONS_MASS_MAX_SOLAR))

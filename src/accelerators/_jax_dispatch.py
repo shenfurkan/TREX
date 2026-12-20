@@ -101,6 +101,10 @@ def _jax_batch_memory_budget_bytes(device=None) -> Optional[int]:
         if not counters:
             raise MemoryError("memory counters unavailable for a TREX JAX batch; no budget can be inferred")
         budget = min(counters) // _models()._JAX_BATCH_MEMORY_DEVICE_DIVISOR
+        # Host devices share one address space; each batch keeps its own share
+        # so concurrent CPU workers do not exhaust the process allocation.
+        host_devices = max(1, len(_models().jax.devices("cpu")))
+        budget = max(1, budget // host_devices)
     if budget <= 0:
         raise MemoryError("no measured memory headroom remains for a TREX JAX batch")
     return budget

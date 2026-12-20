@@ -60,9 +60,13 @@ class PreparedObservations:
     built from (identity), so a draw cannot silently use another scene's grid.
     """
 
-    __slots__ = ("time", "flux", "sigma", "evaluation_times", "weights", "kind", "shape")
+    __slots__ = (
+        "time", "flux", "sigma", "evaluation_times", "weights", "kind", "shape",
+        "exptime_days", "nsamples", "bin_integration_days", "exposure_response",
+    )
 
-    def __init__(self, time, flux, sigma, evaluation_times, weights, kind, shape):
+    def __init__(self, time, flux, sigma, evaluation_times, weights, kind, shape,
+                 exptime_days, nsamples, bin_integration_days, exposure_response):
         self.time = time
         self.flux = flux
         self.sigma = sigma
@@ -70,6 +74,10 @@ class PreparedObservations:
         self.weights = weights
         self.kind = kind
         self.shape = shape
+        self.exptime_days = exptime_days
+        self.nsamples = nsamples
+        self.bin_integration_days = bin_integration_days
+        self.exposure_response = exposure_response
 
 
 def _quadrature(time_values, exptime_days, nsamples, bin_integration_days, exposure_response):
@@ -127,7 +135,11 @@ def prepare_observations(
     flux, sigma = _validated_observations(time_values, flux, sigma)
     evaluation_times, weights, kind, shape = _quadrature(
         time_values, exptime_days, nsamples, bin_integration_days, exposure_response)
-    return PreparedObservations(time_values, flux, sigma, evaluation_times, weights, kind, shape)
+    return PreparedObservations(
+        time_values, flux, sigma, evaluation_times, weights, kind, shape,
+        None if exposure_response is not None else float(exptime_days),
+        int(nsamples), bin_integration_days, exposure_response,
+    )
 
 
 def _batman_transit(
@@ -191,6 +203,24 @@ def _batman_transit(
     if prepared is not None:
         if time is not prepared.time:
             raise ValueError("prepared observations belong to another time array")
+        if exposure_response is not None:
+            same_grid = prepared.exposure_response is exposure_response
+        else:
+            widths = prepared.bin_integration_days
+            same_grid = (
+                prepared.exposure_response is None
+                and prepared.exptime_days == float(exptime_days)
+                and prepared.nsamples == int(nsamples)
+                and (
+                    widths is bin_integration_days
+                    or (np.ndim(bin_integration_days) == np.ndim(widths) == 0
+                        and float(bin_integration_days) == float(widths))
+                    or (np.ndim(bin_integration_days) == np.ndim(widths) == 1
+                        and np.array_equal(bin_integration_days, widths))
+                )
+            )
+        if not same_grid:
+            raise ValueError("prepared observations belong to another quadrature grid")
         evaluation_times, weights = prepared.evaluation_times, prepared.weights
         kind, shape = prepared.kind, prepared.shape
     else:

@@ -13,7 +13,10 @@ _ESTIMATION_EXECUTOR = ContextVar("trex_importance_estimation_executor", default
 @contextmanager
 def native_importance_session(*, accelerated, leased):
     """Hold one accelerator lease scope and worker executor for a refinement phase."""
-    if not (accelerated and leased):
+    if not accelerated:
+        yield 0
+        return
+    if not leased:
         yield 0
         return
     from trex.accelerators import _jax_models as models
@@ -35,7 +38,6 @@ def native_importance_evaluator(*, accelerated):
     from trex.accelerators import _jax_models as models
 
     pilots = {}
-    cpu_device = None if accelerated else models.jax.devices("cpu")[0]
 
     def evaluate_accelerator(evaluator, subset):
         """Keep device leases and float64 parity while requiring accelerator execution."""
@@ -85,7 +87,6 @@ def native_importance_evaluator(*, accelerated):
             return evaluate_accelerator(batch, slice(None) if subset is None else subset)
         if accelerated:
             return batch.evaluate() if subset is None else batch.evaluate(subset=subset)
-        with models.jax.default_device(cpu_device):
-            return batch.evaluate() if subset is None else batch.evaluate(subset=subset)
+        return batch.evaluate() if subset is None else batch.evaluate(subset=subset)
 
     return evaluate_native_batch, pilots

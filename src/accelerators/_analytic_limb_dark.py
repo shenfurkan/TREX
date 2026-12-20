@@ -149,6 +149,109 @@ def cel(kc, p, a, b):
     return _cel_with_steps(kc, p, a, b, _CEL_STEPS)
 
 
+def _cel_k_moment_pi(kc, p_pi, b_moment, b_pi):
+    """Evaluate the K, moment and Pi ``cel`` calls on one shared AGM sequence.
+
+    All three calls share ``kc``, ``a = 1`` and the dtype, so the modulus,
+    arithmetic mean, product and convergence step are identical; only each
+    integral's scale and moment state differ. Validity is tracked per call.
+    """
+    values = tuple(jnp.asarray(value) for value in (kc, p_pi, b_moment, b_pi))
+    dtype = jnp.result_type(*values)
+    if not jnp.issubdtype(dtype, jnp.floating):
+        dtype = jnp.float64
+    kc, p_pi, b_moment, b_pi = (
+        jnp.asarray(value, dtype=dtype) for value in values
+    )
+    kc, p_pi, b_moment, b_pi = jnp.broadcast_arrays(kc, p_pi, b_moment, b_pi)
+    relative_gap = (
+        _CEL_RELATIVE_GAP if dtype == jnp.float64
+        else 8.0 * float(jnp.finfo(dtype).eps)
+    )
+
+    shared = jnp.isfinite(kc) & (kc > 0.0) & (kc <= 1.0)
+    valid_k = shared
+    valid_moment = shared & jnp.isfinite(b_moment)
+    valid_pi = (
+        shared & jnp.isfinite(p_pi) & jnp.isfinite(b_pi) & (p_pi > 0.0)
+    )
+    b_moment = jnp.where(valid_moment, b_moment, 1.0)
+    b_pi = jnp.where(valid_pi, b_pi, 1.0)
+    scale_pi = jnp.sqrt(jnp.where(valid_pi, p_pi, 1.0))
+
+    modulus = jnp.where(shared, kc, 1.0)
+    scale_ke = jnp.ones_like(modulus)
+    initial = (
+        jnp.ones_like(modulus), jnp.ones_like(modulus),
+        jnp.ones_like(modulus), b_moment / scale_ke,
+        jnp.ones_like(modulus), b_pi / scale_pi,
+        scale_ke, scale_pi, jnp.ones_like(modulus),
+        modulus, modulus,
+        jnp.full_like(modulus, jnp.nan),
+        jnp.full_like(modulus, jnp.nan),
+        jnp.full_like(modulus, jnp.nan),
+        jnp.zeros_like(modulus, dtype=bool),
+        jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    def duplicate(state):
+        (current_k, weight_k, current_moment, weight_moment,
+         current_pi, weight_pi, scale_ke, scale_pi, arithmetic, product,
+         modulus, result_k, result_moment, result_pi, done, steps) = state
+
+        previous_k = current_k
+        current_k = weight_k / scale_ke + current_k
+        previous_moment = current_moment
+        current_moment = weight_moment / scale_ke + current_moment
+        ratio_ke = product / scale_ke
+        weight_k = 2.0 * (previous_k * ratio_ke + weight_k)
+        weight_moment = 2.0 * (previous_moment * ratio_ke + weight_moment)
+        scale_ke = ratio_ke + scale_ke
+
+        previous_pi = current_pi
+        current_pi = weight_pi / scale_pi + current_pi
+        ratio_pi = product / scale_pi
+        weight_pi = 2.0 * (previous_pi * ratio_pi + weight_pi)
+        scale_pi = ratio_pi + scale_pi
+
+        previous_mean = arithmetic
+        arithmetic = modulus + arithmetic
+        converged = jnp.abs(1.0 - modulus / previous_mean) <= relative_gap
+        candidate_k = 0.5 * jnp.pi * (current_k * arithmetic + weight_k) / (
+            arithmetic * (arithmetic + scale_ke)
+        )
+        candidate_moment = 0.5 * jnp.pi * (
+            current_moment * arithmetic + weight_moment
+        ) / (arithmetic * (arithmetic + scale_ke))
+        candidate_pi = 0.5 * jnp.pi * (current_pi * arithmetic + weight_pi) / (
+            arithmetic * (arithmetic + scale_pi)
+        )
+        newly = converged & ~done
+        result_k = jnp.where(newly, candidate_k, result_k)
+        result_moment = jnp.where(newly, candidate_moment, result_moment)
+        result_pi = jnp.where(newly, candidate_pi, result_pi)
+        done = done | converged
+        modulus = 2.0 * jnp.sqrt(product)
+        product = modulus * arithmetic
+        return (
+            current_k, weight_k, current_moment, weight_moment,
+            current_pi, weight_pi, scale_ke, scale_pi, arithmetic, product,
+            modulus, result_k, result_moment, result_pi, done, steps + 1,
+        )
+
+    def unresolved(state):
+        return jnp.logical_not(jnp.all(state[-2])) & (state[-1] < _CEL_STEPS)
+
+    *_, result_k, result_moment, result_pi, _done, _steps = jax.lax.while_loop(
+        unresolved, duplicate, initial
+    )
+    return (
+        jnp.where(valid_k, result_k, jnp.nan),
+        jnp.where(valid_moment, result_moment, jnp.nan),
+        jnp.where(valid_pi, result_pi, jnp.nan),
+    )
+
+
 @jax.jit
 def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """Quadratic limb-darkened occultation of a star by an opaque disk.
@@ -300,9 +403,12 @@ def quadratic_disc_flux(u1, u2, separation, radius_ratio) -> Tuple[jnp.ndarray, 
     limb = z > 1.0 - p
     kc2 = jnp.clip(jnp.where(limb, b_minus_one / span, -b_minus_one / one_minus_a_safe), 0.0, 1.0)
     kc = jnp.sqrt(kc2)
-    k = cel(kc, 1.0, 1.0, 1.0)
-    moment = cel(kc, 1.0, 1.0, jnp.where(limb, 0.0, kc2))
-    pi = cel(kc, jnp.where(limb, 1.0, b) / body_radius2, 1.0, jnp.where(limb, 0.0, 1.0))
+    k, moment, pi = _cel_k_moment_pi(
+        kc,
+        jnp.where(limb, 1.0, b) / body_radius2,
+        jnp.where(limb, 0.0, kc2),
+        jnp.where(limb, 0.0, 1.0),
+    )
     gap_safe = jnp.where(gap != 0.0, gap, 1.0)
     # The scalar rearrangement cancels the divergent K and Pi terms analytically.
     lambda1 = one_minus_a * (

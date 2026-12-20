@@ -248,7 +248,10 @@ def _run_native_nested_sampler(integrand, controls, n_dimensions, *, batched=Tru
     if configured is not None:
         device = configured
     else:
-        accelerators = models._usable_jax_devices()
+        accelerators = tuple(
+            candidate for candidate in models._usable_jax_devices()
+            if candidate.platform not in ("cpu", "interpreter")
+        )
         if accelerators:
             device = accelerators[0]
         elif os.environ.get("JAX_PLATFORMS") == "cpu":
@@ -299,7 +302,11 @@ def _native_refinement_integrand(integrand):
     configured = models.jax.config.jax_default_device
     if configured is not None:
         return integrand if configured.platform not in ("cpu", "interpreter") else None
-    return integrand if models._usable_jax_devices() else None
+    return (
+        integrand
+        if any(device.platform not in ("cpu", "interpreter") for device in models._usable_jax_devices())
+        else None
+    )
 
 
 def _cpu_refinement_integrand(integrand):

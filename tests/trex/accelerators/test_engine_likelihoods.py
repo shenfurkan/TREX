@@ -678,6 +678,7 @@ def test_jax_batch_budget_scales_with_the_reported_device_memory(monkeypatch):
     from trex.accelerators import _jax_models
 
     divisor = _jax_models._JAX_BATCH_MEMORY_DEVICE_DIVISOR
+    host_devices = max(1, len(_jax_models.jax.devices("cpu")))
     # Isolate the OS probe too: actual available RAM changes between calls and
     # is now a real ceiling, not something the budget is allowed to ignore.
     from pathlib import Path
@@ -715,15 +716,15 @@ def test_jax_batch_budget_scales_with_the_reported_device_memory(monkeypatch):
     # Contract change: real remaining host RAM, not a fixed 1-GiB cap, sizes
     # CPU batches when the backend itself supplies no memory counter.
     report(None)
-    assert budget() == host_bytes // divisor
+    assert budget() == host_bytes // divisor // host_devices
 
     # A small device must shrink the budget instead of overcommitting memory.
     report(floor)
-    assert budget() == floor // divisor
+    assert budget() == floor // divisor // host_devices
 
     # A larger device scales, and so does the chunk it buys.
     report(large)
-    assert budget() == large // divisor
+    assert budget() == large // divisor // host_devices
     assert budget() > floor
 
     report(floor)

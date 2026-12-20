@@ -46,7 +46,7 @@ from trex.accelerators import _jax_models as models
 from trex.evidence._jax_unit_integrand import (
     FixedHostPlanetUnitIntegrand,
     UnitIntegrandEvaluation,
-    _disc_flux,
+    _disc_flux_pair,
     _quadratic_disc_flux,
 )
 from trex.foundation.constants import Rearth, Rsun
@@ -367,13 +367,10 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
             # Chen 2019 same-distance photon ratio; extinction is already in both surfaces.
             ratio = (radius / self.host_radius) ** 2 * second.surface_photon_flux / first.surface_photon_flux
             separation, front = _sky_geometry(grid, self.period_days, axis, inc, ecc, argp, 0.0)
-            primary_instant = _disc_flux(
-                separation, radius_ratio, jnp.stack((first.u1, first.u2)), front,
-                angular_profile=first.angular_profile)
-            secondary_instant = _disc_flux(
-                separation / radius_ratio, 1.0 / radius_ratio,
-                jnp.stack((second.u1, second.u2)), ~front,
-                angular_profile=second.angular_profile)
+            primary_instant, secondary_instant = _disc_flux_pair(
+                separation, radius_ratio,
+                jnp.stack((first.u1, first.u2)), jnp.stack((second.u1, second.u2)),
+                first.angular_profile, second.angular_profile, front)
             primary = jnp.sum(primary_instant.reshape(-1, weights.shape[-1]) * weights, axis=1)
             secondary = jnp.sum(secondary_instant.reshape(-1, weights.shape[-1]) * weights, axis=1)
             light_weights = binary_flux_weights(ratio, self.companion_fluxratio,

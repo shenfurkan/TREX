@@ -111,7 +111,10 @@ def _accelerator_nested_estimator_available() -> bool:
     configured = models.jax.config.jax_default_device
     if configured is not None:
         return configured.platform not in ("cpu", "interpreter")
-    return bool(models._usable_jax_devices())
+    return any(
+        device.platform not in ("cpu", "interpreter")
+        for device in models._usable_jax_devices()
+    )
 
 
 def _selected_importance_proposal() -> str:

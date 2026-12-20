@@ -148,6 +148,10 @@ def _mist_archive(cache_dir, transport):
     record = _load_record(receipt)
     if record is None or record.get("url") != MIST_URL or not record.get("retrieved_utc"):
         raise AcquisitionError("MIST release lacks its original URL/retrieval-date record")
+    with path.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    if digest != MIST_RELEASE_SHA256 or record.get("sha256") != MIST_RELEASE_SHA256:
+        raise AcquisitionError("retained MIST release does not match the published release digest")
     return path, record
 
 

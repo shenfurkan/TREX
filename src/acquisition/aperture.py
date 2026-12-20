@@ -431,6 +431,24 @@ def detector_prf_image(shape, x_pixel, y_pixel, template, oversampling):
     return response
 
 
+def _detector_prf_selected(rows, cols, x_pixel, y_pixel, template, oversampling):
+    """Sample the pixel-integrated PRF at selected TPF pixels only."""
+    from scipy.ndimage import map_coordinates
+
+    if template.ndim != 2 or template.shape[0] != template.shape[1]:
+        raise ApertureSceneError("calibrated PRF template must be square")
+    centre = (template.shape[0] - 1.0) / 2.0
+    response = map_coordinates(
+        template,
+        [(np.asarray(rows, dtype=float) - y_pixel) * oversampling + centre,
+         (np.asarray(cols, dtype=float) - x_pixel) * oversampling + centre],
+        order=1, mode="constant", cval=0.0,
+    )
+    if not np.all(np.isfinite(response)) or np.any(response < 0.0):
+        raise ApertureSceneError("calibrated PRF evaluation is non-finite or negative")
+    return response
+
+
 def solve_nonnegative(matrix, data):
     """Solve unit-column-scaled nonnegative amplitudes with SciPy's active-set NNLS.
 
@@ -559,10 +577,14 @@ def fit_target_offset(image, aperture, positions, template, oversampling, *, fit
               & np.asarray(aperture, dtype=bool) & np.isfinite(image))
     if int(np.count_nonzero(cutout)) < 4:
         return 0.0, 0.0
+    cutout_rows = yy[cutout]
+    cutout_cols = xx[cutout]
     data = np.asarray(image[cutout], dtype=float)
 
     def residual(dx, dy):
-        response = detector_prf_image(image.shape, x0 + dx, y0 + dy, template, oversampling)[cutout]
+        response = _detector_prf_selected(
+            cutout_rows, cutout_cols, x0 + dx, y0 + dy, template, oversampling
+        )
         denominator = float(np.dot(response, response))
         if denominator <= 0.0:
             return np.inf

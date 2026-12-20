@@ -70,7 +70,13 @@ JAX_USABLE_DEVICES: tuple
 
 
 def _usable_jax_devices() -> tuple:
-    """Resolve and cache the existing placement policy only when it is needed."""
+    """Resolve and cache the execution devices only when the policy is needed.
+
+    An admitted accelerator is the only device kind used when one satisfies the
+    memory floor. Otherwise the host CPU devices JAX exposes are the execution
+    devices, so CPU batches can shard across the available cores instead of
+    pinning one default device.
+    """
     global JAX_DEVICE_SELECTION_REASON
 
     if "JAX_USABLE_DEVICES" in globals():
@@ -98,13 +104,17 @@ def _usable_jax_devices() -> tuple:
         devices = tuple(
             device for device in _accelerators if accelerator_meets_memory_floor(device)
         )
-        if _accelerators and not devices:
+        if not devices:
+            devices = tuple(
+                device for device in jax.devices()
+                if device.platform in ("cpu", "interpreter")
+            )
+        if _accelerators and not any(device.platform not in ("cpu", "interpreter") for device in devices):
             JAX_DEVICE_SELECTION_REASON = "no accelerator meets the memory policy floor; CPU execution selected"
 
             host_logger("trex").warning(JAX_DEVICE_SELECTION_REASON)
     except Exception as exc:  # noqa: BLE001 - placement is an optimisation, never a gate
         JAX_DEVICE_SELECTION_REASON = "JAX placement probe failed; CPU execution selected"
-
         host_logger("trex").warning(
             JAX_DEVICE_SELECTION_REASON, exc_info=True,
             extra={"event": "trex.hardware.fallback", "error_type": type(exc).__name__},

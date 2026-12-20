@@ -12,17 +12,25 @@ reduction; executed lanes (including pilots and retries) are counted per device.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from threading import Lock
+from typing import NamedTuple
 
 import numpy as np
 
 from trex.accelerators import _jax_models as models
+from trex.accelerators import _kepler_culling as culling
 from trex.accelerators._jax_batch import (
     OrderedBlockPipeline, _required_bytes, contiguous_range, evaluation_block, pad_to_block,
     pipeline_capacity, validate_max_depth,
 )
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.runtime.hardware_resources import is_memory_exhaustion
+
+
+class _NativeUnitResult(NamedTuple):
+    log_integrand: object
+    numerically_valid: object
 
 
 class NativeUnitCubeBatch:
@@ -39,6 +47,10 @@ class NativeUnitCubeBatch:
         self.block = evaluation_block(len(self.points), len(reference.time) * reference.nsamples)
         self._block_limits = {}
         self._kernels = {}
+        self._natives = {}
+        self._window_meta = {}
+        self._bounds_kernels = {}
+        self._window_kernels = OrderedDict()
         self._dispatches = {}
         self._executables = {}
         self._pipelines = {}
@@ -53,12 +65,24 @@ class NativeUnitCubeBatch:
         # holding this instance's proposal array through a bound method.
         self._device_pilot_key = object()
 
-    def _kernel(self, device):
+    def _native(self, device):
         with self._lock:
-            if device not in self._kernels:
-                native = self.reference.jax_unit_integrand(device=device)
+            native = self._natives.get(device)
+        if native is not None:
+            return native
+        candidate = self.reference.jax_unit_integrand(device=device)
+        with self._lock:
+            native = self._natives.get(device)
+            if native is None:
+                native = candidate
+                self._natives[device] = native
                 self._kernels[device] = models.jax.jit(models.jax.vmap(native.evaluate))
                 self._dispatches[device] = 0
+            return native
+
+    def _kernel(self, device):
+        self._native(device)
+        with self._lock:
             return self._kernels[device]
 
     def _record_failure(self, device, error):
@@ -81,20 +105,119 @@ class NativeUnitCubeBatch:
         raise RuntimeError("native unit numerical/execution integrity failure: "
                            + "; ".join(self._integrity_failures))
 
+    def _bounds_kernel(self, native, device, block):
+        key = (device, block)
+        with self._lock:
+            kernel = self._bounds_kernels.get(key)
+        if kernel is None:
+            def bounds(points):
+                return models.jax.vmap(native.window_bounds)(points)
+
+            kernel = models.jax.jit(bounds)
+            with self._lock:
+                kernel = self._bounds_kernels.setdefault(key, kernel)
+        return kernel
+
+    def _window_kernel(self, native, device, bucket, tile):
+        key = (device, bucket, tile)
+        with self._lock:
+            kernel = self._window_kernels.get(key)
+            if kernel is not None:
+                self._window_kernels.move_to_end(key)
+                return kernel
+        kernel = models.jax.jit(models.jax.vmap(native.evaluate_selected_rows))
+        with self._lock:
+            existing = self._window_kernels.get(key)
+            if existing is not None:
+                self._window_kernels.move_to_end(key)
+                return existing
+            self._window_kernels[key] = kernel
+            while len(self._window_kernels) > culling._WINDOW_EXECUTABLES_LIMIT:
+                self._window_kernels.popitem(last=False)
+        return kernel
+
     def _run_blocks(self, device, first, stop, block):
         jax, jnp = models.jax, models.jnp
         with self._lock:
             pipeline = self._pipelines.setdefault((device, block), OrderedBlockPipeline(self.max_in_flight_blocks))
         executable, required = self._executable(device, block)
+        native = self._native(device)
+        window_meta = None
+        if len(self.points) >= culling._WINDOW_MIN_DRAWS and hasattr(native, "window_metadata"):
+            with self._lock:
+                if device not in self._window_meta:
+                    self._window_meta[device] = native.window_metadata()
+                window_meta = self._window_meta[device]
+        windowed = (window_meta is not None
+                    and hasattr(native, "window_bounds")
+                    and hasattr(native, "evaluate_selected_rows"))
+        if windowed:
+            bounds_kernel = self._bounds_kernel(native, device, block)
+            is_eb = bool(getattr(native, "window_is_eb", False))
+            n_obs = int(window_meta["n_obs"])
+            sizes = np.asarray(culling._bucket_sizes(n_obs))
+            tile = min(culling._WINDOW_DRAW_TILE, block)
 
-        def launch(start, block):
-            points = self.points[start:min(start + block, len(self.points))]
-            return executable(jax.device_put(pad_to_block(points, block), device)), len(points)
+            def launch(start, block):
+                points = self.points[start:min(start + block, len(self.points))]
+                count = len(points)
+                with models.jax.default_device(device):
+                    block_points = jax.device_put(pad_to_block(points, block), device)
+                    raw = np.asarray(bounds_kernel(block_points), dtype=np.float64)[:count]
+                ecc, argp, a_rs, ratio = (np.ascontiguousarray(raw[:, index]) for index in range(4))
+                windows = culling._contact_window_bounds(
+                    ecc, argp, a_rs, ratio, float(window_meta["p_orb"]))
+                active = culling._select_active_rows(window_meta, windows, is_eb)
+                nonfinite = ~np.isfinite(raw).all(axis=1)
+                if np.any(nonfinite):
+                    active[nonfinite, :] = True
+                counts = active.sum(axis=1)
+                if np.all(counts == n_obs):
+                    with models.jax.default_device(device):
+                        return executable(block_points), count, block
+                order = np.argsort(counts, kind="stable")
+                lanes = 0
+                with models.jax.default_device(device):
+                    values = jnp.zeros((block,), dtype=jnp.float64)
+                    valid = jnp.zeros((block,), dtype=jnp.bool_)
+                    for offset in range(0, count, tile):
+                        lanes += tile
+                        positions = order[offset:offset + tile]
+                        take = int(positions.size)
+                        max_count = int(counts[positions].max())
+                        bucket = int(sizes[int(np.searchsorted(sizes, max_count, side="left"))])
+                        rows, row_mask = culling._padded_rows(active[positions], bucket)
+                        missing = tile - take
+                        if missing:
+                            rows = np.concatenate((rows, np.zeros((missing, bucket), dtype=np.int32)))
+                            row_mask = np.concatenate(
+                                (row_mask, np.zeros((missing, bucket), dtype=bool)))
+                            padded_positions = np.concatenate(
+                                (positions, np.repeat(positions[-1:], missing)))
+                        else:
+                            padded_positions = positions
+                        pos_dev = jax.device_put(
+                            np.ascontiguousarray(padded_positions, dtype=np.int32), device)
+                        rows_dev = jax.device_put(
+                            np.ascontiguousarray(rows, dtype=np.int32), device)
+                        mask_dev = jax.device_put(
+                            np.ascontiguousarray(row_mask, dtype=bool), device)
+                        kernel = self._window_kernel(native, device, bucket, tile)
+                        result = kernel(block_points[pos_dev], rows_dev, mask_dev)
+                        scatter = jax.device_put(
+                            np.ascontiguousarray(positions, dtype=np.int32), device)
+                        values = values.at[scatter].set(result.log_integrand[:take])
+                        valid = valid.at[scatter].set(result.numerically_valid[:take])
+                    return _NativeUnitResult(values, valid), count, lanes
+        else:
+            def launch(start, block):
+                points = self.points[start:min(start + block, len(self.points))]
+                return executable(jax.device_put(pad_to_block(points, block), device)), len(points)
 
-        def read(result, count, block=block):
+        def read(result, count, lanes=None, block=block):
             jax.block_until_ready(result)
             with self._lock:
-                self._dispatches[device] += block
+                self._dispatches[device] += block if lanes is None else lanes
             if result.log_integrand.dtype != jnp.float64 or result.log_integrand.devices() != {device}:
                 raise RuntimeError("native likelihood escaped its float64 execution device")
             return (np.asarray(result.log_integrand, dtype=np.float64)[:count],

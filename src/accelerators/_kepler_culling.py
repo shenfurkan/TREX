@@ -222,11 +222,17 @@ def _mean_anomaly_at_zero(ecc, argp_deg):
     return _mean_anomaly_numpy(0.5 * math.pi - np.radians(argp_deg), ecc)
 
 
+def _contact_window_bounds(ecc, argp_deg, a_rs, radius_ratio, period_days):
+    """Host contact windows from already host-side orbital geometry arrays."""
+    p0, pw, s0, sw = _contact_windows_numpy(
+        ecc, argp_deg, a_rs, radius_ratio, period_days,
+        np.zeros_like(np.asarray(ecc, dtype=np.float64)))
+    return p0, pw, s0, sw, _mean_anomaly_at_zero(ecc, argp_deg)
+
+
 def _window_bounds(ecc, argp_deg, a_cm, r_host, ratio, period_days):
     a_rs = a_cm / (r_host * Rsun)
-    p0, pw, s0, sw = _contact_windows_numpy(
-        ecc, argp_deg, a_rs, ratio, period_days, np.zeros_like(np.asarray(ecc, dtype=float)))
-    return p0, pw, s0, sw, _mean_anomaly_at_zero(ecc, argp_deg)
+    return _contact_window_bounds(ecc, argp_deg, a_rs, ratio, period_days)
 
 
 def _bucket_sizes(n_obs):

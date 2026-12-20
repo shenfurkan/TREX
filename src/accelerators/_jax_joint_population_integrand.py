@@ -66,7 +66,7 @@ from trex.evidence._jax_eb_unit_integrand import (
 )
 from trex.evidence._jax_unit_integrand import (
     UnitIntegrandEvaluation,
-    _disc_flux,
+    _disc_flux_pair,
     _inverse_planet_eccentricity,
     _planet_radius_quantile,
     _quadratic_disc_flux,
@@ -211,14 +211,10 @@ class _JointPopulationStreams:
                     second.surface_photon_flux / first.surface_photon_flux)
                 separation, front = _sky_geometry(
                     grid, self.period_days, axis, inc, ecc, argp, 0.0)
-                primary_instant = _disc_flux(
+                primary_instant, secondary_instant = _disc_flux_pair(
                     separation, secondary_radius / host_radius,
-                    jnp.stack((first.u1, first.u2)), front,
-                    angular_profile=first.angular_profile)
-                secondary_instant = _disc_flux(
-                    separation / (secondary_radius / host_radius),
-                    host_radius / secondary_radius, jnp.stack((second.u1, second.u2)),
-                    ~front, angular_profile=second.angular_profile)
+                    jnp.stack((first.u1, first.u2)), jnp.stack((second.u1, second.u2)),
+                    first.angular_profile, second.angular_profile, front)
                 primary = jnp.sum(
                     primary_instant.reshape(-1, weights.shape[-1]) * weights, axis=1)
                 secondary = jnp.sum(

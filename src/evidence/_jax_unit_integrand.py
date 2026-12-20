@@ -113,6 +113,57 @@ def _disc_flux(separation, radius_ratio, u_coeffs, front, *, angular_profile=Non
     return jnp.where(front, 1.0 + delta, 1.0)
 
 
+def _disc_flux_pair(separation, radius_ratio, primary_u, secondary_u,
+                    primary_profile, secondary_profile, front):
+    """Normalized instantaneous disc fluxes for both eclipsing-pair members.
+
+    ``front`` marks the secondary in front of the primary. Only the occulted
+    member is evaluated; the other member's flux is exactly 1.0. The quadratic
+    path uses the shared pair selection; equal-shape tabulated profiles select
+    their active member per node in the same ring quadrature and contact
+    limits. Mixed or mismatched profiles keep the independent calls so their
+    validation and argument semantics are unchanged.
+    """
+    jnp = models.jnp
+    if primary_profile is None and secondary_profile is None:
+        from trex.accelerators import _jax_orbits
+
+        primary_delta, secondary_delta = _jax_orbits._quadratic_pair_delta(
+            separation, radius_ratio, primary_u, secondary_u, front,
+            disc_kernel=_quadratic_flux_delta, vectorized=True)
+        return 1.0 + primary_delta, 1.0 + secondary_delta
+    if (primary_profile is None or secondary_profile is None
+            or len(primary_profile) != 2 or len(secondary_profile) != 2
+            or any(getattr(a, "shape", None) != getattr(b, "shape", None)
+                   or getattr(a, "dtype", None) != getattr(b, "dtype", None)
+                   for a, b in zip(primary_profile, secondary_profile))):
+        return (_disc_flux(separation, radius_ratio, primary_u, front,
+                           angular_profile=primary_profile),
+                _disc_flux(separation / radius_ratio, 1.0 / radius_ratio,
+                           secondary_u, ~front, angular_profile=secondary_profile))
+    from trex.stellar_light.occultation import occulted_fraction
+
+    primary_mu, primary_intensity = primary_profile
+    secondary_mu, secondary_intensity = secondary_profile
+
+    def node(args):
+        distance, is_front = args
+        selected_d = jnp.where(is_front, distance, distance / radius_ratio)
+        selected_ratio = jnp.where(is_front, radius_ratio, 1.0 / radius_ratio)
+        mu = jnp.where(is_front, primary_mu, secondary_mu)
+        intensity = jnp.where(is_front, primary_intensity, secondary_intensity)
+        delta = -occulted_fraction(selected_d, selected_ratio, mu, intensity, xp=jnp)
+        limits = jnp.where(selected_d <= selected_ratio - 1.0, -1.0,
+                           jnp.where(selected_d >= 1.0 + selected_ratio, 0.0, delta))
+        delta = jnp.where(jnp.isfinite(delta), limits, delta)
+        return (jnp.where(is_front, 1.0 + delta, 1.0),
+                jnp.where(is_front, 1.0, 1.0 + delta))
+
+    primary, secondary = models.jax.lax.map(
+        node, (separation.reshape(-1), front.reshape(-1)), batch_size=32)
+    return primary.reshape(front.shape), secondary.reshape(front.shape)
+
+
 def _quadratic_disc_flux(time, period_days, radius_ratio, a_rs, ecc, argp, inc, u_coeffs, t0_days=0.0,
                          *, angular_profile=None):
     """Full eccentric TDB orbit with the explicit quadratic or tabulated disc.
@@ -190,6 +241,7 @@ class FixedHostPlanetUnitIntegrand:
     """
 
     claim_eligible = False
+    window_is_eb = False
 
     def __init__(self, reference, *, device):
         if reference.hosted or reference.population is not None:
@@ -209,6 +261,20 @@ class FixedHostPlanetUnitIntegrand:
                 raise ValueError(f"{name} must be finite and positive")
         self.device = device
         self.time, self.weights, self.flux, self.sigma, self.u_coeffs = _photometry_on_device(reference, device)
+        self.observation_time = np.asarray(reference.time, dtype=np.float64)
+        self.exptime_days = float(reference.exptime_days)
+        self.nsamples = int(reference.nsamples)
+        weights_host = np.asarray(self.weights, dtype=np.float64)
+        if weights_host.ndim == 1:
+            row_weights = np.full(self.observation_time.size,
+                                  float(np.sum(weights_host, dtype=np.float64)),
+                                  dtype=np.float64)
+        else:
+            row_weights = np.sum(weights_host, axis=-1, dtype=np.float64)
+        self.row_weights = models.jax.device_put(
+            models.jnp.asarray(row_weights, dtype=models.jnp.float64), device)
+        self._window_meta = None
+        self._window_meta_ready = False
         self.baseline = (None if reference.baseline_likelihood is None
                          else reference.baseline_likelihood.on_device(device))
         self.period_days = float(reference.period_days)
@@ -253,8 +319,7 @@ class FixedHostPlanetUnitIntegrand:
         inc = jnp.degrees(jnp.arccos(1.0 - quantile / norm))
         return jnp.stack((radius, ecc, argp, inc))
 
-    def _flux_model(self, radius_ratio, ecc, argp, inc):
-        """Full eccentric orbit and selected disc, no host callbacks/cutoff."""
+    def _disc_parameters(self):
         jnp = models.jnp
         profile, profile_valid = None, jnp.asarray(True)
         coefficients = self.u_coeffs
@@ -262,16 +327,25 @@ class FixedHostPlanetUnitIntegrand:
             component, profile_valid = self.photon_light.prepare_component(
                 self.host_teff, self.host_mass, self.host_radius, self.host_metallicity, self.host_av_mag)
             profile, coefficients = component.angular_profile, jnp.stack((component.u1, component.u2))
+        return coefficients, profile, profile_valid
+
+    def _dilute_model(self, value):
+        def diluted(model):
+            host_fraction = self.companion_fluxratio if self.companion_is_host else 1.0 - self.companion_fluxratio
+            return host_fraction * model + (1.0 - host_fraction)
+
+        return models.jax.lax.cond(self.companion_fluxratio > 0.0, diluted, lambda model: model, value)
+
+    def _flux_model(self, radius_ratio, ecc, argp, inc):
+        """Full eccentric orbit and selected disc, no host callbacks/cutoff."""
+        jnp = models.jnp
+        coefficients, profile, profile_valid = self._disc_parameters()
         instantaneous, valid = _quadratic_disc_flux(
             self.time, self.period_days, radius_ratio, self.a_rs, ecc, argp, inc, coefficients,
             angular_profile=profile,
         )
         model = jnp.sum(instantaneous.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
-        def diluted(value):
-            host_fraction = self.companion_fluxratio if self.companion_is_host else 1.0 - self.companion_fluxratio
-            return host_fraction * value + (1.0 - host_fraction)
-
-        model = models.jax.lax.cond(self.companion_fluxratio > 0.0, diluted, lambda value: value, model)
+        model = self._dilute_model(model)
         return model, valid & profile_valid & jnp.isfinite(model).all()
 
     def evaluate(self, unit_point):
@@ -298,6 +372,92 @@ class FixedHostPlanetUnitIntegrand:
 
             def on_support(_unused):
                 model, valid = self._flux_model(radius_ratio, ecc, argp, inc)
+                likelihood = (self.baseline(model) if self.baseline is not None else
+                              -0.5 * jnp.sum((self.flux - model) ** 2 / self.sigma ** 2))
+                value = likelihood + jnp.log(band_factor)
+                valid = valid & jnp.isfinite(value)
+                return UnitIntegrandEvaluation(jnp.where(valid, value, jnp.nan), valid)
+
+            return jax.lax.cond(
+                jnp.isfinite(parameters).all(),
+                lambda _unused: jax.lax.cond(supported, on_support, lambda _unused: zero, None),
+                lambda _unused: failure, None,
+            )
+
+        zero = UnitIntegrandEvaluation(jnp.asarray(-jnp.inf, dtype=jnp.float64), jnp.asarray(True))
+        failure = UnitIntegrandEvaluation(jnp.asarray(jnp.nan, dtype=jnp.float64), jnp.asarray(False))
+        return jax.lax.cond(
+            jnp.isfinite(point).all(),
+            lambda _unused: jax.lax.cond(jnp.all((point >= 0.0) & (point < 1.0)), on_cube, lambda _unused: zero, None),
+            lambda _unused: failure, None,
+        )
+
+    def window_metadata(self):
+        """Observation rows and per-row quadrature offsets for host-side culling."""
+        if not hasattr(self, "_window_meta_ready"):
+            return None
+        if not self._window_meta_ready:
+            from trex.accelerators import _kepler_culling as culling
+
+            self._window_meta = culling._observation_window_set(
+                self.observation_time, np.asarray(self.time, dtype=np.float64),
+                np.asarray(self.weights, dtype=np.float64), self.nsamples,
+                self.exptime_days, self.period_days)
+            if self._window_meta is not None and self.photon_light is None:
+                u1, u2 = (float(value) for value in np.asarray(self.u_coeffs, dtype=np.float64))
+                if not (math.isfinite(u1) and math.isfinite(u2)) or (6.0 - 2.0 * u1 - u2) / 6.0 == 0.0:
+                    self._window_meta = None
+            self._window_meta_ready = True
+        return self._window_meta
+
+    def window_bounds(self, unit_point):
+        """Device orbital geometry for the conservative contact windows."""
+        jnp = models.jnp
+        point = jnp.asarray(unit_point, dtype=jnp.float64)
+        if point.shape != (4,):
+            raise ValueError("the fixed-host TP unit point must have shape (4,)")
+        radius, ecc, argp, _inc = self.prior_transform(point)
+        radius_ratio = radius * Rearth / (self.host_radius * Rsun)
+        return jnp.stack((ecc, argp, jnp.asarray(self.a_rs, dtype=jnp.float64), radius_ratio))
+
+    def evaluate_selected_rows(self, unit_point, row_indices, row_mask):
+        """Evaluate only host-selected observation rows; inactive rows carry the exact baseline."""
+        jax, jnp = models.jax, models.jnp
+        point = jnp.asarray(unit_point, dtype=jnp.float64)
+        if point.shape != (4,):
+            raise ValueError("the fixed-host TP unit point must have shape (4,)")
+        row_indices = jnp.asarray(row_indices, dtype=jnp.int32)
+        row_mask = jnp.asarray(row_mask, dtype=jnp.bool_)
+
+        def on_cube(_unused):
+            parameters = self.prior_transform(point)
+            radius, ecc, argp, inc = parameters
+            radius_ratio = radius * Rearth / (self.host_radius * Rsun)
+            band_factor = 1.0 - self._band_low(radius_ratio, ecc, argp)
+            eccentric_factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
+            impact = jnp.abs(self.a_rs * jnp.cos(jnp.radians(inc)))
+            supported = ((band_factor > 0.0) & (impact * eccentric_factor <= 1.0 + radius_ratio)
+                         & (self.a_rs * (1.0 - ecc) >= 1.0 + radius_ratio))
+
+            def on_support(_unused):
+                coefficients, profile, profile_valid = self._disc_parameters()
+                n_obs = self.observation_time.size
+                n_nodes = self.weights.shape[-1]
+                selected_time = self.time.reshape((n_obs, n_nodes))[row_indices].reshape(-1)
+                instantaneous, valid = _quadratic_disc_flux(
+                    selected_time, self.period_days, radius_ratio, self.a_rs, ecc, argp, inc,
+                    coefficients, angular_profile=profile,
+                )
+                selected_weights = self.weights if self.weights.ndim == 1 else self.weights[row_indices]
+                active_model = jnp.sum(
+                    instantaneous.reshape((-1, n_nodes)) * selected_weights, axis=1)
+                scatter_index = jnp.where(row_mask, row_indices, n_obs)
+                model = jnp.concatenate(
+                    (self.row_weights, jnp.zeros((1,), dtype=jnp.float64)))
+                model = model.at[scatter_index].set(
+                    jnp.where(row_mask, active_model, 0.0))[:n_obs]
+                model = self._dilute_model(model)
+                valid = valid & profile_valid & jnp.isfinite(model).all()
                 likelihood = (self.baseline(model) if self.baseline is not None else
                               -0.5 * jnp.sum((self.flux - model) ** 2 / self.sigma ** 2))
                 value = likelihood + jnp.log(band_factor)

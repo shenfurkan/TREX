@@ -179,7 +179,7 @@ def neighbor_metallicity_context(neighbor, target_feh, *, physical_light=False):
             raise ValueError("neighbor metallicity_provenance must be a mapping")
         value = composition.get("value_dex")
         value = _validate_scalar(value, "neighbor metallicity", positive=False)
-    if physical_light:
+    if physical_light and neighbor.get("eclipse_host_eligible", True) is not False:
         atmosphere = neighbor.get("stellar_atmosphere")
         if not isinstance(atmosphere, Mapping) or not all(
             atmosphere.get(key) is not None for key in ("teff_k", "mh_dex", "av_mag", "source")
@@ -269,6 +269,8 @@ def resolved_neighbor_host(
             fraction_basis = "stassun-eq1-colour-domain-upper-bound"
     else:
         neighbor_fraction = joint_observations.proposal_fraction(neighbor.get("source_id", index))
+        if neighbor_fraction == 0.0 or observed_depth_fraction > neighbor_fraction:
+            return None
     composition_context = neighbor_metallicity_context(neighbor, target_feh, physical_light=stellar_light is not None)
     neighbor_feh = composition_context["host_metallicity_dex"]
     if stellar_light is None and (neighbor_feh is None or not math.isfinite(float(neighbor_feh))):
