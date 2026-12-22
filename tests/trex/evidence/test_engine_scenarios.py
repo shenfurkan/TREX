@@ -231,7 +231,6 @@ def test_generate_diagnostics_full():
     assert result.fpp is not None
     assert 0 <= result.fpp <= 1
     assert not result.degenerate
-    assert not result.claim_eligible
     assert len(result.diagnostics) > 0
 
 
@@ -262,7 +261,6 @@ def test_subthreshold_overall_diagnostic_is_explicitly_nonvalidating():
     overall = next(item for item in result.diagnostics if item.name == "overall")
 
     assert result.fpp is not None and result.fpp < FPP_THRESHOLD
-    assert result.claim_eligible is False
     assert overall.status == "pass"
     assert "diagnostic only" in overall.message
     assert "validation" not in overall.message.lower()

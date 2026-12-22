@@ -10,6 +10,16 @@ Jump to [Run the synthetic example](#2-run-the-synthetic-example) for the
 result files, or read the calculation overview below. Later sections prepare a
 measured TESS signal and acquire its scene from a TIC ID.
 
+For a known TESS TOI, one call does every step of sections 3 to 5 from the TIC
+number, with the TOI catalogue ephemeris and depth and every SPOC 2-minute
+sector, and writes one `TOI-<number>/` directory per TOI of the star:
+
+```bash
+python -m trex.toi 76923707 toi-181      # or trex.toi.run_toi(76923707, "toi-181")
+```
+
+The sections below show the same steps one at a time, for a signal of your own.
+
 ## 1. What the calculation is
 
 A **light curve** is a series of brightness measurements. A **transit** is a dip
@@ -45,8 +55,8 @@ TREX sums the normalised scenario probabilities in two ways:
 Both are conditional on the supplied light curve, stellar scene, population
 models, priors and scenarios. They do not cover every instrumental or
 astrophysical explanation, and a small FPP is not a model-independent
-probability that a planet exists. TREX does not validate or confirm planets;
-its `claim_eligible` field is always `false`. The scenario framework is
+probability that a planet exists. TREX does not validate or confirm planets.
+The scenario framework is
 described by [Giacalone et al. (2021)](https://doi.org/10.3847/1538-3881/abc6af).
 
 ## 2. Run the synthetic example
@@ -143,13 +153,10 @@ taken from a catalogue. The remaining preparation is yours:
 | Source localisation | Centroid or difference-image evidence, if you have it | No calibrated likelihood; resolved neighbours keep neutral spatial weights |
 | High-resolution imaging | Optional measured contrast curve | No imaging is acquired |
 
-The public TOI-181 workflow in
-[`examples/from_tic_id.ipynb`](https://github.com/shenfurkan/TREX/blob/v1.0.4/examples/from_tic_id.ipynb)
-is the worked example for the rest of this page. It uses the NASA Exoplanet
-Archive TOI catalogue values for TOI-181.01: TIC 76923707, sector 2, period
-4.5320502 d, epoch BTJD 18358.1182630, duration 2.4927338 h and depth
-7809.0577339 ppm. The notebook is a worked example for the acquisition
-sequence; see section 6 for run budgets and how to read the saved outputs.
+The worked example for the rest of this page uses the NASA Exoplanet Archive
+TOI catalogue values for TOI-181.01: TIC 76923707, sector 2, period 4.5320502 d,
+epoch BTJD 1358.1182630, duration 2.4927338 h and depth 7809.0577339 ppm.
+See section 6 for run budgets and how to read the saved outputs.
 
 The constants used below are:
 
@@ -164,9 +171,8 @@ DEPTH_PPM = 7809.0577339
 cadence_days = {2: 120.0 / 86400.0}        # each sector's FITS-header exposure
 ```
 
-The notebook contains the download and concatenation loop that fills the native
-`time_btjd`, `flux`, `sigma_native` and `sectors` arrays and the per-sector
-`weights`.
+The download and concatenation loop fills the native `time_btjd`, `flux`,
+`sigma_native` and `sectors` arrays and the per-sector `weights`.
 
 ### Noise calibration
 
@@ -182,15 +188,16 @@ noise = calibrate_trex_noise(
     period_days=PERIOD_DAYS, epoch_btjd=EPOCH_BTJD, duration_days=DURATION_DAYS,
     cadence_days_by_sector=cadence_days,
 )
-sigma = sigma_native * noise["native_uncertainty_factor"]
+sigma = sigma_native * np.array(
+    [noise["sectors"][str(s)]["effective_error_factor"] for s in sectors])
 ```
 
-`calibrate_trex_noise` measures a shared effective-error factor from the
+`calibrate_trex_noise` measures an effective-error factor from the
 out-of-transit residuals at the transit timescale, using the Pont et al. (2006)
 binned-RMS statistic. It reports one record per sector with the cadence, bin
 size, raw and adopted `beta`, and the effective-error factor. It adopts
-`max(1, standardised scatter) * max(1, beta)` per sector and uses the largest
-sector factor. A sector that cannot support the estimate raises
+`max(1, standardised scatter) * max(1, beta)` per sector, and each sector's
+`sigma` takes its own factor. A sector that cannot support the estimate raises
 `TrexEvidenceUnavailableError`; it does not silently use `beta = 1`.
 
 The resulting fixed `sigma` is used by every scenario. Do not fit a separate
@@ -411,15 +418,12 @@ publication instead of appearing as an unavailable row.
 | Run | Draws per scenario | What it establishes |
 |---|---|---|
 | `python -m trex.example` | 4,096 | The software path and the files a run leaves |
-| Saved `from_tic_id.ipynb` output | 1,000,000 | A worked full-orbit run; not a rerun of the release |
 | Production | 1,000,000 | The intended scientific budget; convergence is still checked |
 
-The TOI-181 notebook contains saved `status: ok` output and a scenario table.
-Those cells do not identify the exact TREX build used. A new reduced-budget
-smoke run checks the software path, not scientific convergence; it may defer
-with `failure.json` instead of an FPP.
+A reduced-budget smoke run checks the software path, not scientific
+convergence; it may defer with `failure.json` instead of an FPP.
 
-For scale, one full-budget synthetic run (the project's quick-start notebook)
+For scale, one full-budget synthetic run (the project's quick-start case)
 took 18,312 s of wall time on four x86-64 CPUs in the
 [2026-11-10 record](measurements/quickstart-cpu-2026-11-10.md). That is
 one host and one code snapshot, not a real-target benchmark; a real target can

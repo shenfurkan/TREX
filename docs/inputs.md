@@ -660,11 +660,12 @@ four fields are required.
 
 ## 5. What the uncertainty calibration needs
 
-`calibrate_trex_noise` measures one shared effective-error factor from native,
+`calibrate_trex_noise` measures an effective-error factor per sector from native,
 unfolded photometry. The library does not call it for you: you calibrate, then
-multiply `sigma` by the recorded factor before folding.
+multiply each sector's `sigma` by that sector's factor before folding.
 
 ```python
+import numpy as np
 from trex.models.noise import calibrate_trex_noise
 
 noise = calibrate_trex_noise(
@@ -672,7 +673,8 @@ noise = calibrate_trex_noise(
     period_days=P, epoch_btjd=t0, duration_days=T14,
     cadence_days_by_sector={1: 120.0 / 86400.0, 2: 120.0 / 86400.0},
 )
-sigma_calibrated = sigma * noise["native_uncertainty_factor"]
+sigma_calibrated = sigma * np.array(
+    [noise["sectors"][str(s)]["effective_error_factor"] for s in sectors])
 ```
 
 | Argument | Unit | Rule |
@@ -720,9 +722,10 @@ beta     = max(1, beta_raw)
 factor   = max(1, standardized unbinned scatter) × beta
 ```
 
-The run uses the largest sector factor, so a sector noisier than its reported
-`sigma` is inflated even when `beta` is 1. This is a fixed policy envelope
-applied once, not a fitted hyperparameter and not a per-scenario scale.
+Each sector's `sigma` takes its own factor, so a sector noisier than its reported
+`sigma` is inflated even when `beta` is 1, and a clean sector keeps its weight.
+The factors are applied once, not fitted and not scaled per scenario.
+`native_uncertainty_factor` records the largest of them.
 
 Calibration defers rather than falling back to `beta = 1`. A sector is deferred
 when its cadence is missing or invalid, when `T14 < 2 cadences`, when there are

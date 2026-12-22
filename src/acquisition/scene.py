@@ -20,6 +20,7 @@ from trex.populations.background import load_trilegal_population
 
 import numpy as np
 from astropy import units as u
+from astropy.constants import G, M_sun, R_sun
 from astropy.coordinates import SkyCoord
 
 from trex.app.scene import TargetScene, _metallicity_record, measured_contrast_curve, with_measured_contrast_curve
@@ -32,8 +33,9 @@ from .field import FIELD_CONTEXT_FILE, TIC_NEIGHBORS_QUERY_FILE, acquire_field_c
 from .gaia_sources import GAIA_CONE_QUERY_FILE
 from .identity import exact_identifier
 from .tic import TIC_TARGET_QUERY_FILE
-from .host_physics import select_host_physics
-from .metallicity import acquire_metallicity
+from .evolved_host import acquire_evolved_host_parameters
+from .host_physics import needs_evolved_host_rung, select_host_physics
+from .metallicity import acquire_metallicity, local_population_metallicity
 from .lamost_dr4 import read_lamost_dr4
 from .host_distributions import neighbor_parameter_entry
 from .neighbor_tables import acquire_host_tables
@@ -219,6 +221,16 @@ def _find_available(directory, pattern, source_ids):
         if payload is not None and payload.get("source_ids") == source_ids:
             return payload
     return None
+
+
+def _ladder_answered(record):
+    """Whether every rung of the metallicity ladder answered without an outage."""
+    queries = record.get("queries") or {}
+    return (all((queries.get(rung) or {}).get("status") in {"available", "not-needed"}
+                for rung in ("apogee", "galah", "gspspec"))
+            and (record.get("lamost") or {}).get("status") in {"no-association", "not-queried"}
+            and (record.get("shboost") or {}).get("status") in {"available", "not-needed"}
+            and "network_failure" not in record and "lamost_network_failure" not in record)
 
 
 def _load_field(directory, tic_id):
@@ -409,7 +421,15 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         raise AcquisitionError("retained host tables lack sources: " + ", ".join(missing))
     target = with_astrophysical_parameters(target, host["sources"][target_id].get("gaia"))
     neighbors = [with_astrophysical_parameters(n, host["sources"][n["source_id"]].get("gaia")) for n in neighbors]
-    physics = select_host_physics(target, tic)
+    evolved_host = None
+    if needs_evolved_host_rung(target, tic):
+        evolved_host = _find_available(output / "host", "evolved_host_*.json", [target_id])
+        if evolved_host is None:
+            evolved_host = acquire_evolved_host_parameters(output / "host", transport, target_id, cone=cone)
+        if evolved_host.get("status") != "available":
+            raise AcquisitionError("Gaia GSP-Spec/FLAME-Spec host parameters unavailable: "
+                                   + str(evolved_host.get("reason")))
+    physics = select_host_physics(target, tic, evolved_host=None if evolved_host is None else evolved_host["fields"])
     if target.get("parallax_mas") is None:
         raise AcquisitionError("Gaia DR3 host lacks the parallax a scene requires")
 
@@ -447,8 +467,10 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     tess_mag, tess_relation = tess_photometry[target_id]
 
     metallicity = _find_available(output / "metallicity", "metallicity_query_*.json", source_ids)
-    # Earlier runs could retain an unavailable target after a complete old ladder.
-    if metallicity is not None and metallicity["sources"][target_id]["status"] != "measured":
+    # An unavailable target is final only when every rung of the current ladder answered:
+    # a record written before a rung existed, or during an outage, is queried again.
+    if (metallicity is not None and metallicity["sources"][target_id]["status"] != "measured"
+            and not _ladder_answered(metallicity)):
         metallicity = None
     if metallicity is None:
         metallicity = acquire_metallicity(
@@ -456,9 +478,18 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             target_metallicity=request.get("target_metallicity"), lamost_response=request.get("lamost_response"),
             cone=cone)
     target_metallicity = metallicity["sources"][target_id]
-    if target_metallicity["status"] != "measured":
-        raise AcquisitionError("target metallicity unavailable: " + str(target_metallicity.get("reason")))
-    provenance = target_metallicity["provenance"]
+    if target_metallicity["status"] == "measured":
+        provenance = target_metallicity["provenance"]
+    else:
+        gravity = G * physics["mass_solar"] * M_sun / (physics["radius_solar"] * R_sun) ** 2
+        provenance, refusal = local_population_metallicity(
+            physics["teff_k"], math.log10(gravity.to_value(u.cm / u.s**2)), target.get("parallax_mas"),
+            target.get("pmra_mas_per_year"), target.get("pmdec_mas_per_year"),
+            target.get("ra_deg"), target.get("dec_deg"))
+        if provenance is None:
+            raise AcquisitionError("target metallicity unavailable: {0}; {1}".format(
+                target_metallicity.get("reason"), refusal))
+        provenance = _metallicity_record(provenance, provenance["value_dex"])
     if provenance["source"] == "lamost-dr4":
         name = provenance["binding"]["response"]
         response = output / "metallicity" / name

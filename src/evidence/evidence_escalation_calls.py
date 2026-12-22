@@ -540,6 +540,7 @@ def _nested_call(
         raise
     except Exception as exc:
         cost["status"] = "failed"
+        cost["reason"] = "{0}: {1}".format(type(exc).__name__, exc)
         count = exc.count if isinstance(exc, NumericalLikelihoodError) else getattr(exc, "numerical_failure_count", 0)
         if count:
             cost["input_identity"] = identity

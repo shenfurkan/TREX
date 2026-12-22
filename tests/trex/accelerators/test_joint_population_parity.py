@@ -200,7 +200,6 @@ def _assert_population_parity(reference, native, points, device):
     assert finite.sum() >= 4
     np.testing.assert_allclose(
         np.asarray(evaluated.log_integrand)[finite], expected[finite], rtol=1e-4, atol=1e-10)
-    assert native.claim_eligible is False
     program = str(models.jax.make_jaxpr(models.jax.vmap(native.evaluate))(points))
     assert "pure_callback" not in program and "io_callback" not in program
     return expected, np.asarray(evaluated.log_integrand, dtype=float)

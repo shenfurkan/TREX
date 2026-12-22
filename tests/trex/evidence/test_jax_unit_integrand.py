@@ -50,7 +50,6 @@ def test_complete_unit_cube_tp_transform_and_likelihood_match_reference(mass, ra
     # additionally needs the existing 0.1-nat/error-coverage and O9 contracts.
     finite = np.isfinite(expected)
     np.testing.assert_allclose(actual[finite], expected[finite], rtol=1e-4, atol=1e-10)
-    assert native.claim_eligible is False
     program = str(jax.make_jaxpr(jax.vmap(native.evaluate))(points))
     assert "pure_callback" not in program and "io_callback" not in program
 

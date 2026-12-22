@@ -70,7 +70,7 @@ def _fake_result():
     return SimpleNamespace(
         to_probability_dataframe=lambda: pd.DataFrame({"scenario": [], "probability": []}),
         aligned_fit_arrays=dict,
-        fpp=0.2, nfpp=0.1, status="ok", claim_eligible=False, input_identity="synthetic",
+        fpp=0.2, nfpp=0.1, status="ok", input_identity="synthetic",
         effective_sample_sizes={}, scenario_fits=[], supplemental_nested_evidence={},
         nested_evidence_escalation=None, jax_batch_fallbacks={}, diagnostics=[],
         phase_wall_seconds={},

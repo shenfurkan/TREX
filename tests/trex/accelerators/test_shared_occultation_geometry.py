@@ -18,9 +18,11 @@ import pytest
 
 from trex.accelerators import _jax_models
 
-pytestmark = pytest.mark.skipif(
-    not _jax_models.HAS_JAX_TREX, reason="JAX/jaxoplanet unavailable"
-)
+# The oracles are float64 analytic fluxes; the frames under test are shared by both precisions.
+pytestmark = [
+    pytest.mark.skipif(not _jax_models.HAS_JAX_TREX, reason="JAX/jaxoplanet unavailable"),
+    pytest.mark.usefixtures("float64_model"),
+]
 
 PERIOD_DAYS = 10.0
 ECC = 0.3

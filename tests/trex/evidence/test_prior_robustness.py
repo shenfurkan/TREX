@@ -82,6 +82,6 @@ def test_prior_robustness_leaves_the_retained_result_unchanged():
 
     prior_robustness(result)
 
-    assert (result.fpp, result.nfpp, result.claim_eligible) == (before_fpp, before_nfpp, False)
+    assert (result.fpp, result.nfpp) == (before_fpp, before_nfpp)
     np.testing.assert_array_equal(result.probs, before_probs)
     assert result.probs is retained

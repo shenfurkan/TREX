@@ -43,7 +43,7 @@ def test_retain_and_replay_seed7022_shrinkage_failure(tmp_path, record_property)
             _assert_strict_parents(result)
             assert result.stop_reason == "evidence-tolerance"
             assert result.n_likelihood_calls <= 4_000_000
-            assert result.claim_eligible is result.evidence_calibrated is False
+            assert result.evidence_calibrated is False
             payload = json.dumps({"seed": 7022, "role": "development regression, not calibration",
                 "stop_reason": result.stop_reason, "logical_calls": result.n_likelihood_calls,
                 "batches": result.n_iterations, "strict_parent_audit": "passed"}, indent=2)
@@ -55,7 +55,7 @@ def test_retain_and_replay_seed7022_shrinkage_failure(tmp_path, record_property)
             "logical_calls": result.n_likelihood_calls, "exact_logical_calls": result.likelihood_calls_exact,
             "physical_calls": result.physical_likelihood_calls, "max_logical_calls": result.max_likelihood_calls,
             "live": result.n_live_points, "delete": result.num_delete, "inner_steps": result.num_inner_steps,
-            "claim_eligible": False, "evidence_calibrated": False, "replay_slices": []}
+            "evidence_calibrated": False, "replay_slices": []}
         arrays = {"initial_positions": result.initial_positions,
                   **_leaves("initial_state", result.initial_state), **_leaves("last_consistent_state", result.final_state)}
         batch = result.batches[-1]
@@ -176,4 +176,4 @@ def test_all_selected_parents_are_strict_survivors_before_slice_dispatch(budget)
         _assert_strict_parents(result)
         assert result.stop_reason == ("truncated" if budget == 3600 else "evidence-tolerance")
         assert result.n_likelihood_calls <= budget
-        assert result.claim_eligible is result.evidence_calibrated is False
+        assert result.evidence_calibrated is False

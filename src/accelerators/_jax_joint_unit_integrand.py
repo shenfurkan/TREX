@@ -209,8 +209,6 @@ class JointPlanetUnitIntegrand(FixedHostPlanetUnitIntegrand):
     draw is shared, so the band fluxes describe one physical transit.
     """
 
-    claim_eligible = False
-
     def __init__(self, reference, device):
         joint = getattr(reference, "joint_observations", None)
         if joint is None:
@@ -306,8 +304,6 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
     secondary-to-primary ratio and both bodies' own limb darkening, so no band
     borrows another band's colour.
     """
-
-    claim_eligible = False
 
     def __init__(self, reference, device):
         from trex.evidence._jax_eb_unit_integrand import (

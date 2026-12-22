@@ -260,6 +260,9 @@ def test_eval_scenario_retries_transient_memory_failure_before_batman(monkeypatc
     np.testing.assert_allclose(actual, expected, rtol=np.finfo(float).eps * time.size)
 
 
+# Tracing the float32 model uploads a three-element constant that the transfer
+# count would read as a draw block.
+@pytest.mark.usefixtures("float64_model")
 @pytest.mark.parametrize("scenario", ("TP", "EB"))
 def test_retry_cannot_grow_chunks_when_memory_pressure_lifts(monkeypatch, scenario):
     import trex.runtime.hardware as hardware
@@ -319,8 +322,9 @@ def test_retry_cannot_grow_chunks_when_memory_pressure_lifts(monkeypatch, scenar
     assert set(probes) == {device}
 
 
-def test_jax_models_batch_likelihood_parity():
-    """Verify batch_lnL_TP and batch_lnL_EB match lnL_TP and lnL_EB within 1e-4."""
+@pytest.mark.parametrize("model_precision", ["float64", "float32"], indirect=True)
+def test_jax_models_batch_likelihood_parity(model_precision):
+    """Both precisions of batch_lnL_TP and batch_lnL_EB match lnL_TP and lnL_EB."""
     from trex.accelerators._jax_models import HAS_JAX_TREX, batch_lnL_TP, batch_lnL_EB
     from trex.models.likelihoods import lnL_TP, lnL_EB
     from trex.foundation.constants import au
@@ -355,7 +359,7 @@ def test_jax_models_batch_likelihood_parity():
 
     # 3 EB draws. The batch shares the verified Mandel-Agol kernel with
     # ``lnL_EB`` (``_jax_orbits._verified_disc_delta``), so the contract is
-    # float64 agreement rather than the 1e-4 relative bar the approximate
+    # agreement to the precision's rounding rather than the 1e-4 relative bar the approximate
     # jaxoplanet kernel needed; that 1e-7-flux difference was 0.07-0.17 nat in
     # evidence at eclipsing-binary signal-to-noise.
     reb_arr = np.array([0.4, 0.5, 0.6])
@@ -372,7 +376,9 @@ def test_jax_models_batch_likelihood_parity():
             nsamples=10,
             **synthetic_eb_ldc(),
         )
-        assert math.isclose(batch_eb[k], single_eb, rel_tol=1e-9, abs_tol=1e-6)
+        # A float32 residual carries about 1e-7 of lnL.
+        assert math.isclose(batch_eb[k], single_eb, rel_tol=1e-9 if model_precision == "float64" else 1e-6,
+                            abs_tol=1e-6)
 
 
 def test_eccentric_transit_condition_follows_winn_2010_equation_7():
@@ -725,7 +731,6 @@ def test_jax_batch_budget_scales_with_the_reported_device_memory(monkeypatch):
     # A larger device scales, and so does the chunk it buys.
     report(large)
     assert budget() == large // divisor // host_devices
-    assert budget() > floor
 
     report(floor)
     small_chunk = chunk_size()

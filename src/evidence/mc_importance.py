@@ -1,4 +1,6 @@
 """MC-pilot defensive importance, before the existing nested escalation."""
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from contextvars import ContextVar
 import hashlib
 import json
@@ -11,11 +13,12 @@ from trex.evidence import evidence_escalation as escalation
 from trex.evidence import nested_controls as controls
 from trex.evidence.evidence_escalation_calls import _neighbor_plan_entry
 from trex.evidence.host_measure import HostMeasure
+from trex.evidence.mc_scenario import concurrent_scenarios
 from trex.evidence.nested_checkpoint import CheckpointInputMismatch, NestedCheckpointPaused, checkpoint_identity
 from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
 
 
-VERSION = "mc-pilot-defensive-v4"
+VERSION = "mc-pilot-defensive-v5"
 ESTIMATOR = "mc-pilot-defensive-importance"
 pilot_seed = ContextVar("trex_mc_importance_pilot_seed", default=None)
 native_stage = ContextVar("trex_mc_importance_native_stage", default=None)
@@ -26,6 +29,9 @@ def stage_controls():
         "version": VERSION,
         "draws": controls._IMPORTANCE_DRAWS,
         "centres": controls._IMPORTANCE_CENTRES,
+        "kernel_neighbours": controls._IMPORTANCE_KERNEL_NEIGHBOURS,
+        "kernel_scale": controls._IMPORTANCE_KERNEL_SCALE,
+        "kernel_isotropy": controls._IMPORTANCE_KERNEL_ISOTROPY,
         "defensive_fraction": controls._IMPORTANCE_DEFENSIVE_FRACTION,
         "density_chunk": controls._IMPORTANCE_DENSITY_CHUNK,
         "evaluation_chunk": controls._IMPORTANCE_EVALUATION_CHUNK,
@@ -205,16 +211,13 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
     ordered = sorted(failures, key=lambda index: float(weighted[index]), reverse=True)
     required = set(escalation.stage_scenarios(lnZ, ess, period_days=period_days))
     probs, _ = escalation._normalize_probabilities(weighted)
-    for position, index in enumerate(ordered):
-        if (index not in required
-                and sum(float(probs[key]) for key in ordered[position:]) <= escalation.MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY
-                and not escalation.residual_could_flip_decision(outcome["lnZ"], outcome["ess"], period_days=period_days)):
-            break
+
+    def refine(index):
+        """One scenario's refinement record; it reads only the run's inputs and its own seed."""
         name = escalation._scenario_name(index)
         points = state["centres"].get(str(index))
         if points is None:
-            outcome["attempts"][name] = {"status": "unavailable", "reason": "no finite MC pilot centres"}
-            continue
+            return {"status": "unavailable", "reason": "no finite MC pilot centres"}
         if index < escalation.N_TARGET_SCENARIOS:
             distribution = inputs.get("target_distribution")
             plan = escalation._target_plan_entry(
@@ -227,8 +230,7 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
                 **({"joint_observations": inputs["joint_observations"]} if inputs.get("joint_observations") is not None else {}),
             )
         if plan is None:
-            outcome["attempts"][name] = {"status": "unavailable", "reason": "scenario plan unavailable"}
-            continue
+            return {"status": "unavailable", "reason": "scenario plan unavailable"}
         seed = int(np.random.SeedSequence([state["seed"], index, 1]).generate_state(1, dtype=np.uint32)[0])
         plan["mc_importance_identity"] = state["identity"]
         plan["mc_importance_controls"] = stage_controls()
@@ -253,11 +255,10 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
             raise
         except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
             # An unavailable proposal or likelihood retains MC; a damaged checkpoint must refuse the run.
-            outcome["attempts"][name] = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}",
-                                          "random_seed": seed, "wall_seconds": time.monotonic() - started,
-                                          **({"unresolved_numerical_failures": exc.count}
-                                             if isinstance(exc, NumericalLikelihoodError) else {})}
-            continue
+            return {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}",
+                    "random_seed": seed, "wall_seconds": time.monotonic() - started,
+                    **({"unresolved_numerical_failures": exc.count}
+                       if isinstance(exc, NumericalLikelihoodError) else {})}
         finally:
             native_stage.reset(token)
         record = {
@@ -276,12 +277,37 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
         else:
             reason = escalation._mc_importance_refusal(result, record["log_evidence"], float(lnZ[index]), ess[index])
         record.update(status="accepted" if reason is None else "unresolved", reason=reason)
-        outcome["attempts"][name] = record
-        if reason is None:
-            outcome["lnZ"][index] = record["log_evidence"]
-            outcome["ess"][index] = record["effective_sample_size"]
-            outcome["records"][name] = record
-            probs, _ = escalation._normalize_probabilities(
-                escalation._period_weighted_evidences(outcome["lnZ"], period_days)
-            )
+        return record
+
+    # Scenarios after the current one start early to keep the accelerators busy;
+    # records are committed in order, so the stopping rule sees what the
+    # sequential loop saw and a scenario run past the stop is discarded.
+    workers = concurrent_scenarios()
+    pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
+    futures = {}
+    try:
+        for position, index in enumerate(ordered):
+            if (index not in required
+                    and sum(float(probs[key]) for key in ordered[position:]) <= escalation.MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY
+                    and not escalation.residual_could_flip_decision(outcome["lnZ"], outcome["ess"], period_days=period_days)):
+                break
+            if pool is None:
+                record = refine(index)
+            else:
+                for ahead in ordered[position:position + workers]:
+                    if ahead not in futures:
+                        futures[ahead] = pool.submit(contextvars.copy_context().run, refine, ahead)
+                record = futures.pop(index).result()
+            name = escalation._scenario_name(index)
+            outcome["attempts"][name] = record
+            if record["status"] == "accepted":
+                outcome["lnZ"][index] = record["log_evidence"]
+                outcome["ess"][index] = record["effective_sample_size"]
+                outcome["records"][name] = record
+                probs, _ = escalation._normalize_probabilities(
+                    escalation._period_weighted_evidences(outcome["lnZ"], period_days)
+                )
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
     return outcome

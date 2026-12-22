@@ -62,7 +62,6 @@ The top-level keys are exactly:
 | `FPP` | number or null | False-positive probability: the sum over every target scenario except `TP`, `PTP` and `DTP`, plus every neighbour scenario |
 | `NFPP` | number or null | Nearby false-positive probability: the part of `FPP` supplied by resolved-neighbour scenarios |
 | `status` | string | Normalization and evidence status; only `ok` is a completed result |
-| `claim_eligible` | boolean | Always `false` |
 | `input_identity` | string | Digest of the bound scene and the scientific inputs the engine evaluated |
 | `effective_sample_sizes` | object | Final Kish effective sample size (ESS) by scenario, where the retained estimator reports one |
 | `sampling_uncertainty` | object | Draw-level delta-method standard error of FPP/NFPP, or an explicit `status: unavailable` record with its reason |
@@ -133,8 +132,8 @@ zero. A period-marginalized run with shared period draws reports
 
 The scenario-prior leverage record. It reweights only the prior mass of one
 scenario family at a time on the retained probabilities; the likelihood, draws,
-normalization and scenario support are unchanged. It never changes `FPP`,
-`NFPP` or `claim_eligible`.
+normalization and scenario support are unchanged. It never changes `FPP` or
+`NFPP`.
 
 | Field | Meaning |
 |---|---|
@@ -369,7 +368,6 @@ The record a reader needs to reproduce the calculation:
 
 | Field | Meaning |
 |---|---|
-| `claim_eligible` | `false` |
 | `n_draws` | Draws per scenario |
 | `random_seed` | Seed used for the run, including a generated seed when none was supplied |
 | `input_artifacts` | Absolute paths and SHA-256 digests verified at binding |
@@ -517,7 +515,6 @@ Both writers normally include:
 
 | Field | Meaning |
 |---|---|
-| `claim_eligible` | `false` when the record was built by the engine; an early library refusal that never built provenance can omit it |
 | `error_type` | Exception class, usually `TrexEvidenceUnavailableError` |
 | `reason` | The message the exception raised |
 | `operational_diagnosis` | Operational category and next action |
@@ -755,7 +752,7 @@ than publish a seed-dependent FPP.
 A high ESS does not exclude an unsampled explanation. It says the draws that
 were evaluated carry spread-out weights; it cannot prove that every scenario,
 mode or population was represented. The FPP is conditional on the modeled
-scenarios, priors and calibrated inputs, and `claim_eligible` is always `false`.
+scenarios, priors and calibrated inputs.
 
 A scientific deferral is not automatically a software defect. A convergence or
 missing-evidence deferral can be the honest result of limited observations or

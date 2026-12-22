@@ -11,9 +11,8 @@ References
 ``lnZ`` is dimensionless log evidence; FPP, NFPP, and scenario probabilities
 are dimensionless.  ``TrexDiagnostic.value`` and ``threshold`` use the unit of
 their named diagnostic (probability for FPP/NFPP).  Numerical anomalies and
-all-``-inf`` scenarios are explicitly degenerate, never passes.  `TrexResult`
-retains ``claim_eligible=False``; these conditional probabilities lack empirical
-scene-model calibration.
+all-``-inf`` scenarios are explicitly degenerate, never passes.  These
+conditional probabilities lack empirical scene-model calibration.
 """
 
 from __future__ import annotations
@@ -53,8 +52,7 @@ ALIGNED_FIT_ARRAY_NAMES: Tuple[str, ...] = (
 # published classification plane. TREX deliberately applies the stricter 0.01
 # routing threshold as its claim boundary. A caller that records a vetting
 # decision must use this same value, so a diagnostic pass never conflicts with
-# that decision; neither threshold can
-# enable ``claim_eligible`` while calibrated scene integration is absent.
+# that decision.
 # ``MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY`` in ``marginal_likelihoods`` is one
 # tenth of this routing boundary by registered convention, not because its
 # realized mass bounds FPP error. The heuristic does not rule out missed support
@@ -84,7 +82,6 @@ class TrexResult:
             supported numerical evaluations are missing.
         status: Normalization status.
         diagnostics: List of diagnostic messages.
-        claim_eligible: Always False (scientific guardrail).
         degenerate: True if numerically degenerate.
         effective_sample_sizes: Kish effective sample size of every evaluated
             scenario's Monte Carlo weights, keyed by scenario name. It is the
@@ -111,7 +108,7 @@ class TrexResult:
             spread and missed support are not included.
         prior_robustness: Single-family scenario-prior leverage on FPP and the
             competing follow-up actions, or an explicit unavailable record. It
-            never changes the probabilities or ``claim_eligible``.
+            never changes the probabilities.
     """
     fpp: Optional[float] = None
     nfpp: Optional[float] = None
@@ -150,13 +147,6 @@ class TrexResult:
     # follow-up actions. An additional diagnostic, never a decision.
     prior_robustness: Dict[str, Any] = field(default_factory=dict)
     diagnostics: List[TrexDiagnostic] = field(default_factory=list)
-    claim_eligible: bool = False
-    claim_block_reason: str = (
-        "This FPP/NFPP diagnostic does not create a planet claim. "
-        "Claim eligibility is evaluated separately by the C1--C14 claim-readiness "
-        "assessment, including calibration and independent review; inspect its "
-        "candidate-specific unmet criteria."
-    )
     degenerate: bool = False
 
     def top_scenarios(self, n: int = 5) -> List[Tuple[str, float]]:

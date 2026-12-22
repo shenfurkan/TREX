@@ -162,8 +162,8 @@ def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisi
             assert set(pilot_calls) == expected_pilots
             assert len(pilot_calls) == len(expected_pilots), "a measured key was piloted more than once"
             assert len(evaluated_pilots) == len(pilot_calls) * (1 if optimized else 2)
-            expected = devices if accelerator_seconds == 0.25 else (cpus[0],)
-            assert all(row["chosen"] == [str(device) for device in expected] for row in decisions)
+            # Parity, not pilot speed, chooses: a slow (shared) accelerator is still used.
+            assert all(row["chosen"] == [str(device) for device in devices] for row in decisions)
             if optimized:
                 assert any(row["kernel"] == str(models._batch_lnL_EB_jit)
                            and row["cpu_reference_overlap"] == "TP" for row in decisions)

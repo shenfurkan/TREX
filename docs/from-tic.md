@@ -159,8 +159,14 @@ while an ambiguous match or a row with unusable abundance stops acquisition.
 TREX uses the target's Gaia DR3 proper motion to match the original J2000
 input position and retains the VOTable, observation identifier, native
 `[Fe/H]` and reported uncertainty. This association is for the spectrum;
-it gives no transit-source attribution. If no target composition is
-admitted, acquisition raises.
+it gives no transit-source attribution. When every catalogue answers and
+none holds the target, a dwarf or subgiant (log g >= 3.0) of the local disk
+(tangential speed below 70 km/s) takes the local population [Fe/H]:
+Casagrande et al. (2011), -0.07 +/- 0.25 dex, or Hayden et al. (2015),
++0.01 +/- 0.20 dex, above 6500 K at 7 < R < 9 kpc and |z| < 0.5 kpc in the
+Galaxy. The record says it is a population assumption, not a measurement, as
+Morton et al. (2016) assumed for Kepler hosts without spectra. Any other target without a composition stops
+acquisition.
 
 For GALAH, an existing official `GALAH_DR3_main_allstar_v2.fits` cache is
 read in place. Otherwise TREX queries Data Central's live
@@ -251,7 +257,14 @@ For `-0.2 < G_BP - G_RP < 3.5` TREX uses Eq. (1). Inside TIC v8's wider
 `-1.0 < G_BP - G_RP < 6.0` extrapolation interval it uses the same polynomial and labels the
 value `stassun2019-eq1-tic-extrapolated`. With no colour in that interval it
 uses the solar-colour offset `T = G - 0.430` and labels it
-`stassun2019-eq2-no-valid-color`. The per-source relation label is retained in
+`stassun2019-eq2-no-valid-color`. A measured G keeps this Eq. (1)/Eq. (2) path
+even when G_RP is present. When Gaia supplies no G but does supply a measured
+G_RP, TREX uses the empirical offset `T = G_RP + 0.069` and labels it
+`gaia-rp-stassun2019-offset`. That offset is the difference between the
+Stassun et al. (2019) Eq. (1) TESS magnitude and Gaia DR3 G_RP measured on
+40,000 random Gaia DR3 stars with `G_RP < 17.5` (ESA Gaia archive,
+<https://gea.esac.esa.int/archive/>, 2026-12-21): 95% of the difference lies
+within 0.042-0.171 mag. The per-source relation label is retained in
 `aperture_scene.json`.
 
 The relation has about 0.1 mag catalogue-level accuracy for sources with a
@@ -266,15 +279,21 @@ The nominal share stays in the joint flux budget. If an older retained
 aperture record lacks the upper share, TREX derives it from the nominal
 share without a new catalogue query. The host-parameter fallback uses the full Eq. (1) magnitude
 interval smoothed by the measured G error, rather than assuming the no-colour
-star has a solar colour. The relation was fitted to Gaia DR2 passbands, so
+star has a solar colour. For a G-less source with measured G_RP, the host
+fallback conditions over the measured 95% interval `G_RP + 0.042` to
+`G_RP + 0.171`, smoothed by the unclipped measured G_RP uncertainty; the
+returned measurement error is the measured G_RP error, and the measured 95%
+interval is carried as a scenario interval, not a Gaussian sigma. The
+calibration sample stops at `G_RP = 17.5`, so fainter
+sources extrapolate it. The relation was fitted to Gaia DR2 passbands, so
 applying it to DR3 assumes the passband change is negligible at that level.
 Neither the 0.1 mag nor the 0.6 mag figure is a bound on an individual source.
 
-The catalog stage refuses the whole scene if any Gaia source in the cone has no
-measured G magnitude, naming the source: no retained epoch-matched measurement
-bounds its TESS flux, so it cannot be assigned an aperture share. A TIC
-neighbour row without a Gaia DR3 counterpart is ignored instead, and the
-limitation is recorded.
+The catalog stage refuses the whole scene if any Gaia source in the cone has
+neither a measured G nor a measured G_RP magnitude, naming the source: no
+retained epoch-matched measurement bounds its TESS flux, so it cannot be
+assigned an aperture share. A TIC neighbour row without a Gaia DR3 counterpart
+is ignored instead, and the limitation is recorded.
 
 Each sector's fractions are recorded separately. At binding time, TREX reduces
 them with the observed inverse-variance sector weights, so the dilution in the
@@ -463,7 +482,7 @@ the same request with corrected binding arguments reuses the retained stages.
 | Field | `Gaia target association requires exactly one compatible source` | zero or several Gaia sources at the TIC position | check the TIC and Gaia position; do not force a match |
 | Host | `Gaia DR3 host lacks the G photometry or parallax a scene requires` | incomplete Gaia row | use a different target or a supplied scene |
 | Host | `host lacks GSP-Phot Teff/log g/radius and a complete TIC v8 Teff/radius/mass` | no complete host-parameter set | use a different target or `from_scene` |
-| Aperture | `archival Gaia source(s) ... have no measured G magnitude ...` | a cone source cannot be assigned a TESS flux | inspect the retained Gaia response; the catalog scene cannot model it |
+| Aperture | `archival Gaia source(s) ... have neither a measured G nor G_RP magnitude ...` | a cone source cannot be assigned a TESS flux | inspect the retained Gaia response; the catalog scene cannot model it |
 | Metallicity | `higher-priority metallicity query unavailable` or `SHBoost metallicity query unavailable` | archive or service outage, not “no value” | retry; the ladder does not silently drop a failed query |
 | Metallicity | `target metallicity unavailable: ...` | all four catalogues completed without a measured target value | use `from_scene` with a measured value, or a target with one |
 | Background | `TRILEGAL ...` raised | service or footprint failure | retry; inside the fallback footprint the run uses the recorded fallback, outside it the failure is final for that attempt |

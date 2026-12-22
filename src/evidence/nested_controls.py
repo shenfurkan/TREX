@@ -239,19 +239,23 @@ class NestedEvidenceResult(NamedTuple):
 # unbiased in linear evidence and its standard error is the sample error of
 # the weights; the logarithm of the estimate is not generally unbiased.
 # The draw count is the registered production Monte Carlo budget; the kernel
-# count, Scott's bandwidth n^(-1/(d+4)) (Scott 1992, Multivariate Density
-# Estimation) and the defensive fraction change only the variance, never the
-# value converged to. Measured: 1e6 draws gave 0.035 nat at Kish ESS 836, two
-# independent replicates agreeing, against the ensembles' 0.2-0.6 nat.
+# count, their shapes and the defensive fraction change only the variance, never
+# the value converged to. Each kernel is the scatter of its nearest distinct
+# centres times the squared scale, with a small isotropic share; with fewer
+# distinct centres than one neighbourhood, every kernel is the global covariance
+# at Scott's bandwidth n^(-1/(d+4)) (Scott 1992, Multivariate Density Estimation).
 _IMPORTANCE_DRAWS: int = 1_000_000
 _IMPORTANCE_CENTRES: int = 2000
+_IMPORTANCE_KERNEL_NEIGHBOURS: int = 100
+_IMPORTANCE_KERNEL_SCALE: float = 0.7
+_IMPORTANCE_KERNEL_ISOTROPY: float = 0.005
 _IMPORTANCE_DEFENSIVE_FRACTION: float = 0.1
 # NUMERICAL_POLICY: the stage's adaptive passes. A pilot under this Kish ESS is tempered so
 # its centres spread; each pass draws this many points; passes end once the plain weights reach
 # the ESS below, or at the round limit. They shape the proposal and never enter the estimate.
 _IMPORTANCE_PILOT_ESS: float = 200.0
 _IMPORTANCE_ADAPTATION_DRAWS: int = 100_000
-_IMPORTANCE_ADAPTATION_ROUNDS: int = 6
+_IMPORTANCE_ADAPTATION_ROUNDS: int = 10
 _IMPORTANCE_ADAPTATION_ESS: float = 1000.0
 _IMPORTANCE_ESTIMATOR: str = "nested-importance-sampling"
 # Points per worker task and per kernel-density block: memory/throughput only.

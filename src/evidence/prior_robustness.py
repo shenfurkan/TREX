@@ -308,8 +308,8 @@ def prior_robustness(result) -> Dict[str, Any]:
     """Scenario-prior leverage on FPP and the follow-up ranking of one result.
 
     Returns an explicit unavailable record for a result without a finite
-    probability vector. The field never changes ``FPP``, ``NFPP`` or
-    ``claim_eligible``; it states what prior change would change the answer.
+    probability vector. The field never changes ``FPP`` or ``NFPP``; it states
+    what prior change would change the answer.
     """
     probs = getattr(result, "probs", None)
     if probs is None or getattr(result, "status", None) != "ok":

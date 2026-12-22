@@ -5,8 +5,8 @@
 > [quickstart-cpu-2026-11-10.md](quickstart-cpu-2026-11-10.md). This record
 > remains the historical pause of the earlier snapshot.
 
-This is an excerpt of the retained private Kaggle test record. The input was
-the synthetic `quickstart.ipynb`, not an observation. This run used a frozen
+This is an excerpt of the retained test record. The input was a synthetic TESS
+light curve, not an observation. This run used a frozen
 TREX snapshot; it is not a measurement of every later version. The attempted
 budget was 1,000,000 draws per scenario. The frozen source set the refinement
 wall ceiling to `540 * 60.0` seconds. The environment record reported four CPUs

@@ -55,7 +55,6 @@ class NativeNestedKernel:
     and must retain them with raw dead/live outputs for reproducibility.
     """
 
-    claim_eligible = False
     evidence_calibrated = False
 
     def __init__(self, integrand, *, n_dimensions, n_live_points, num_delete, num_inner_steps, batched=False,

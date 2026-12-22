@@ -1,10 +1,11 @@
-"""Execution block size must not move a float64 likelihood beyond 1e-12.
+"""Execution block size must not move a likelihood beyond its precision's rounding.
 
 The ordered-block scheduler pads to a compiled block, so a draw's kernel shape
 follows the queue it landed in. XLA does not promise bitwise agreement across
 batch shapes, so the registered invariant is bounded agreement: the same unit
 point, and the same seeded refinement, stay within 1e-12 nats of the
-default-shape result. These checks cover the transiting-planet,
+default-shape result in float64, and within the float32 kernel's own rounding
+in the default precision. These checks cover the transiting-planet,
 eclipsing-pair and unresolved-background scenarios; they are metamorphic
 (same inputs, execution-only change) and invent no expected science.
 """
@@ -30,6 +31,9 @@ from trex.evidence import nested_evidence as nested  # noqa: E402
 from trex.evidence import nested_importance as importance  # noqa: E402
 
 _TOLERANCE_NATS = 1.0e-12
+# Relative and absolute: a float32 residual carries about 1e-7 of lnL, and the kernel's
+# quadrature is within 2e-5 nat of the analytic flux.
+_PRECISION_TOLERANCE = {"float64": (_TOLERANCE_NATS, _TOLERANCE_NATS), "float32": (1.0e-6, 2.0e-5)}
 
 
 def _background_population():
@@ -87,8 +91,12 @@ def test_evaluation_block_depends_only_on_the_data_shape_and_draw_count():
         contiguous_range(slice(0, 32, 2), 32)
 
 
+@pytest.mark.parametrize("precision", _PRECISION_TOLERANCE)
 @pytest.mark.parametrize("scenario", ("TP", "EB", "DTP"))
-def test_native_block_shape_keeps_a_unit_point_value_within_1e_12(scenario):
+def test_native_block_shape_keeps_a_unit_point_value_within_rounding(scenario, precision, monkeypatch):
+    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", precision)
+    models.jax.clear_caches()
+    rtol, atol = _PRECISION_TOLERANCE[precision]
     reference = _scenarios()[scenario]
     points = _panel(reference.n_dimensions)
     full = _evaluate(reference, points, None)
@@ -103,7 +111,7 @@ def test_native_block_shape_keeps_a_unit_point_value_within_1e_12(scenario):
         finite = np.isfinite(full)
         assert finite.any(), f"{scenario} panel must include supported points"
         np.testing.assert_allclose(
-            blocked[finite], full[finite], rtol=_TOLERANCE_NATS, atol=_TOLERANCE_NATS,
+            blocked[finite], full[finite], rtol=rtol, atol=atol,
             err_msg=f"{scenario} block={block}: log integrand moved with the block shape")
     models.jax.clear_caches()
 

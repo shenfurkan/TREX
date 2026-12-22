@@ -48,7 +48,8 @@ def _arrays(prefix, tree):
 
 
 @pytest.mark.parametrize("placement", ["cpu:0", "gpu:0", "gpu:1"])
-def test_real_tp_transition_same_point_float64_gate(placement, tmp_path, record_property):
+def test_real_tp_transition_same_point_float64_gate(placement, tmp_path, record_property, monkeypatch):
+    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
     platform, index = placement.split(":")
     jax, jnp = models.jax, models.jnp
     try:
@@ -108,7 +109,7 @@ def test_real_tp_transition_same_point_float64_gate(placement, tmp_path, record_
             "final_differences": _differences(expected, actual),
             "first_unequal_slice": list(first) if first is not None else None,
             "first_unequal_order": "earliest step, then chain",
-            "claim_eligible": False, "evidence_calibrated": False}
+            "evidence_calibrated": False}
         arrays = {"positions": positions, "parents": parents, "chain_keys": np.asarray(chain_keys),
                   "slice_keys": np.asarray(keys), "threshold": np.asarray(threshold),
                   **_arrays("starts", starts), **_arrays("scalar_states", expected_states),

@@ -62,6 +62,10 @@ class NetworkPolicy:
 
 
 DEFAULT_USER_AGENT = "trex-acquisition/1"
+# MAST's invoke service holds the connection silent while it assembles a product
+# list (a multi-sector Mast.Caom.Products query exceeded 30 s three times in a row);
+# astroquery.mast waits 600 s (astroquery.mast.conf.timeout).
+MAST_INVOKE_TIMEOUT_SECONDS = 600.0
 
 
 def request_user_agent(policy):
@@ -295,7 +299,8 @@ class AcquisitionTransport:
         acquisition owner to retain, including responses preceding an outage.
         """
         self._mast_attempts = []
-        return self._request(url, "application/json", data=data, mast_attempts=self._mast_attempts)
+        return self._request(url, "application/json", data=data, mast_attempts=self._mast_attempts,
+                             timeout=max(self.policy.timeout_seconds, MAST_INVOKE_TIMEOUT_SECONDS))
 
     def download(self, url, destination):
         """Stream a complete file atomically without buffering the release in memory.
@@ -310,7 +315,7 @@ class AcquisitionTransport:
             raise AcquisitionError("download destination already exists")
         return self._request(url, "application/octet-stream", destination)
 
-    def _request(self, url, accept, destination=None, *, data=None, mast_attempts=None):
+    def _request(self, url, accept, destination=None, *, data=None, mast_attempts=None, timeout=None):
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError("acquisition requires an HTTPS URL without credentials")
@@ -325,7 +330,7 @@ class AcquisitionTransport:
                 if data is not None:
                     headers["Content-Type"] = "application/x-www-form-urlencoded"
                 request = archive_request(url, data=data, headers=headers)
-                with urlopen(request, timeout=self.policy.timeout_seconds) as response:
+                with urlopen(request, timeout=timeout or self.policy.timeout_seconds) as response:
                     reading_response = True
                     if destination is not None:
                         return self._download_response(response, destination)

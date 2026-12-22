@@ -34,8 +34,6 @@ from trex.stellar_light.host_limb_darkening import load_triceratops_tess_grid, L
 class BackgroundPlanetUnitIntegrand:
     """All-retained-row DTP/BTP callback with no host operation inside JIT."""
 
-    claim_eligible = False
-
     def __init__(self, reference, *, device):
         population = reference.population
         if reference.n_dimensions != 6 or population.n_dimensions != 2:

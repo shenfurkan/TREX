@@ -38,7 +38,7 @@ def synthetic_inputs(directory):
     faint_fractions = [{"sector": 1, "fraction": .0001}, {"sector": 2, "fraction": .0001}]
     calibration = directory / "synthetic-aperture-input.json"
     calibration.write_text(json.dumps({
-        "synthetic_test_input": True, "claim_eligible": False,
+        "synthetic_test_input": True,
         "target": target_fractions, "neighbor": neighbor_fractions, "faint": faint_fractions,
     }, allow_nan=False))
     scene = TargetScene(

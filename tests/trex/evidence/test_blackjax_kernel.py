@@ -39,7 +39,6 @@ def test_native_kernel_uses_real_tp_integrand_and_retains_dead_and_live_states()
         np.testing.assert_allclose(np.sort(info.particles.loglikelihood), np.sort(previous)[:4], rtol=0.0, atol=0.0)
         assert np.min(state.particles.loglikelihood) >= np.max(info.particles.loglikelihood)
         assert np.asarray(info.update_info.is_accepted).all()
-    assert kernel.claim_eligible is False
     assert kernel.evidence_calibrated is False
 
 

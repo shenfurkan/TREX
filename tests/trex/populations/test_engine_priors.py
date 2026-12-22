@@ -16,7 +16,7 @@ def test_sample_rp_range():
     rng = np.random.default_rng(42)
     rp = sample_rp(rng.random(2000), np.ones(2000))
     assert np.all(rp >= 0.5)
-    assert np.all(rp <= 20.0)
+    assert np.all(rp <= 30.0)
     assert np.median(rp) < 5.0  # Small planets favored
 
 

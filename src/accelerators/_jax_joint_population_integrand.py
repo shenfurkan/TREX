@@ -247,8 +247,6 @@ class JointBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
     hosted atmosphere uses that draw's A_V in every band.
     """
 
-    claim_eligible = False
-
     def __init__(self, reference, *, device, planet):
         joint = getattr(reference, "joint_observations", None)
         if joint is None:
@@ -461,8 +459,6 @@ class JointBackgroundPopulationUnitIntegrand:
     extinction. Background stars are not bound: no hierarchical-stability
     mask applies.
     """
-
-    claim_eligible = False
 
     def __init__(self, reference, *, device, planet):
         joint = getattr(reference, "joint_observations", None)

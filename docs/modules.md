@@ -40,7 +40,7 @@ The short compatibility modules `trex.target`, `trex.scene`, `trex.engine`,
 | Stage | Typical calls | What exists afterwards |
 |---|---|---|
 | Acquire and bind | `target.from_tic` or `target.from_scene`, both ending in `bind_scene` | A validated `TargetScene` and a bound `target` |
-| Calibrate noise | `calibrate_trex_noise` | A per-sector uncertainty record; the caller fixes `sigma` from `native_uncertainty_factor` |
+| Calibrate noise | `calibrate_trex_noise` | A per-sector uncertainty record; the caller scales each sector's `sigma` by its `effective_error_factor` |
 | Admit inputs | `prepare_vetting_inputs` (or `target.doctor`) | Arrays and resolved scene values, without draws |
 | Evaluate | `run_trex_vetting` → `calc_target_evidences` → `simulate_TP`/`simulate_EB` and `lnL_TP`/`lnL_EB` | Per-scenario log evidences, ESS and fit records |
 | Normalize | `scenario_period_log_priors` → `compute_fpp_nfpp` (inside `generate_diagnostics`) | `FPP`, `NFPP`, the probability vector and diagnostics |
@@ -482,13 +482,11 @@ fallback in the result.
 | `device_memory_limit_bytes(...)` | `trex.runtime.hardware` | Addressable JAX allocator capacity |
 | `cpu_resource_profile(...)`, `memory_resource_profile(...)` | `trex.runtime.hardware` | Effective CPU and RAM under affinity and container limits |
 | `is_memory_exhaustion(exc)` | `trex.runtime.hardware_resources` | Classify an allocation failure before reducing a working set and retrying |
-| `AcceleratorLease` | `trex.runtime.hardware` | Exclusive claim on one physical device, recoverable after a crash |
-| `accelerator_execution_scope(...)` | `trex.runtime.accelerator_pool` | Hold exclusive device leases for one computation |
+| `accelerator_execution_scope(...)` | `trex.runtime.accelerator_pool` | Admit the visible devices, shared with concurrent computations, for one computation |
 | `execution_devices(...)` | `trex.runtime.accelerator_pool` | Restrict a device list to the current allocation |
 | `record_accelerator_event(...)` | `trex.runtime.accelerator_pool` | Retain one accelerator decision in the bounded event log and the per-device `device_execution` totals |
 | `observe_accelerator_admissions(...)` | `trex.runtime.accelerator_pool` | Install a caller-owned observer for device admission records |
 | `driver_memory_profile(...)` | `trex.runtime.hardware_drivers` | Fresh driver free/total VRAM and device identity |
-| `lease_metadata_lock(...)` | `trex.runtime.hardware_lock` | Lock one device-lease metadata file while it is updated |
 | `prepare_jax_cuda_libraries(...)` | `trex.runtime.jax_cuda_runtime` | Prefer the runtime's CUDA linker when a host linker shadows it |
 | `emit_progress(...)` | `trex.runtime.progress` | Deliver one progress update to a callback |
 | `get_logger(...)`, `host_logger(...)`, `set_host_namespace(...)` | `trex.runtime.logging` | Named loggers and host namespace selection |
@@ -509,13 +507,12 @@ filters unrecognized message text and arbitrary payloads.
 
 Runtime overrides are environment variables, not function arguments:
 `TREX_N_JOBS` sets the worker count, `TREX_GPU_MIN_MEMORY_BYTES` sets the
-device memory floor, `TREX_ACCELERATOR_LEASE_PATH` moves the lease file, and
-`TREX_ACCELERATOR_MAX_DEVICES` caps the devices one computation may lease.
+device memory floor, and `TREX_ACCELERATOR_MAX_DEVICES` caps the devices one
+computation uses.
 The defaults are described in the [Python API](api.md#environment-variables).
 
-Do not use the runtime layer to change draw counts, evidence budgets,
-convergence thresholds or claim eligibility. It reports and enforces execution
-resources only.
+Do not use the runtime layer to change draw counts, evidence budgets or
+convergence thresholds. It reports and enforces execution resources only.
 
 ## `trex.foundation`
 

@@ -333,7 +333,6 @@ def _deferred(reason: str) -> dict[str, Any]:
         "beta": None,
         "beta_raw": None,
         "inflation_applied": False,
-        "claim_eligible": False,
         "validation_eligible": False,
         "reference": dict(PONT_ETAL_2006),
     }

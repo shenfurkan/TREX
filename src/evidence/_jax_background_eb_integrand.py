@@ -30,8 +30,6 @@ from trex.stellar_light.host_limb_darkening import load_triceratops_tess_grid
 class BackgroundEclipsingPairUnitIntegrand:
     """Six-dimensional DEB/BEB callback with dynamic per-row binary hosts."""
 
-    claim_eligible = False
-
     def __init__(self, reference, *, device):
         # The shared background reader needs the planet-style period metadata,
         # not planet priors. Only setup uses this shallow data view.

@@ -68,9 +68,11 @@ def gaussian_psf_aperture_throughput(aperture_mask, x_pixel, y_pixel, sigma_pixe
 def catalog_tess_magnitudes(sources):
     """Return each source's (TESS magnitude, Stassun et al. relation).
 
-    The first source is the target: its G magnitude sets every relative flux
-    and must be measured.  A neighbour without a finite G magnitude is refused,
-    named, because no retained epoch-matched observation bounds its TESS flux.
+    The first source is the target: its TESS magnitude sets every relative flux
+    and must be measured. A source without a finite G magnitude uses the
+    measured G_RP offset when G_RP is present; a source with neither magnitude
+    is refused, named, because no retained epoch-matched observation bounds its
+    TESS flux.
     """
     from .photometry import tess_magnitude_from_gaia_photometry
 
@@ -83,21 +85,21 @@ def catalog_tess_magnitudes(sources):
             magnitudes.append((float(magnitude), relation))
             continue
         if index == 0:
-            unavailable.append("{0} (target lacks a measured G magnitude)".format(source_id))
+            unavailable.append("{0} (target lacks measured G and G_RP magnitudes)".format(source_id))
         else:
             unavailable.append(
-                "{0} (no measured G magnitude and no epoch-matched TESS-band flux ceiling)".format(source_id))
+                "{0} (no measured G or G_RP magnitude and no epoch-matched TESS-band flux ceiling)".format(source_id))
     if unavailable:
         raise MissingCatalogPhotometry(
-            "archival Gaia source(s) {0} have no measured G magnitude in the retained Gaia DR3 "
-            "rows. Gaia omits a mean G magnitude for sources with fewer than 10 valid G transits "
-            "and after the poor-SSC photometric filter (Gaia Collaboration et al. 2021, A&A 649, "
-            "A1, Sec. 7.1.2; Riello et al. 2021, A&A 649, A3, Sec. 8.2; Gaia EDR3/DR3 known "
-            "issues). A Gaia DR2 catalogue G from the TIC is a measurement at the 2014-2016 "
-            "epoch, not an upper bound on the source's TESS-epoch flux: a variable source can "
-            "brighten by more than the 0.1 mag DR2-to-DR3 G-band scatter, and no retained "
-            "TESS-band measurement or background model bounds that flux. The catalog flux-ratio "
-            "scene cannot model these sources".format(", ".join(unavailable)))
+            "archival Gaia source(s) {0} have neither a measured G nor G_RP magnitude in the retained Gaia DR3 "
+            "rows. Gaia omits a mean G magnitude for sources with fewer than 10 valid G transits and after the "
+            "poor-SSC photometric filter (Gaia Collaboration et al. 2021, A&A 649, A1, Sec. 7.1.2; Riello et al. "
+            "2021, A&A 649, A3, Sec. 8.2; Gaia EDR3/DR3 known issues); a measured G_RP is used when present, but "
+            "these sources have neither magnitude. A Gaia DR2 catalogue G from the TIC is a measurement at the "
+            "2014-2016 epoch, not an upper bound on the source's TESS-epoch flux: a variable source can brighten "
+            "by more than the 0.1 mag DR2-to-DR3 G-band scatter, and no retained TESS-band measurement or "
+            "background model bounds that flux. The catalog flux-ratio scene cannot model these sources".format(
+                ", ".join(unavailable)))
     return magnitudes
 
 

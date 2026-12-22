@@ -61,7 +61,7 @@ def test_bound_population_native_nested_retains_explicit_execution_device(execut
     assert result.n_likelihood_calls == 32
     assert result.initial_state.particles.position.devices() == {execution_device}
     assert result.initial_state.particles.loglikelihood.devices() == {execution_device}
-    assert result.claim_eligible is result.evidence_calibrated is False
+    assert result.evidence_calibrated is False
 
 
 @pytest.mark.parametrize("index,population_kind", [(3, "bound"), (9, "background")])

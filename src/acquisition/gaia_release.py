@@ -1,8 +1,10 @@
 """The Gaia release owner for TREX's archive table identities.
 
 One explicit release selects every physical Gaia table used by acquisition.
-DR3 is the only enabled release. DR4 is refused with its recorded reason
-rather than silently mapping a DR4 row onto a DR3-calibrated pipeline.
+DR3 is the default release. DR4 is admitted only for the RVS association and
+FLAME-Spec radius roles that require a unique epoch-consistent DR3-DR4 match;
+other DR4 tables are refused rather than silently mapping a DR4 row onto a
+DR3-calibrated pipeline.
 """
 
 GAIA_RELEASE = "dr3"
@@ -23,6 +25,13 @@ _DR3_TABLES = {
     "shboost": "gaiadr3_contrib.shboost2024",
     "starhorse": "gaiaedr3_contrib.starhorse_1_1",
 }
+# Gaia DR4 documentation 1.0, Sections 25.4.6 (ap_rvs) and 25.7: only the RVS
+# association and FLAME-Spec radius inputs are admitted, gated by the unique
+# epoch-consistent dr3_neighbourhood counterpart.
+_DR4_TABLES = {
+    "dr3_neighbourhood": "gaiadr4.dr3_neighbourhood",
+    "ap_rvs": "gaiadr4.ap_rvs",
+}
 
 
 def gaia_table(role: str, *, release: str = GAIA_RELEASE) -> str:
@@ -30,17 +39,21 @@ def gaia_table(role: str, *, release: str = GAIA_RELEASE) -> str:
 
     Args:
         role: Logical table role: ``source``, ``astrophysical_parameters``,
-            ``dr2_neighbourhood``, ``shboost`` or ``starhorse``.
+            ``dr2_neighbourhood``, ``shboost`` or ``starhorse`` for DR3;
+            ``dr3_neighbourhood`` or ``ap_rvs`` for DR4.
         release: Explicit archive release selecting the table identity. Only
-            ``"dr3"`` is enabled.
+            ``"dr3"`` and the two association-gated DR4 RVS roles are enabled.
 
     Returns:
         The physical ``schema.table`` name used verbatim in every ADQL string.
 
     Raises:
-        ValueError: For an unknown role, or for any release other than DR3;
-            DR4 carries its recorded refusal reason instead of a guessed table.
+        ValueError: For an unknown role, an unknown release, or a DR4 role
+            whose astrometry or calibration is not admitted; DR4 refusals carry
+            their recorded reason instead of a guessed table.
     """
+    if release == "dr4" and role in _DR4_TABLES:
+        return _DR4_TABLES[role]
     if release != "dr3":
         raise ValueError(
             DR4_REFUSAL_REASON if release == "dr4" else f"unknown Gaia release {release!r}"

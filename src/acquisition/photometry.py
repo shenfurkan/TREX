@@ -13,6 +13,13 @@ Gaia DR2 passbands for unreddened stars. Applying it to Gaia DR3 photometry
 assumes the DR2->DR3 passband change is negligible at the relation's ~0.1 mag
 systematic level; no DR3-specific transfer is applied, and colors are used as
 observed (not de-reddened).
+
+When Gaia G is missing but G_RP is measured, the same Eq. (1) TESS magnitude
+minus Gaia G_RP was measured on 40,000 random Gaia DR3 stars with G_RP < 17.5
+(ESA Gaia archive, https://gea.esac.esa.int/archive/, retrieved 2026-12-21):
+the offset is 0.069 mag and 95% of the difference lies in 0.042-0.171 mag.
+The empirical offset is not a published Stassun et al. coefficient and its 95%
+range is not a Gaussian sigma.
 """
 
 import math
@@ -33,6 +40,18 @@ STASSUN_2019_EQ1_VALID_BP_RP = (-0.2, 3.5)
 STASSUN_2019_EQ1_TIC_EXTRAPOLATED_BP_RP = (-1.0, 6.0)
 STASSUN_BP_RP_MIN, STASSUN_BP_RP_MAX = STASSUN_2019_EQ1_TIC_EXTRAPOLATED_BP_RP
 STASSUN_2019_EQ2_G_MINUS_T = 0.430
+# Empirical TESS-minus-G_RP offset: Stassun et al. (2019) Eq. (1) T minus Gaia
+# G_RP on 40,000 random Gaia DR3 stars with G_RP < 17.5 (ESA Gaia archive,
+# https://gea.esac.esa.int/archive/, retrieved 2026-12-21). The 95% interval
+# is an empirical coverage range, not a Gaussian sigma.
+GAIA_RP_TESS_OFFSET_MAG = 0.069
+GAIA_RP_TESS_OFFSET_95_PERCENT = (0.042, 0.171)
+GAIA_RP_TESS_RELATION = "gaia-rp-stassun2019-offset"
+# Conservative scenario half-width covering the measured 95% interval around the offset.
+GAIA_RP_TESS_SCENARIO_HALF_WIDTH_MAG = max(
+    GAIA_RP_TESS_OFFSET_MAG - GAIA_RP_TESS_OFFSET_95_PERCENT[0],
+    GAIA_RP_TESS_OFFSET_95_PERCENT[1] - GAIA_RP_TESS_OFFSET_MAG,
+)
 
 # Eq. (2)'s error. Consumers use it as the half-width of a magnitude scenario
 # interval, not as a Gaussian sigma; it does not cover the reddest M dwarfs.
@@ -70,18 +89,23 @@ def tess_magnitude_from_gaia_photometry(g_mag: object, bp_mag: object, rp_mag: o
     """TICv8 TESS magnitude and the label of the relation used.
 
     Labels: ``stassun2019-eq1`` (color inside Eq. (1)'s validity interval),
-    ``stassun2019-eq1-tic-extrapolated`` (inside TICv8's extrapolation only) and
+    ``stassun2019-eq1-tic-extrapolated`` (inside TICv8's extrapolation only),
     ``stassun2019-eq2-no-valid-color`` (no color in the extrapolation domain,
-    whether BP/RP is missing or the color lies outside it, as in TICv8). Both
-    interval bounds are exclusive. A missing G magnitude gives ``(None, None)``.
-    Inputs are magnitudes as numbers or numeric strings; booleans and
-    non-finite values count as missing.
+    whether BP/RP is missing or the color lies outside it, as in TICv8) and
+    ``gaia-rp-stassun2019-offset`` (G missing and G_RP present, using the
+    measured T = G_RP + 0.069 mag offset). Both interval bounds are exclusive.
+    A missing G with a missing G_RP gives ``(None, None)``. A measured G keeps
+    the Eq. (1)/Eq. (2) path even when G_RP is present. Inputs are magnitudes
+    as numbers or numeric strings; booleans and non-finite values count as
+    missing.
     """
     magnitude = _finite_float(g_mag)
-    if magnitude is None:
-        return None, None
     bp = _finite_float(bp_mag)
     rp = _finite_float(rp_mag)
+    if magnitude is None:
+        if rp is None:
+            return None, None
+        return rp + GAIA_RP_TESS_OFFSET_MAG, GAIA_RP_TESS_RELATION
     if bp is not None and rp is not None:
         color = bp - rp
         if STASSUN_BP_RP_MIN < color < STASSUN_BP_RP_MAX:
@@ -91,6 +115,23 @@ def tess_magnitude_from_gaia_photometry(g_mag: object, bp_mag: object, rp_mag: o
             relation = "stassun2019-eq1" if valid_lower < color < valid_upper else "stassun2019-eq1-tic-extrapolated"
             return tess_mag, relation
     return magnitude - STASSUN_2019_EQ2_G_MINUS_T, "stassun2019-eq2-no-valid-color"
+
+
+def _tic_direct_tess_conditioning(tic_entry):
+    """TIC v8 conditioning record when its TESS magnitude is an independent measurement."""
+    if not isinstance(tic_entry, dict):
+        return None
+    flag = str(tic_entry.get("tess_flag") or "").strip().lower()
+    tmag = _finite_float(tic_entry.get("tess_mag"))
+    tmag_error = _finite_float(tic_entry.get("tess_mag_error"))
+    if tmag is None or tmag_error is None or tmag_error <= 0 or flag in TIC_EQ2_TESS_FLAGS:
+        return None
+    return tmag, tmag_error, {
+        "relation": "tic-v8-tess-magnitude",
+        "photometry_source": "tic-v8-tess-magnitude",
+        "tess_mag": tmag,
+        "tess_mag_error": tmag_error,
+    }
 
 
 def _tic_tess_conditioning(tic_entry):
@@ -106,19 +147,14 @@ def _tic_tess_conditioning(tic_entry):
     """
     if not isinstance(tic_entry, dict):
         raise ValueError("no measured Gaia G and no TIC v8 row for this host")
-    flag = str(tic_entry.get("tess_flag") or "").strip().lower()
+    direct = _tic_direct_tess_conditioning(tic_entry)
+    if direct is not None:
+        return direct
     tmag = _finite_float(tic_entry.get("tess_mag"))
     tmag_error = _finite_float(tic_entry.get("tess_mag_error"))
     g = _finite_float(tic_entry.get("gaia_g_mag"))
     g_error = _finite_float(tic_entry.get("gaia_g_error"))
     measured_tess = tmag is not None and tmag_error is not None and tmag_error > 0
-    if measured_tess and flag not in TIC_EQ2_TESS_FLAGS:
-        return tmag, tmag_error, {
-            "relation": "tic-v8-tess-magnitude",
-            "photometry_source": "tic-v8-tess-magnitude",
-            "tess_mag": tmag,
-            "tess_mag_error": tmag_error,
-        }
     if g is not None and g_error is not None and g_error > 0:
         return g - STASSUN_2019_EQ2_G_MINUS_T, g_error, {
             "relation": "stassun2019-eq2-no-valid-color",
@@ -137,6 +173,23 @@ def _tic_tess_conditioning(tic_entry):
     raise ValueError("no measured Gaia G and no usable TIC v8 magnitude and error")
 
 
+def _rp_tess_conditioning(row, rp):
+    """Gaia DR3 G_RP conditioning when Gaia G is missing."""
+    rp_error = _finite_float(row.get("phot_rp_mean_mag_error"))
+    if rp_error is None or rp_error <= 0:
+        raise ValueError("Gaia G_RP host conditioning needs a positive measured G_RP uncertainty")
+    tmag, relation = tess_magnitude_from_gaia_photometry(None, None, rp)
+    return tmag, rp_error, {
+        "relation": relation,
+        "photometry_source": "gaia-dr3",
+        "rp_mag": rp,
+        "rp_error": rp_error,
+        "rp_tess_offset_mag": GAIA_RP_TESS_OFFSET_MAG,
+        "relation_scenario_half_width_mag": GAIA_RP_TESS_SCENARIO_HALF_WIDTH_MAG,
+        "relation_95_percent_interval_mag": list(GAIA_RP_TESS_OFFSET_95_PERCENT),
+    }
+
+
 def gaia_tess_conditioning(row, tic_entry=None):
     """Apparent TESS magnitude and 1σ measurement error [mag] from Gaia photometry.
 
@@ -146,16 +199,39 @@ def gaia_tess_conditioning(row, tic_entry=None):
     returned 1σ error is the measured G uncertainty only; Eq. (2)'s 0.6 mag is
     a conservative scenario half-width for all but the reddest M dwarfs
     (``relation_scenario_half_width_mag`` below), not a Gaussian sigma and not a
-    substitute for the Eq. (1) colour-domain bound.
+    substitute for the Eq. (1) colour-domain bound. When Gaia G is missing but
+    G_RP is present, the empirical ``T = G_RP + 0.069`` relation is used and
+    the returned 1σ error is the measured G_RP uncertainty; the measured 95%
+    interval (0.042-0.171 mag) is retained as a scenario interval, not a
+    Gaussian sigma.
 
-    ``tic_entry`` is the retained TIC v8 row for the same star, used only when
+    ``tic_entry`` is the retained TIC v8 row for the same star, used when
     the Gaia row has no measured G (or no positive G error): a resolved host
     whose archival backend omitted G still has the TIC G or TESS magnitude.
+    A direct TIC v8 TESS magnitude takes precedence over the G_RP offset; when
+    neither G nor G_RP is present, the TIC row is used and otherwise the call
+    raises ``ValueError``.
     """
     g, bp, rp = (_finite_float(row.get(f"phot_{band}_mean_mag")) for band in ("g", "bp", "rp"))
     g_error = _finite_float(row.get("phot_g_mean_mag_error"))
-    if (g is None or g_error is None or g_error <= 0) and tic_entry is not None:
-        return _tic_tess_conditioning(tic_entry)
+    if g is not None and (g_error is None or g_error <= 0):
+        if tic_entry is not None:
+            return _tic_tess_conditioning(tic_entry)
+        raise ValueError("Gaia host conditioning needs a measured G and positive G uncertainty")
+    if g is None:
+        if tic_entry is not None:
+            direct = _tic_direct_tess_conditioning(tic_entry)
+            if direct is not None:
+                return direct
+        rp_error = _finite_float(row.get("phot_rp_mean_mag_error"))
+        if rp is not None and rp_error is not None and rp_error > 0:
+            return _rp_tess_conditioning(row, rp)
+        if tic_entry is not None:
+            return _tic_tess_conditioning(tic_entry)
+        if rp is None:
+            raise ValueError(
+                "Gaia host conditioning needs a measured G, or G_RP when G is missing, and a positive uncertainty")
+        raise ValueError("Gaia G_RP host conditioning needs a positive measured G_RP uncertainty")
     tmag, relation = tess_magnitude_from_gaia_photometry(g, bp, rp)
     if tmag is None or g_error is None or g_error <= 0:
         raise ValueError("Gaia host conditioning needs a measured G and positive G uncertainty")

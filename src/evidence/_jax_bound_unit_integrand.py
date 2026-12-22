@@ -88,8 +88,6 @@ def _mass_ratio(quantile, coefficients):
 class BoundPopulationUnitIntegrand:
     """Pure-JAX P*/S* callback sharing the fixed-host scientific models."""
 
-    claim_eligible = False
-
     def __init__(self, reference, *, device, planet):
         self._prepare_bound_population(reference, device=device, planet=planet)
         # Fixed objects retain coefficients once. No setup reader is called

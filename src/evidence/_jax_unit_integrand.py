@@ -82,6 +82,21 @@ def _quadratic_flux_delta(u_coeffs, separation, radius_ratio):
     return quadratic_disc_flux(u_coeffs[0], u_coeffs[1], separation, radius_ratio)[0]
 
 
+def _float32_flux_delta(g, separation, radius_ratio):
+    """F−1 from Greens-basis coefficients ``g`` under float32 model precision.
+
+    The Monte Carlo's float32 kernel: float64 geometry with a float32
+    limb-darkening quadrature. On a GPU it costs an eighth of the float64
+    analytic kernel per node and differs from it by 2e-9 at the median and
+    2e-8 at the 99th percentile. Invalid inputs give NaN, as the analytic one does.
+    """
+    from trex.accelerators._limb_dark_quadrature import quadratic_limb_dark_deficit_precise_from_coefficients
+
+    jnp = models.jnp
+    delta = quadratic_limb_dark_deficit_precise_from_coefficients(g, separation, radius_ratio, dtype=jnp.float32)
+    return jnp.where(jnp.isfinite(separation) & jnp.isfinite(radius_ratio) & (radius_ratio > 0.0), delta, jnp.nan)
+
+
 def _disc_flux(separation, radius_ratio, u_coeffs, front, *, angular_profile=None):
     """Normalized instantaneous disc flux for one occultation member.
 
@@ -97,7 +112,12 @@ def _disc_flux(separation, radius_ratio, u_coeffs, front, *, angular_profile=Non
     non-finite input propagates through the caller's validity flag.
     """
     jnp = models.jnp
-    if angular_profile is None:
+    if angular_profile is None and models.MONTE_CARLO_PRECISION == "float32":
+        from trex.accelerators._limb_dark_quadrature import quadratic_limb_dark_coefficients
+
+        delta = _float32_flux_delta(quadratic_limb_dark_coefficients(u_coeffs),
+                                    jnp.where(front, separation, 1.0 + radius_ratio), radius_ratio)
+    elif angular_profile is None:
         # The fixed-order quadrature error is visible to importance adaptation.
         delta = _quadratic_flux_delta(u_coeffs, jnp.where(front, separation, 1.0 + radius_ratio), radius_ratio)
     else:
@@ -125,6 +145,14 @@ def _disc_flux_pair(separation, radius_ratio, primary_u, secondary_u,
     validation and argument semantics are unchanged.
     """
     jnp = models.jnp
+    if primary_profile is None and secondary_profile is None and models.MONTE_CARLO_PRECISION == "float32":
+        from trex.accelerators._limb_dark_quadrature import quadratic_limb_dark_coefficients
+
+        coefficients = jnp.where(front[..., None], quadratic_limb_dark_coefficients(primary_u),
+                                 quadratic_limb_dark_coefficients(secondary_u))
+        delta = _float32_flux_delta(coefficients, jnp.where(front, separation, separation / radius_ratio),
+                                    jnp.where(front, radius_ratio, 1.0 / radius_ratio))
+        return 1.0 + jnp.where(front, delta, 0.0), 1.0 + jnp.where(front, 0.0, delta)
     if primary_profile is None and secondary_profile is None:
         from trex.accelerators import _jax_orbits
 
@@ -210,25 +238,51 @@ def _inverse_planet_eccentricity(probability):
     return jnp.where((probability >= 0.0) & (probability < 1.0), result, jnp.nan)
 
 
+def _planet_radius_tail_quantile(quantile):
+    """Invert the normalized tapered-tail CDF by Newton iteration [R_earth]."""
+    jnp = models.jnp
+    erfcx = models.jax.scipy.special.erfcx
+    one_minus = jnp.maximum(1.0 - quantile, 0.0)
+    positive = one_minus > 0.0
+    radius = jnp.where(
+        positive,
+        priors._R_G21_MAX - priors._R_TAIL_SCALE * jnp.log(jnp.where(positive, one_minus, 1.0)),
+        priors._R_MAX,
+    )
+    radius = jnp.clip(radius, priors._R_G21_MAX, priors._R_MAX)
+    for _ in range(5):
+        weight = jnp.exp(-(radius - priors._R_G21_MAX) / priors._R_TAIL_SCALE)
+        b = jnp.sqrt(radius / priors._R_TAIL_SCALE)
+        cdf = (priors._TAIL_ERFCX_START - weight * erfcx(b)) / priors._TAIL_ERFCX_SPAN
+        density = weight / (priors._TAIL_SQRT_PI_W * jnp.sqrt(radius) * priors._TAIL_ERFCX_SPAN)
+        radius = jnp.clip(radius - (cdf - quantile) / density, priors._R_G21_MAX, priors._R_MAX)
+    return radius
+
+
 def _planet_radius_quantile(quantile, high_mass, flat):
     """Retained radius inverse CDF with a scalar or per-draw host branch."""
     jnp = models.jnp
     if flat:
         return quantile * (priors._R_MAX - priors._R_MIN) + priors._R_MIN
     values = []
-    for p1, p2, p3, a1, a2, i1, i2, i3, norm in (
+    for p1, p2, p3, a1, a2, i1, i2, i3, tail, norm in (
         (priors._P1_HI, priors._P2_HI, priors._P3_HI, priors._A1, priors._A2,
-         priors._I1, priors._I2, priors._I3, priors._NORM1),
+         priors._I1, priors._I2, priors._I3, priors._I3_TAIL, priors._NORM1),
         (priors._P1_LO, priors._P2_LO, priors._P3_LO, priors._A3, priors._A4,
-         priors._I4, priors._I5, priors._I6, priors._NORM2),
+         priors._I4, priors._I5, priors._I6, priors._I6_TAIL, priors._NORM2),
     ):
         first = (quantile / norm * (p1 + 1) + priors._R_MIN ** (p1 + 1)) ** (1.0 / (p1 + 1))
         second = ((quantile / norm - i1) * (p2 + 1) / a1 + priors._R_BREAK1 ** (p2 + 1)) ** (1.0 / (p2 + 1))
         third = ((quantile / norm - i1 - i2) * (p3 + 1) / (a1 * a2)
                  + priors._R_BREAK2 ** (p3 + 1)) ** (1.0 / (p3 + 1))
-        values.append(jnp.where(quantile <= norm * i1, first,
-                                jnp.where(quantile <= norm * (i1 + i2), second,
-                                          jnp.where(quantile <= norm * (i1 + i2 + i3), third, jnp.nan))))
+        tail_break = norm * (i1 + i2 + i3)
+        tail_q = jnp.clip((quantile / norm - i1 - i2 - i3) / tail, 0.0, 1.0)
+        tail_radius = _planet_radius_tail_quantile(tail_q)
+        result = jnp.where(quantile <= norm * i1, first,
+                           jnp.where(quantile <= norm * (i1 + i2), second,
+                                     jnp.where(quantile <= tail_break, third, tail_radius)))
+        result = jnp.where(quantile == 1.0, priors._R_MAX, result)
+        values.append(jnp.where((quantile >= 0.0) & (quantile <= 1.0), result, jnp.nan))
     return jnp.where(high_mass, values[0], values[1])
 
 
@@ -240,7 +294,6 @@ class FixedHostPlanetUnitIntegrand:
     This object draws no RNG and changes no estimator/reduction policy.
     """
 
-    claim_eligible = False
     window_is_eb = False
 
     def __init__(self, reference, *, device):

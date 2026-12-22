@@ -4,6 +4,8 @@ import math
 
 from .photometry import (
     GAIA_ONBOARD_DETECTION_FAINT_G_MAG,
+    GAIA_RP_TESS_OFFSET_95_PERCENT,
+    GAIA_RP_TESS_RELATION,
     STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T,
     STASSUN_2019_EQ1_DOMAIN_MIN_G_MINUS_T,
     STASSUN_2019_RELATION_ACCURACY_MAG,
@@ -447,7 +449,7 @@ RESIDUAL_TESS_MAG_BRIGHT_KEY = "residual_tess_mag_bright_95"
 
 
 def _residual_detection_host_measure(neighbor, population_loader, minimum_effective_rows):
-    """TRILEGAL host measure [mass, radius, Teff] for a Gaia source with no G and no TIC row.
+    """TRILEGAL host measure [mass, radius, Teff] for a Gaia source with neither G nor G_RP and no TIC row.
 
     ``residual_tess_mag_bright_95`` [mag] is the target TESS magnitude minus
     2.5 log10 of the TPF residual fit's marginal 95% upper total flux relative
@@ -470,7 +472,7 @@ def _residual_detection_host_measure(neighbor, population_loader, minimum_effect
         " inside the interval from the TPF residual fit's marginal 95% upper TESS flux to Gaia's"
         " on-board detection limit (Riello et al. 2021, Sect. 'Sources with poor SSCs')")
     distribution["limitations"] += (
-        " The Gaia row has neither G nor TIC photometry, so no colour is known and the interval"
+        " The Gaia row has neither G nor G_RP nor TIC photometry, so no colour is known and the interval"
         " admits dwarfs and giants alike. The faint end assumes the source is a real star seen by"
         " Gaia at about its TESS-epoch brightness; a spurious Gaia source or one that varied"
         " strongly between the Gaia and TESS epochs is not modelled.")
@@ -484,7 +486,9 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
     default keeps the historical behaviour for callers without a realization
     policy. ``tic_entry`` supplies the TIC v8 photometry when the archival Gaia
     row has no measured G, so a host the reduced archival backend left G-less
-    can still be conditioned. A host with neither G nor TIC photometry is
+    can still be conditioned. A G-less host with measured G_RP is conditioned
+    over the measured G_RP offset interval; a direct TIC v8 TESS magnitude
+    still takes precedence. A host with none of these photometries is
     conditioned on its TPF residual-fit interval when the caller supplies
     ``residual_tess_mag_bright_95``; otherwise the refusal propagates.
     """
@@ -504,6 +508,13 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
         interval = (g - STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T, g - STASSUN_2019_EQ1_DOMAIN_MIN_G_MINUS_T)
         distribution = trilegal_host_measure(
             population_loader(), tmag, inputs["g_error"], tess_mag_interval=interval,
+            minimum_effective_rows=minimum_effective_rows)
+    elif inputs["relation"] == GAIA_RP_TESS_RELATION:
+        # Measured T - G_RP 95% coverage interval, smoothed by the unclipped G_RP measurement error.
+        rp = inputs["rp_mag"]
+        interval = (rp + GAIA_RP_TESS_OFFSET_95_PERCENT[0], rp + GAIA_RP_TESS_OFFSET_95_PERCENT[1])
+        distribution = trilegal_host_measure(
+            population_loader(), tmag, inputs["rp_error"], tess_mag_interval=interval,
             minimum_effective_rows=minimum_effective_rows)
     else:
         distribution = trilegal_host_measure(
@@ -527,6 +538,16 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
         distribution["limitations"] += (
             " The archival Gaia row has no measured G, so the catalog TESS magnitude and its error "
             "are used; no colour is available and the dwarf/giant degeneracy stays broad.")
+    elif inputs.get("relation") == GAIA_RP_TESS_RELATION:
+        distribution["method"] += (
+            " inferred from Gaia DR3 G_RP through the empirical TESS-minus-G_RP offset"
+            " calibrated against Stassun et al. (2019) Eq. (1)")
+        distribution["limitations"] += (
+            " The archival Gaia row has no measured G, so G_RP is used with T - G_RP = 0.069 mag;"
+            " 95% of 40,000 random Gaia DR3 stars with G_RP < 17.5 lie in 0.042-0.171 mag"
+            " (ESA Gaia archive, 2026-12-21). The host TESS magnitude is conditioned over that"
+            " measured interval smoothed by the measured G_RP uncertainty; the interval is not a"
+            " Gaussian sigma and fainter G_RP values extrapolate the calibration.")
     else:
         distribution["method"] += " inferred from Gaia photometry (Stassun et al. 2019, §2.3.1)"
         distribution["limitations"] += (

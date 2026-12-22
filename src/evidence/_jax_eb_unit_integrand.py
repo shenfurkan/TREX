@@ -77,7 +77,6 @@ def _stellar_geometry_from_splines(splines, mass):
 class FixedHostEclipsingPairUnitIntegrand:
     """Actual EB/EBx2P integrand; setup retains coefficients, evaluation is JAX."""
 
-    claim_eligible = False
     window_is_eb = True
 
     def __init__(self, reference, *, device):

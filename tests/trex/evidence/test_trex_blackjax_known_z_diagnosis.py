@@ -118,7 +118,7 @@ def test_known_z_error_decomposition_and_tighter_stop(seed, record_property):
         _retain(f"seed{seed}_tolerance{tolerance}", {"seed": seed, "run": summary}, record_property)
         assert result.stop_reason == "evidence-tolerance"
         assert result.n_likelihood_calls <= 200_000
-        assert result.claim_eligible is result.evidence_calibrated is False
+        assert result.evidence_calibrated is False
         summaries.append(summary)
         results.append(result)
     baseline, deeper = results
@@ -176,7 +176,7 @@ def test_known_z_more_live_points_at_unchanged_accuracy_bar(precision_kernel, se
         "live_points": result.n_live_points, "inner_steps": result.num_inner_steps,
         "logz": result.log_evidence, "truth_logz": truth, "delta_logz": result.log_evidence - truth,
         "reported_error_nats": result.log_evidence_error, "calls": result.n_likelihood_calls,
-        "stop_reason": result.stop_reason, "claim_eligible": result.claim_eligible,
+        "stop_reason": result.stop_reason,
         "evidence_calibrated": result.evidence_calibrated,
         "scope": "More-information experiment; not a repair to or relaxation of the original 128-live regression",
     }, record_property)
@@ -184,4 +184,4 @@ def test_known_z_more_live_points_at_unchanged_accuracy_bar(precision_kernel, se
     assert result.n_live_points == 1024
     assert result.stop_reason == "evidence-tolerance" and not result.budget_exhausted
     assert result.base_run_delta_logz < 0.1
-    assert result.claim_eligible is result.evidence_calibrated is False
+    assert result.evidence_calibrated is False

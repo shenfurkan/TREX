@@ -226,12 +226,12 @@ def _timed_pilot(evaluate: Callable[[slice], np.ndarray], device, draws: int) ->
 
 def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_items: int,
                   n_points: int, nsamples: int, result: np.ndarray) -> Tuple[tuple, int]:
-    """Choose this kernel's devices from measured throughput and float64 parity.
+    """Choose this kernel's devices from parity with the CPU reference.
 
     The CPU is the reference device. An accelerator is eligible only if it
     reproduces the reference on the same draws within the stated tolerance;
-    eligible accelerators are used (concurrently) only when their summed
-    throughput beats the CPU. Returns the chosen devices and the number of
+    every eligible accelerator is used (concurrently), and the CPU only when
+    none is eligible. Pilot rates are recorded, not compared. Returns the chosen devices and the number of
     leading draws already evaluated on them (written to ``result``). A cached
     decision for the same kernel and device set runs no pilot. Virtual devices
     prove dispatch only, not physical performance.
@@ -296,13 +296,13 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
                     retained_draws = min(retained_draws, used)
         rows.append(row)
     cpu_rate = rows[0]["draws_per_second"] or float("inf")
-    chosen = tuple(eligible) if eligible and accelerator_rate > cpu_rate else (cpu,)
+    # Parity decides, not a race: a pilot timed while other scenarios or processes
+    # share the accelerator would hand the run to the CPU the accelerator outpaces.
+    chosen = tuple(eligible) if eligible else (cpu,)
     reason = (
-        f"eligible accelerators beat the CPU at {_models().MONTE_CARLO_PRECISION} parity"
-        if chosen != (cpu,)
+        f"accelerators reproduced the CPU reference at {_models().MONTE_CARLO_PRECISION} parity"
+        if eligible
         else f"no accelerator passed {_models().MONTE_CARLO_PRECISION} parity"
-        if not eligible
-        else "CPU throughput >= summed eligible accelerator throughput"
     )
     for row, device in zip(rows, (cpu, *(d for d in devices if d.platform not in ("cpu", "interpreter")))):
         row["compile_seconds"] = getattr(evaluate, "_pilot_compile_seconds", {}).get(device)

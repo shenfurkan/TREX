@@ -12,9 +12,9 @@ TRICERATOPS 1.0.20; the TRICERATOPS+ section describes the later fork and
 TREX's coverage of it.
 
 Both probabilities are conditional on the inputs, assumptions and modelled
-scenarios. TREX does not validate or confirm planets. Its `claim_eligible`
-field is always `false` by design. For an introduction to FPP, NFPP, priors,
-evidence, draws and effective sample size, see the [tutorial](tutorial.md).
+scenarios. TREX does not validate or confirm planets. For an introduction to
+FPP, NFPP, priors, evidence, draws and effective sample size, see the
+[tutorial](tutorial.md).
 
 "Matched input" means both engines receive the same light curve, uncertainty,
 exposure, stellar parameters, neighbours and background population.
@@ -173,7 +173,12 @@ streams also change a finite-draw estimate even without arithmetic failure.
   criterion instead of fixed period cuts.
 - **Planet radius prior.** The G21 broken law for every planet scenario,
   including DTP, BTP and NTP; the M-dwarf branch uses M★ ≤ 0.63 M☉, the boundary
-  G21 gives for its stellar relations.
+  G21 gives for its stellar relations. Above the G21 range's 20 R⊕ TREX
+  continues the upper segment to 30 R⊕ with an exponential taper (scale 0.5407
+  R⊕), whose high-mass tail mass is the 22/4,832 (0.455%) confirmed transiting
+  planets above 20 R⊕ in NASA Exoplanet Archive PSCompPars (2026-12-21), rather
+  than truncating at 20 R⊕; this extension is a TREX modeling choice beyond the
+  G21 fit.
 - **Background stars.** The background prior is the natural log of the expected
   number of stars, density × πr² for the retained query radius. TRICERATOPS
   1.0.20 works from a fixed 0.1 deg² TRILEGAL field (G21 Sect. 2.4); TREX uses

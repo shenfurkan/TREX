@@ -65,7 +65,7 @@ availability conditions are in [Scenarios](scenarios.md).
 
 | Quantity | Prior or value | Unit and source |
 |---|---|---|
-| Planet radius `R_p` | `dN/dR ∝ R^0` for `0.5 ≤ R ≤ 3`, `R^-4` for `3 < R ≤ 6`, `R^-0.5` for `6 < R ≤ 20` when `M_* > 0.63 M_sun`; `R^0`, `R^-7`, `R^-0.5` for the same ranges when `M_* ≤ 0.63 M_sun` | `R_earth`; Giacalone et al. (2021) Section 2.4.2, Eqs. 10–11; normalized over 0.5–20 |
+| Planet radius `R_p` | `dN/dR ∝ R^0` for `0.5 ≤ R ≤ 3`, `R^-4` for `3 < R ≤ 6`, `R^-0.5` for `6 < R ≤ 20` when `M_* > 0.63 M_sun`; `R^0`, `R^-7`, `R^-0.5` for the same ranges when `M_* ≤ 0.63 M_sun`; above 20, the `6 < R ≤ 20` segment times `exp(-(R - 20)/0.5407)` to `R = 30` | `R_earth`; Giacalone et al. (2021) Section 2.4.2, Eqs. 10–11; tapered extension over 20–30, normalized over 0.5–30 |
 | Inclination `i` | uniform in `cos i` inside the band that can transit | degrees; isotropic |
 | Planet eccentricity `e` | Kipping (2013) Beta(0.867, 3.030) | dimensionless |
 | Binary eccentricity `e` | `p(e) ∝ e^-0.8` for `P ≤ 10 d`; for `P > 10 d`, `p(e) ∝ e^η` with `η = 0.6 − 0.7/(log10(P/day) − 0.5)`, capped at `log10(P/day) = 6` | Moe & Di Stefano (2017) Eq. 17 |
@@ -85,10 +85,21 @@ a calibrated interpolation. Primaries above 40 `M_sun` are refused rather than
 extrapolated.
 
 The planet radius prior is applied to every planet scenario, including the
-diluted and background-hosted ones, as the reference framework does. The
-distribution is normalized over 0.5–20 Earth radii. Eclipsing-pair radii are
-not drawn from this law; they follow the mass ratio and the stellar
-mass–radius–temperature relation.
+diluted and background-hosted ones, as the reference framework does. The G21
+distribution is normalized over 0.5–20 Earth radii. TREX continues its upper
+segment to 30 Earth radii with an exponential taper of scale 0.5407 Earth
+radii, normalized over 0.5–30. The taper scale sets the high-mass tail mass
+above 20 Earth radii to 22/4,832 = 0.455%, the fraction of confirmed transiting
+planets above 20 Earth radii in the NASA Exoplanet Archive PSCompPars table on
+2026-12-21 (22 of 4,832 with measured radii; the largest nominal radius is
+29.33 Earth radii; all 22 orbit hosts above 0.63 M_sun). HAT-P-67 b, at
+2.140 R_Jup (Wang et al. 2025), and TOI-1408 b, at about 2.2 R_Jup (Korth et
+al. 2024), are well-characterized examples above 20 Earth radii. The M-dwarf
+branch uses the same radial taper, giving a smaller tail mass (0.074%) through
+its G21 normalization. This extension is a TREX modeling choice beyond the
+fitted G21 range, not a G21 result. Eclipsing-pair radii are not drawn from
+this law; they follow the mass ratio and the stellar mass–radius–temperature
+relation.
 
 ### Target-hosted planet (`TP`)
 
@@ -726,11 +737,15 @@ scenarios while their remaining mass could still clear the 10⁻³ allowance or
 flip the decision. It builds a defensive importance proposal from the retained
 Monte Carlo pilot draws: a kernel density concentrated on the high-weight
 region in occultor radius, eccentricity, argument of periastron, the
-transit-conditioned inclination, and the population/host variates. Period is
-not a proposal dimension; it is fixed by the scenario. One tenth of the
-estimation draws come from the prior and the rest from the kernel density. The
-stage evaluates the same scenario model with the scenario's native float64
-kernel where available, and a float64 scalar CPU integrand otherwise.
+transit-conditioned inclination, and the population/host variates. Each kernel
+takes the shape of its nearest neighbours' scatter, so the density follows a
+thin or curved solution (Givens & Raftery 1996). Up to ten tempered passes move
+it onto the high-weight region before the estimate, which uses only fresh
+draws. Period is not a proposal dimension; it is fixed by the scenario. One
+tenth of the estimation draws come from the prior and the rest from the kernel
+density. The stage evaluates the same scenario model with the scenario's native
+kernel where available (orbits and sums in float64, limb darkening at
+`TREX_MC_PRECISION`), and a float64 scalar CPU integrand otherwise.
 
 A refined estimate is accepted only if its ESS reaches the floor, its standard
 error is at most 0.1 nat, and it agrees with the Monte Carlo estimate within
@@ -841,11 +856,11 @@ diagnostics instead of returning a number. `write_outputs` then writes
 `failure.json`. A refusal is information: it says the model or the data did not
 support a converged answer, not that the signal is or is not a planet.
 
-The threshold screen is separate from this routing. The diagnostics mark
+The diagnostics mark
 `FPP < 0.01` and `NFPP < 0.001` as pass or fail for display; the values do not
-create a claim and do not change `claim_eligible`. Giacalone et al. (2021) used
-the looser `FPP < 0.015` classification plane. Neither threshold is a calibrated
-error bound.
+change the probabilities. Giacalone et al. (2021) used the looser
+`FPP < 0.015` classification plane. Neither threshold is a calibrated error
+bound.
 
 ## 10. What the diagnostics contain
 
@@ -861,7 +876,7 @@ On a successful run, `summary.json` and the result object carry:
   Carlo one, which estimator produced it, and why a scenario was not refined.
 - `prior_robustness`: single-family scenario-prior leverage on FPP and on the
   companion-host versus resolved-neighbour ranking, or an explicit unavailable
-  record. It never changes FPP, NFPP or `claim_eligible`.
+  record. It never changes FPP or NFPP.
 - `unavailable_scenarios`: any scenario that was excluded for a missing input,
   with the producing prior's reason. A publishable run has none; otherwise the
   run defers and the failure record names them.
@@ -935,17 +950,18 @@ whether the result applies to a given signal.
 - **Convergence checks are not proof.** ESS and nested-sampling agreement cannot
   rule out a mode missed by both. The residual-mass allowance is a routing
   heuristic, not a bound on FPP error.
-- **The probabilities are not empirically calibrated and are claim-ineligible.**
+- **The probabilities are not empirically calibrated.**
   They are conditional on the inputs, the priors and the fixed scenario list,
   and they have not been calibrated against a sample of known planets and false
-  positives. `claim_eligible` is always `false`. A planet claim needs other
-  observations and independent scientific assessment.
+  positives. A planet claim needs other observations and independent scientific
+  assessment.
 
 ## 12. References used by the implementation
 
 | Topic | Reference |
 |---|---|
 | Scenario framework, FPP and NFPP definitions, planet radius prior, period prior | Giacalone et al. (2021), AJ 161, 24, <https://doi.org/10.3847/1538-3881/abc6af> |
+| Planet radius tail evidence | NASA Exoplanet Archive PSCompPars, TAP query on 2026-12-21 (22 of 4,832 confirmed transiting planets with measured radii above 20 R_earth), <https://exoplanetarchive.ipac.caltech.edu/>; HAT-P-67 b: Wang et al. (2025), AJ 169, 336, <https://doi.org/10.3847/1538-3881/adcec9>; TOI-1408 b: Korth et al. (2024), ApJL 971, L28, <https://doi.org/10.3847/2041-8213/ad65fd> |
 | Transit and eclipse model | Mandel & Agol (2002), ApJ 580, L171, <https://doi.org/10.1086/345520>; Kreidberg (2015), PASP 127, 1161, <https://doi.org/10.1086/683602> |
 | Transit geometry and duration | Winn (2010), <https://doi.org/10.48550/arXiv.1001.2010>; Seager & Mallen-Ornelas (2003), ApJ 585, 1038, <https://doi.org/10.1086/346105> |
 | Planet eccentricity prior | Kipping (2013), MNRAS 434, L51, <https://doi.org/10.1093/mnrasl/slt075> |
@@ -958,7 +974,7 @@ whether the result applies to a given signal.
 | Field extinction | Schlegel, Finkbeiner & Davis (1998), ApJ 500, 525, <https://doi.org/10.1086/305772>; Schlafly & Finkbeiner (2011), ApJ 737, 103, <https://doi.org/10.1088/0004-637X/737/2/103> |
 | TIC TESS magnitudes | Stassun et al. (2019), AJ 158, 138, <https://doi.org/10.3847/1538-3881/ab3467> |
 | Noise calibration | Pont, Zucker & Queloz (2006), MNRAS 373, 231, <https://doi.org/10.1111/j.1365-2966.2006.11012.x>; Winn et al. (2008), ApJ 683, 1076, <https://doi.org/10.1086/589737> |
-| Importance sampling | Hesterberg (1995), Technometrics 37, 185, <https://doi.org/10.1080/00401706.1995.10484303> |
+| Importance sampling | Hesterberg (1995), Technometrics 37, 185, <https://doi.org/10.1080/00401706.1995.10484303>; Givens & Raftery (1996), JASA 91, 132, <https://doi.org/10.1080/01621459.1996.10476670> |
 | Nested sampling | Skilling (2006), Bayesian Analysis 1, 833, <https://doi.org/10.1214/06-BA127>; Speagle (2020), MNRAS 493, 3132, <https://doi.org/10.1093/mnras/staa278> |
 | Gaussian linear-baseline marginalization | Gibson (2014), MNRAS 445, 3401, <https://doi.org/10.1093/mnras/stu1975> |
 | Effective sample size | Kish (1965), *Survey Sampling*, Wiley, section 11.7 |

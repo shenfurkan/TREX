@@ -73,7 +73,7 @@ _PARITY_FIELDS = frozenset({"same_nonfinite_pattern", "max_abs_lnL_difference", 
 _EVENTS = frozenset({
     "trex.cli.start", "trex.cli.stopped", "trex.cli.finish", "trex.worker.start", "trex.worker.stop",
     "trex.doctor.inputs", "trex.doctor.mast", "trex.engine.start", "trex.engine.stopped", "trex.engine.finish",
-    "trex.engine.admission", "trex.engine.phase", "trex.target.refused", "trex.run.refused", "trex.run.deferred",
+    "trex.engine.admission", "trex.engine.phase", "trex.toi.step", "trex.target.refused", "trex.run.refused", "trex.run.deferred",
     "trex.batch.retry", "trex.batch_plan", "trex.device_pilot", "trex.scenario", "trex.nested", "trex.nested.failed",
     "warning.captured", "warning.worker", "warning.setup.degraded", "warning.transport.unavailable",
     "warning.transport.marker_unavailable", "warning.transport.report_failed", "warning.transport.cleanup_failed",
@@ -114,7 +114,8 @@ _TEXT_VALUES = {
     "stage": frozenset({"full", "resume", "input-admission", "input-loading", "input-binding", "target-api",
                         "target-binding", "checkpoint", "evidence", "execution"}),
     "phase": frozenset({"full", "resume", "nested", "input-admission", "monte-carlo", "mc-importance",
-                        "nested-escalation", "mc_importance", "nested_escalation"}),
+                        "nested-escalation", "mc_importance", "nested_escalation",
+                        "toi-table", "light-curves", "detrend-noise-fold", "scene"}),
     "status": frozenset({"ok", "ready", "finished", "restored", "paused", "failed", "refused", "deferred",
                          "not-run", "anomaly", "all_neginf", "degenerate_evidence"}),
     "category": frozenset({"paused", "numerical-failure", "convergence", "missing-evidence", "invalid-input",
@@ -155,9 +156,9 @@ _SCENARIOS = frozenset({
     "DTP", "DEB", "DEBx2P", "BTP", "BEB", "BEBx2P", "NTP", "NEB", "NEBx2P", "host",
 })
 _DEVICE_REASONS = frozenset({
-    "eligible accelerators beat the CPU at float64 parity",
-    "no accelerator passed float64 parity",
-    "CPU throughput >= summed eligible accelerator throughput",
+    "accelerators reproduced the CPU reference at float64 parity",
+    "accelerators reproduced the CPU reference at float32 parity",
+    "no accelerator passed float64 parity", "no accelerator passed float32 parity",
     "accelerator admission incomplete", "allocator memory probe failed",
     "available device memory is unknown", "driver memory probe unavailable",
     "driver memory counter unavailable", "driver identity unavailable",
@@ -170,6 +171,8 @@ _DEVICE_REASONS = frozenset({
 # These are audited operational reasons, not strings inferred safe from source
 # constants: even a literal can contain observations or credentials.
 _SAFE_EXCEPTION_REASONS = frozenset({
+    "host lacks GSP-Phot Teff/log g/radius and a complete TIC v8 Teff/radius/mass",
+    "Gaia DR3 host has no permitted mass source (FLAME, g R^2/G, TIC v8)",
     "stellar upper bounds must match masses and be finite positive numbers",
     "stellar masses must be a finite real numeric 1-D array",
     "stellar masses outside retained spline-node domain [0.1, 40.0] Msun; no extrapolation",
@@ -579,6 +582,7 @@ _SAFE_FORMATS = {
     "TREX inputs admitted: %d cadences, %d neighbors, %d draws per scenario": "TREX inputs admitted",
     "TREX Monte Carlo phase %s: %d draws per scenario, %.2f s": "TREX Monte Carlo phase finished or restored",
     "TREX MC-pilot importance phase finished: %.2f s": "TREX MC-pilot importance phase finished",
+    "trex.toi step %s took %.1f s": "TOI preparation step finished",
     "TREX nested escalation phase finished: %.2f s": "TREX nested escalation phase finished",
     "TREX scenario %s: draws=%d, ESS=%s, lnZ=%r, draw=%.2fs, wait=%.2fs, evaluate=%.2fs": "TREX scenario finished",
     "TREX nested %s: seed=%d, calls=%d, lnZ=%r, stop=%s, %.0f s": "TREX nested run finished",

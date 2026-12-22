@@ -1,4 +1,4 @@
-"""Calibrated Gaia DR3 GSP-Spec metallicity selection."""
+"""Calibrated Gaia DR3 GSP-Spec host parameter selection."""
 
 import math
 from datetime import datetime, timezone
@@ -28,6 +28,9 @@ _VIZIER_GSP_SPEC_FIELDS = {name: vizier.GAIA_AP_FIELDS[name] for name in GSP_SPE
 # Recio-Blanco et al. (2023), A&A 674, A29, Eq. 9 and Table 3,
 # DOI 10.1051/0004-6361/202243750: third-order [M/H] calibration.
 GSP_SPEC_MH_COEFFICIENTS = (0.274, -0.1373, -0.0050, 0.0048)
+# Recio-Blanco et al. (2023), A&A 674, A29, Eq. 1 and Table 3,
+# DOI 10.1051/0004-6361/202243750: second-order log g calibration.
+GSP_SPEC_LOGG_COEFFICIENTS = (0.4496, -0.0036, -0.0224)
 GSP_SPEC_MIN_TEFF_K = 3500.0
 GSP_SPEC_MAX_LOGG = 5.0
 GSP_SPEC_MAX_TEFF_WIDTH_K = 750.0
@@ -142,8 +145,8 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def calibrate_gspspec_mh(row: dict[str, Any]) -> tuple[float, float] | None:
-    """Return calibrated [M/H] and half the 16-84 width after the published selection."""
+def _selected_gspspec(row: dict[str, Any]):
+    """Return the finite selected GSP-Spec parameters, or None outside the published cuts."""
     values = {name: _number(row.get(name)) for name in (
         "teff_gspspec", "teff_gspspec_lower", "teff_gspspec_upper",
         "logg_gspspec", "logg_gspspec_lower", "logg_gspspec_upper",
@@ -174,9 +177,34 @@ def calibrate_gspspec_mh(row: dict[str, Any]) -> tuple[float, float] | None:
     )
     if not selected:
         return None
+    return teff, teff_lower, teff_upper, logg, logg_lower, logg_upper, mh, mh_lower, mh_upper
+
+
+def calibrate_gspspec_mh(row: dict[str, Any]) -> tuple[float, float] | None:
+    """Return calibrated [M/H] and half the 16-84 width after the published selection."""
+    selected = _selected_gspspec(row)
+    if selected is None:
+        return None
+    _, _, _, logg, _, _, mh, mh_lower, mh_upper = selected
     p0, p1, p2, p3 = GSP_SPEC_MH_COEFFICIENTS
     calibrated = mh + p0 + p1 * logg + p2 * logg**2 + p3 * logg**3
     uncertainty = 0.5 * (mh_upper - mh_lower)
     if not math.isfinite(calibrated) or not math.isfinite(uncertainty) or uncertainty <= 0.0:
         return None
     return calibrated, uncertainty
+
+
+def calibrate_gspspec_teff_logg(row: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    """Return raw GSP-Spec Teff and Recio-Blanco calibrated log g with interval half-widths."""
+    selected = _selected_gspspec(row)
+    if selected is None:
+        return None
+    teff, teff_lower, teff_upper, logg, logg_lower, logg_upper = selected[:6]
+    p0, p1, p2 = GSP_SPEC_LOGG_COEFFICIENTS
+    calibrated = logg + p0 + p1 * logg + p2 * logg**2
+    teff_uncertainty = 0.5 * (teff_upper - teff_lower)
+    logg_uncertainty = 0.5 * (logg_upper - logg_lower)
+    if not all(math.isfinite(value) and value > 0.0 for value in (
+            calibrated, teff_uncertainty, logg_uncertainty)):
+        return None
+    return teff, teff_uncertainty, calibrated, logg_uncertainty

@@ -66,6 +66,11 @@ def test_a_field_with_no_star_brighter_than_the_tess_limit_is_not_a_population()
         lsst_sim.population_from_rows(HEADER + "\n" + FAINT_DUSTY + "\n")
     fields = BRIGHT.split(",")
     fields[0] = ""
+    population, count, relations, _av_max = lsst_sim.population_from_rows(
+        HEADER + "\n" + ",".join(fields) + "\n")
+    assert count == 1 and relations == {"gaia-rp-stassun2019-offset": 1}
+    assert float(population.splitlines()[1].split(",")[0]) == pytest.approx(14.5 + 0.069, abs=1e-4)
+    fields[2] = ""
     with pytest.raises(TrilegalUnavailableError, match="no Gaia G magnitude"):
         lsst_sim.population_from_rows(HEADER + "\n" + ",".join(fields) + "\n")
 

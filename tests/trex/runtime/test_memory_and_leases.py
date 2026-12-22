@@ -1,4 +1,4 @@
-"""Allocation admission uses measured counters and actual OS-backed device leases."""
+"""Allocation admission uses measured counters."""
 
 from types import SimpleNamespace
 
@@ -52,23 +52,6 @@ def test_missing_driver_free_counter_is_not_allocator_headroom(monkeypatch):
     assert profile["allocator_headroom_bytes"] == 16384
     assert profile["available_bytes"] is None
     assert profile["driver_probe_reason"] == "driver counter unavailable"
-
-
-def test_device_leases_do_not_serialize_independent_accelerators(tmp_path):
-    first = hardware.AcceleratorLease(tmp_path / "pool.lease", device_key="neutral-first")
-    peer = hardware.AcceleratorLease(tmp_path / "pool.lease", device_key="neutral-second")
-    conflict = hardware.AcceleratorLease(tmp_path / "pool.lease", device_key="neutral-first")
-    try:
-        assert first.acquire()
-        assert peer.acquire()
-        assert not conflict.acquire()
-    finally:
-        first.release()
-        peer.release()
-    try:
-        assert conflict.acquire()
-    finally:
-        conflict.release()
 
 
 @pytest.mark.slow

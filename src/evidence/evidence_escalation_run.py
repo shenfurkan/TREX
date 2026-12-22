@@ -152,8 +152,7 @@ def run_nested_escalation(
     scenario integrator, never on this classification. Accepted records retain
     it as provenance without interpreting it as a zero-support certificate.
     Log evidences and errors are in nats; probabilities are dimensionless.
-    This is integration-policy orchestration, not a new physical model, and
-    never changes the owning diagnostic's ``claim_eligible: false`` invariant.
+    This is integration-policy orchestration, not a new physical model.
 
     On an admitted accelerator, an unset ``TREX_NESTED_ESTIMATOR`` first runs
     the calibrated BlackJAX route; a resolved result whose stated uncertainty

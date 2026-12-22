@@ -5,7 +5,7 @@ is only the reference software's approximate Gaussian aperture diagnostic, not
 a calibrated PRF measurement. ``bind_scene`` / ``from_scene`` require the real
 calibrated scene, observed weights/exposure and retained input hashes before
 ``calc_probs`` can run the portable engine. No missing observations,
-coefficients, or fits are replaced with defaults. Results are claim-ineligible.
+coefficients, or fits are replaced with defaults.
 API compatibility is not numerical equivalence to the upstream population model.
 """
 
@@ -168,8 +168,6 @@ def _verify_artifacts(artifacts):
 
 class target:
     """TESS acquisition and conditional inference, with explicit evidence binding."""
-
-    claim_eligible = False
 
     def __init__(self, ID: int, sectors: np.ndarray, search_radius: int = 10,
                  mission: str = "TESS", lightkurve_cache_dir=None, trilegal_fname=None,
@@ -584,7 +582,7 @@ class target:
         self.depth_provenance = {
             "model": "triceratops-1.0.20-reference-circular-gaussian-approximation",
             "sigma_pixels": _REFERENCE_SIGMA_PIXELS, "sector_weighting": "reference-equal-sector-mean",
-            "calibrated": False, "claim_eligible": False,
+            "calibrated": False,
             "excluded_impossible_hosts": list(self.excluded_impossible_hosts),
         }
 
@@ -707,7 +705,7 @@ class target:
         from trex.evidence.mc_target import neighbor_metallicity_context
 
         provenance = {
-            "claim_eligible": False, "n_draws": int(N), "random_seed": seed,
+            "n_draws": int(N), "random_seed": seed,
             "input_artifacts": dict(binding["input_artifacts"]),
             "sector_inverse_variance_weights": dict(binding["sector_weights"]),
             "exptime_days": binding["exptime_days"], "bin_integration_days": binding["bin_integration_days"],
@@ -786,7 +784,7 @@ class target:
             )
 
             payload, name = dict(
-                FPP=self.FPP, NFPP=self.NFPP, status=result.status, claim_eligible=result.claim_eligible,
+                FPP=self.FPP, NFPP=self.NFPP, status=result.status,
                 input_identity=result.input_identity,
                 effective_sample_sizes=result.effective_sample_sizes,
                 sampling_uncertainty=_sampling_uncertainty_record(result),

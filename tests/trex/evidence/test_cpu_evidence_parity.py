@@ -1,6 +1,7 @@
 """Fixed-draw CPU evidence parity for the quadratic EB likelihood."""
 
 import numpy as np
+import pytest
 
 from tests.fixtures.synthetic_observations import (
     synthetic_trex_background_integrand_population,
@@ -18,16 +19,21 @@ from trex.models.flux_calibration import renorm_flux_to_host
 # Fixed-draw float64 receipt. The EB entries use the detached eccentricity prior
 # of Moe & Di Stefano (2017), DOI 10.3847/1538-4365/aa6fb6, Eq. 3. The
 # eclipsing-pair slots were re-recorded when the batch moved to the verified
-# Mandel-Agol kernel shared with this scalar reference; the planet slots are
-# unchanged because their batch kernel did not move.
+# Mandel-Agol kernel shared with this scalar reference. The planet slots were
+# re-recorded when the radius prior gained its tail from 20 to 30 R_earth,
+# which moves every inverse-CDF radius draw.
 _MC_REFERENCE = (
-    -5.015439591548310, -14.94319936766983, -15.595464998996206,
-    -6.661927911792761, -15.674492222255942, -15.552258370778517,
-    -8.836070845334290, -11.767951806116937, -12.17004515932015,
-    -16.857928300504863, -25.279550445348754, -25.0758976003406,
-    -19.165791845567000, -23.472869564162252, -24.76465013584354,
-    -7.446452636607827, -12.256866335607489, -12.69370978831342,
+    -5.01961361, -14.94319936766983, -15.595464998996206,
+    -6.66030482, -15.674492222255942, -15.552258370778517,
+    -8.84402077, -11.767951806116937, -12.17004515932015,
+    -16.87251807, -25.279550445348754, -25.0758976003406,
+    -19.16866769, -23.472869564162252, -24.76465013584354,
+    -7.44675900, -12.256866335607489, -12.69370978831342,
 )
+
+
+# The receipt and the kernel counts are those of the float64 model.
+pytestmark = pytest.mark.usefixtures("float64_model")
 
 
 def _synthetic_evidences(monkeypatch):

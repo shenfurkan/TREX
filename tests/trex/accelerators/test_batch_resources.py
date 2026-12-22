@@ -82,6 +82,7 @@ def test_gpu_working_set_is_not_limited_by_unrelated_host_model_grid_memory(monk
     assert np.all(np.isfinite(actual))
 
 
+@pytest.mark.usefixtures("float64_model")  # compared across block shapes to float64 rounding
 def test_batch_reduces_working_set_until_it_fits_instead_of_abandoning_gpu(monkeypatch):
     from trex.accelerators import _jax_models as models
 

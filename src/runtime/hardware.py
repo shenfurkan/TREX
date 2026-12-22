@@ -1,7 +1,6 @@
 """Portable execution policy and observable host resources, not certification.
 
-CPU pools use affinity/cgroup capacity minus the two-CPU host reservation,
-floored at one. Explicit positive process budgets are honoured, not silently
+CPU pools use every affinity/cgroup-visible CPU. Explicit positive process budgets are honoured, not silently
 clamped. RAM is measured independently: without a measured workload peak RSS
 it cannot honestly determine the number of workers. Cohorts measure an isolated
 pilot and use live admission; optional CapacityEvidence can seed that estimate.
@@ -15,32 +14,20 @@ resource profile: actual OS counters determine capacity on each invocation.
 Kernel resource semantics: see hardware_resources. JAX allocation semantics:
 https://docs.jax.dev/en/latest/gpu_memory_allocation.html (JAX 0.4.x).
 Counts are processes, memory is bytes. No draw count, precision, convergence
-threshold, lifecycle, or claim eligibility is changed by this module.
+threshold or lifecycle is changed by this module.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import os
-import socket
 import sys
-import tempfile
-import uuid
-from datetime import datetime, timezone
 from numbers import Integral, Real
-from pathlib import Path
 from typing import Any, Dict, Optional
 
 from trex.foundation.environment import read_environment
 from trex.runtime.hardware_drivers import compute_capability, driver_memory_profile
-from trex.runtime.hardware_lock import PRIVATE_FILE_MODE, lease_metadata_lock
 from trex.runtime.hardware_resources import cpu_resource_profile, memory_resource_profile
-from trex.acquisition.storage import _sync_directory
-
-# Logical CPUs held back so the operating system and user processes stay responsive.
-RESERVED_LOGICAL_CPU_COUNT: int = 2
 
 # The per-process-tree override. Set it to divide the machine deliberately
 # (nested pools, a shared host, a CI runner); leave it unset for the derived
@@ -56,22 +43,6 @@ MINIMUM_ACCELERATOR_MEMORY_BYTES: int = 0
 # the floor entirely and engages any device JAX reports.
 ACCELERATOR_MEMORY_FLOOR_ENVIRONMENT_VARIABLE: str = "TREX_GPU_MIN_MEMORY_BYTES"
 
-# User override for where the host accelerator lease
-# lives. Unset, the lease is a host-keyed file in the system temporary
-# directory.
-ACCELERATOR_LEASE_PATH_ENVIRONMENT_VARIABLE: str = "TREX_ACCELERATOR_LEASE_PATH"
-
-# /proc/<pid>/stat field 22; the suffix after '(comm)' starts at field 3.
-_PROC_STAT_START_TIME_INDEX = 22 - 3
-
-
-def _process_start_time(pid: int) -> Optional[str]:
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
-        return fields[_PROC_STAT_START_TIME_INDEX]
-    except (OSError, UnicodeError, IndexError):
-        return None
-
 
 def available_cpu_count() -> int:
     """Affinity-visible logical CPUs, bounded by visible cgroup CPU quotas."""
@@ -81,8 +52,7 @@ def available_cpu_count() -> int:
 def get_default_n_jobs() -> int:
     """Worker processes every CPU-bound run uses unless told otherwise.
 
-    ``TREX_N_JOBS`` wins when set; otherwise the scheduler-visible CPU count
-    less :data:`RESERVED_LOGICAL_CPU_COUNT`, floored at one.
+    ``TREX_N_JOBS`` wins when set; otherwise every scheduler-visible CPU.
 
     Raises:
         ValueError: If ``TREX_N_JOBS`` is set to something that is not a
@@ -109,7 +79,7 @@ def _worker_count(available: int) -> int:
                 )
             )
         return parsed
-    return max(1, available - RESERVED_LOGICAL_CPU_COUNT)
+    return max(1, available)
 
 
 def resolve_n_jobs(requested: Optional[int]) -> int:
@@ -294,189 +264,10 @@ def accelerator_meets_memory_floor(device: Any) -> bool:
     return limit is None or limit >= floor
 
 
-def _accelerator_lease_path() -> Path:
-    override = read_environment(
-        ACCELERATOR_LEASE_PATH_ENVIRONMENT_VARIABLE, "EXONYM_ACCELERATOR_LEASE_PATH"
-    )
-    if override:
-        return Path(override)
-    return Path(tempfile.gettempdir()) / "trex-accelerator-{0}.lease".format(
-        socket.gethostname().replace(os.sep, "_") or "host"
-    )
-
-
-class AcceleratorLease:
-    """Exclusive, crash-recoverable lease for a stable physical device identity.
-
-    ``device_key`` scopes ownership per physical device; distinct devices never
-    serialize one another. Omitting it retains the explicit legacy host lease.
-    New computation scopes acquire available device leases and release promptly.
-
-    The record lives in the system temporary directory keyed by host name --
-    device contention is a property of the host, not of a repository -- and a
-    holder that died without releasing is detected by process liveness, never
-    by a timeout. Metadata transactions use an OS lock on a persistent sidecar
-    file, so two contenders cannot both reclaim the same stale record. Unknown
-    or corrupt ownership fails closed. Linux process start time prevents PID
-    reuse from preserving a dead owner's lease. Other platforms conservatively
-    retain a live PID because its original process identity cannot be verified.
-    Context-manager callers must inspect acquired before starting device work.
-    """
-
-    def __init__(self, path: Optional[Path] = None, *, device_key: Optional[str] = None) -> None:
-        self.path = Path(path) if path is not None else _accelerator_lease_path()
-        if device_key is not None:
-            if not isinstance(device_key, str) or not device_key.strip():
-                raise ValueError("device_key must be a non-empty stable device identity")
-            digest = hashlib.sha256(device_key.encode("utf-8")).hexdigest()
-            self.path = self.path.with_name(self.path.name + "." + digest)
-        self.device_key = device_key
-        self._token: Optional[str] = None
-        self._owner_pid: Optional[int] = None
-        self.reason: Optional[str] = None
-
-    @property
-    def acquired(self) -> bool:
-        return self._token is not None and self._owner_pid == os.getpid()
-
-    def _holder_is_alive(self) -> bool:
-        if self.path.is_symlink():
-            self.reason = "lease record is a symlink; device acquisition refused"
-            return True
-        try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-            pid = payload["pid"]
-            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-                raise ValueError("invalid owner PID")
-            recorded_start = payload.get("process_start_time")
-            if recorded_start is not None and (
-                not isinstance(recorded_start, str) or not recorded_start.isdigit()
-            ):
-                raise ValueError("invalid owner process start time")
-            if payload.get("host", socket.gethostname()) != socket.gethostname():
-                self.reason = "lease owner belongs to another host; ownership is unknown"
-                return True
-        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError):
-            self.reason = "lease ownership is unreadable; device acquisition refused"
-            return True
-        start_time = _process_start_time(pid)
-        if recorded_start is not None and start_time is not None and recorded_start != start_time:
-            return False
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        except OSError:
-            self.reason = "lease owner liveness is unknown; device acquisition refused"
-            return True
-        return True
-
-    def acquire(self) -> bool:
-        """Take this device's lease, or report that another process holds it."""
-        self.reason = None
-        if self._token is not None:
-            self.reason = "this lease instance already owns a record"
-            return False
-        token = uuid.uuid4().hex
-        payload = {
-            "pid": os.getpid(),
-            "token": token,
-            "host": socket.gethostname(),
-            "process_start_time": _process_start_time(os.getpid()),
-            "acquired_at": datetime.now(timezone.utc).isoformat(),
-            "device_key": self.device_key,
-        }
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            self.reason = "lease directory unavailable; device acquisition refused"
-            return False
-        with lease_metadata_lock(self.path) as locked:
-            if not locked:
-                self.reason = "lease metadata lock is busy or unavailable; CPU execution selected"
-                return False
-            if (self.path.exists() or self.path.is_symlink()) and self._holder_is_alive():
-                self.reason = self.reason or "another live process holds the accelerator lease"
-                return False
-            temporary_path = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=self.path.parent,
-                    prefix=self.path.name + ".", delete=False,
-                ) as handle:
-                    temporary_path = Path(handle.name)
-                    os.chmod(temporary_path, PRIVATE_FILE_MODE)
-                    json.dump(payload, handle)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary_path, self.path)
-                temporary_path = None
-                self._token = token
-                self._owner_pid = os.getpid()
-                _sync_directory(self.path.parent)
-            except OSError:
-                self.reason = "lease record publication or directory sync failed"
-                if self.acquired:
-                    # A complete rename can precede a failed directory sync.
-                    try:
-                        self.path.unlink()
-                        self._token = self._owner_pid = None
-                        _sync_directory(self.path.parent)
-                    except OSError:
-                        self.reason = ("lease publication failed; ownership retained for release" if self.acquired
-                                       else "lease publication rolled back but directory sync failed")
-                return False
-            finally:
-                if temporary_path is not None:
-                    temporary_path.unlink(missing_ok=True)
-            return True
-
-    def release(self) -> None:
-        """Release only the record this instance created."""
-        if not self.acquired:
-            return
-        self.reason = None
-        with lease_metadata_lock(self.path, blocking=True) as locked:
-            if not locked:
-                self.reason = "lease metadata lock unavailable during release; ownership retained"
-                return
-            try:
-                payload = json.loads(self.path.read_text(encoding="utf-8"))
-                if not isinstance(payload, dict) or payload.get("token") != self._token:
-                    self.reason = "lease record no longer matches this owner"
-                    self._token = None
-                    self._owner_pid = None
-                    return
-                self.path.unlink()
-                self._token = self._owner_pid = None
-                _sync_directory(self.path.parent)
-            except FileNotFoundError:
-                self._token = self._owner_pid = None
-                return
-            except (OSError, ValueError):
-                self.reason = ("lease release failed; ownership retained" if self.acquired
-                               else "lease removed but directory sync failed")
-                return
-            self._token = None
-            self._owner_pid = None
-
-    def __enter__(self) -> "AcceleratorLease":
-        self.acquire()
-        return self
-
-    def __exit__(self, *_exc: Any) -> None:
-        self.release()
-
-
 __all__ = [
-    "RESERVED_LOGICAL_CPU_COUNT",
     "WORKER_COUNT_ENVIRONMENT_VARIABLE",
     "ACCELERATOR_MEMORY_FLOOR_ENVIRONMENT_VARIABLE",
-    "ACCELERATOR_LEASE_PATH_ENVIRONMENT_VARIABLE",
     "MINIMUM_ACCELERATOR_MEMORY_BYTES",
-    "AcceleratorLease",
     "accelerator_arithmetic_profile",
     "accelerator_memory_floor_bytes",
     "accelerator_meets_memory_floor",

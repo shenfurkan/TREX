@@ -77,7 +77,7 @@ def _assess_production_route(*, first_seed, live_points, call_ceiling, experimen
         assert result.n_live_points == live_points and result.num_delete == live_points // 2
         assert result.num_inner_steps == 12
         assert result.n_likelihood_calls <= call_ceiling
-        assert result.claim_eligible is result.evidence_calibrated is False
+        assert result.evidence_calibrated is False
         assert result.configuration_calibrated is (live_points == BLACKJAX_CALIBRATED_LIVE_POINTS)
         assert np.isfinite(result.log_evidence) and np.isfinite(result.log_evidence_error)
         results.append(summary)

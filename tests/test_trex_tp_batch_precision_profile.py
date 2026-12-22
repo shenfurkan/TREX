@@ -19,7 +19,8 @@ from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_ca
 
 
 @pytest.mark.parametrize("placement", ["cpu:0", "gpu:0", "gpu:1"])
-def test_same_point_tp_vectorization_gate_and_throughput(placement, tmp_path, record_property):
+def test_same_point_tp_vectorization_gate_and_throughput(placement, tmp_path, record_property, monkeypatch):
+    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
     platform, index = placement.split(":")
     jax, jnp = models.jax, models.jnp
     try:
@@ -101,7 +102,7 @@ def test_same_point_tp_vectorization_gate_and_throughput(placement, tmp_path, re
             "warm_points_per_second": {name: len(points) / seconds for name, seconds in medians.items()},
             "vectorized_speedup_over_sequential_vmap": medians["sequential_vmap_reference"] / medians["vectorized"],
             "timing_scope": "Device-resident identical points; synchronize complete model output; excludes upload/readback",
-            "allocator_counters": device.memory_stats(), "claim_eligible": False, "evidence_calibrated": False,
+            "allocator_counters": device.memory_stats(), "evidence_calibrated": False,
         }
         output = tmp_path
         stem = f"tp_batch_precision_{platform}{index}"

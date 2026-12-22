@@ -122,7 +122,7 @@ def test_target_provider_error_attempt_is_retained_before_recovery(tmp_path, mon
 
     row, record = fetch_tic_target("123", tmp_path, service)
 
-    assert row["ID"] == "123" and len(calls) == 2 and calls == [4, 4]
+    assert row["ID"] == "123" and calls == [network.MAST_INVOKE_TIMEOUT_SECONDS] * 2
     history = record["attempt_history"]
     assert history[0]["failure"]["category"] == "provider_error"
     assert history[0]["failure"]["message"] == "TIC service busy"

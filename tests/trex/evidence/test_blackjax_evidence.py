@@ -107,7 +107,7 @@ def _accounting(result):
     assert result.physical_likelihood_calls == result.n_likelihood_calls
     assert result.likelihood_calls_exact
     assert sum(result.likelihood_call_breakdown.values()) == result.n_likelihood_calls
-    assert result.claim_eligible is False and result.evidence_calibrated is False
+    assert result.evidence_calibrated is False
 
 
 @pytest.mark.parametrize("deletion", [1, 4])
@@ -343,7 +343,7 @@ def test_batched_four_dimensional_directions_and_replacements_match_scalar(devic
         np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
     for left, right in zip(models.jax.tree.leaves(actual.final_state), models.jax.tree.leaves(expected.final_state)):
         np.testing.assert_array_equal(left, right)
-    assert actual.claim_eligible is actual.evidence_calibrated is False
+    assert actual.evidence_calibrated is False
 
 
 def test_real_tp_integrand_has_auditable_budget_truncation(device):
@@ -677,7 +677,7 @@ def _batch_counts(result):
         initialization=len(result.initial_particles), left=int(phases[0]),
         right=int(phases[1]), shrinkage=int(phases[2]))
     assert sum(result.likelihood_call_breakdown.values()) == result.n_likelihood_calls
-    assert not result.claim_eligible and not result.evidence_calibrated
+    assert not result.evidence_calibrated
 
 
 @pytest.mark.parametrize("kind", ["exponential", "two-plateaus"])

@@ -213,6 +213,7 @@ listed in [From TIC](from-tic.md).
 | Target mass in the bound-companion domain: 0.075–40 M☉ and a stellar mass-ratio floor below one | bound-companion families | those slots are unavailable; the engine withholds FPP |
 | Target aperture flux fraction in `(0, 1]` | all | input admission refuses |
 | Neighbour aperture flux fraction `> 0` and `>= observed depth fraction` | that neighbour's three scenarios | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
+| An orbit at the scenario's period that fits outside the host star | target-hosted scenarios and neighbours of fixed mass and radius | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
 | Neighbour mass and radius, or a usable distribution on the reference-grid path, if it can host the depth | that neighbour's three scenarios | the whole run is refused at preflight (`TrexEvidenceUnavailableError`) |
 | Neighbour's own metallicity, or the target-metallicity fallback | that neighbour's three scenarios on the reference-grid path | fallback is used and recorded; this is not an unavailable scenario |
 | Neighbour's own `stellar_atmosphere` when physical stellar light is selected | that neighbour's three scenarios | input admission refuses; the target's composition is not borrowed on that path |
@@ -242,7 +243,12 @@ These outcomes are not interchangeable:
   given its aperture flux fraction, or has zero aperture flux fraction. Its
   three slots stay at `-inf` and carry status `host-excluded`. This is a
   physical exclusion for that neighbour, not a missing input; the run can still
-  publish, with zero probability for those slots.
+  publish, with zero probability for those slots. The same status, with the
+  reason, marks a scenario whose orbit does not fit outside its host: at the
+  scenario's period, even a circular orbit around the heaviest allowed pair is
+  smaller than the star (a giant with a one-day signal, for example). It
+  applies per scenario to the target and to neighbours of fixed mass and
+  radius.
 - **Zero evidence from sampling.** An evaluated scenario can return `-inf`
   because no sampled draw produced a finite weight. The status may be
   `no-finite-likelihood-draws`. That is not proof that the prior support is
@@ -264,7 +270,7 @@ evidence; they are not fitted to the target.
 | Prior | Applies to | Form and source constants | Source |
 |---|---|---|---|
 | Period | every target and neighbour slot | Planet: `P^1.5` for 0.1–10 d, `P^0` for 10–50 d. EB: `P^5.0` for 0.1–0.3 d, `P^0.5` for 0.3–50 d. Integrated over `P ± 0.1 d`, normalized over 0.1–50 d, clamped at the support edges. Evaluated at `2P` for `x2P`. | Giacalone et al. (2021) §2.4.1; `PERIOD_PRIOR_MIN_DAYS = 0.1`, `PERIOD_PRIOR_MAX_DAYS = 50`, `PERIOD_PRIOR_HALF_WIDTH_DAYS = 0.1` |
-| Planet radius | every planet event (`TP`, `PTP`, `STP`, `DTP`, `BTP`, `NTP`) | Broken power law over 0.5–20 R⊕ with breaks at 3 and 6 R⊕: slopes `(0, -4, -0.5)` for hosts above 0.63 M☉ and `(0, -7, -0.5)` at or below it. The 0.63 M☉ boundary is a TREX modelling choice, not a published occurrence cutoff. | Giacalone et al. (2021) §2.4.2, Eqs. 10–11 |
+| Planet radius | every planet event (`TP`, `PTP`, `STP`, `DTP`, `BTP`, `NTP`) | Broken power law over 0.5–20 R⊕ with breaks at 3 and 6 R⊕: slopes `(0, -4, -0.5)` for hosts above 0.63 M☉ and `(0, -7, -0.5)` at or below it; above 20 R⊕ the last segment is multiplied by `exp[-(R - 20)/0.5407]` to 30 R⊕, normalized over 0.5–30 R⊕. The 0.63 M☉ boundary is a TREX modelling choice, not a published occurrence cutoff; the 20–30 R⊕ tail is a TREX extension beyond G21's fitted range whose taper scale fixes the high-mass tail fraction above 20 R⊕ at 22/4,832 (0.455%). | Giacalone et al. (2021) §2.4.2, Eqs. 10–11; NASA Exoplanet Archive PSCompPars (2026-12-21); tail construction TREX |
 | Inclination | every transiting or eclipsing event | Isotropic, uniform in `cos i`, restricted to the band that can transit. | Geometry; no fitted parameter |
 | Eccentricity | every event | Planets: Kipping Beta(0.867, 3.030). Binaries: `p(e) ∝ e^-0.8` for `P <= 10 d`, and the period-dependent Eq. 17 law above 10 d. Evaluated at the scenario's model period (`2P` for `x2P`). | Kipping (2013), MNRAS 434, L51, <https://doi.org/10.1093/mnrasl/slt075>; Moe & Di Stefano (2017), ApJS 230, 15, <https://doi.org/10.3847/1538-4365/aa6fb6> |
 | Eclipsing-pair mass ratio | every EB family | Moe & Di Stefano broken power law with a twin excess. The support is split at `q = 0.95`: `EB` draws `q < 0.95`, `x2P` draws `q >= 0.95`. | Moe & Di Stefano (2017); Giacalone et al. (2021) §2.4.4 |
@@ -352,7 +358,7 @@ factors in the result object's `period_log_priors`.
 
 A high probability means that, within this fixed inventory and these priors, the
 scenario explains the light curve better than the alternatives. It is not a
-detection, a validation or a confirmation. `claim_eligible` is always `false`.
+detection, a validation or a confirmation.
 Zero probability and unavailability are not proofs of impossibility: zero can
 mean that no sampled draw reached the likelihood, and unavailable means the
 model was not evaluated. A high-probability `TP` is therefore still only a

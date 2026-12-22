@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import functools
+import itertools
 import math
 from threading import Thread
 from time import monotonic as _monotonic
@@ -10,7 +12,9 @@ from time import perf_counter as _perf_counter
 from typing import Optional
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.special import logsumexp
+from trex.evidence import nested_controls as controls
 from trex.foundation.errors import NumericalLikelihoodError
 
 
@@ -25,6 +29,7 @@ from trex.evidence.nested_controls import (
     _IMPORTANCE_CENTRES,
     _IMPORTANCE_DEFENSIVE_FRACTION,
     _IMPORTANCE_DENSITY_CHUNK,
+    _IMPORTANCE_ADAPTATION_DRAWS,
     _IMPORTANCE_DRAWS,
     _IMPORTANCE_EVALUATION_CHUNK,
     _NATIVE_UNIT_LIKELIHOOD_VERSION,
@@ -66,8 +71,40 @@ class _LogLikelihoodBlock:
         return values
 
 
+def _quadratic_terms(z, xp=np):
+    """``z`` and its pairwise products: a Gaussian log density is linear in them."""
+    row, column = np.triu_indices(z.shape[1])
+    return xp.concatenate([z, z[:, row] * z[:, column]], axis=1)
+
+
+def _local_kernel_shapes(whitened, multiplicities):
+    """Cholesky factor of each centre's kernel, from the scatter of its nearest centres about it.
+
+    One kernel width for the whole posterior is far wider than a thin curved one, whose global
+    covariance measures the curve's extent; a neighbourhood follows the curve (locally adaptive
+    importance sampling; Givens & Raftery 1996, JASA 91, 132, DOI 10.1080/01621459.1996.10476670).
+    Too few distinct centres to measure a neighbourhood keep the global kernel.
+    """
+    count, ndim = whitened.shape
+    near = controls._IMPORTANCE_KERNEL_NEIGHBOURS
+    if count < near:
+        return np.broadcast_to(np.eye(ndim), (count, ndim, ndim))
+    index = cKDTree(whitened).query(whitened, k=near)[1]
+    share = multiplicities[index] / multiplicities[index].sum(axis=1, keepdims=True)
+    offsets = whitened[index] - whitened[:, None, :]
+    scatter = np.einsum("ck,cki,ckj->cij", share, offsets, offsets)
+    # The isotropic part keeps a kernel proper when its neighbours lie on a line or a plane.
+    spread = np.trace(scatter, axis1=1, axis2=2)[:, None, None] / ndim * np.eye(ndim)
+    ridge = controls._IMPORTANCE_KERNEL_ISOTROPY
+    return np.linalg.cholesky(controls._IMPORTANCE_KERNEL_SCALE ** 2 * ((1.0 - ridge) * scatter + ridge * spread))
+
+
 def _kernel_mixture(samples, weights, rng, *, regularize=False):
-    """Equal-weight centres and Scott-bandwidth Gaussian kernels of the defensive proposal."""
+    """Equal-weight centres and Gaussian kernels of the defensive proposal.
+
+    ``chol`` is the Scott-bandwidth factor of the global covariance; ``shapes`` holds each
+    distinct centre's own factor in the coordinates that ``chol`` whitens.
+    """
     count = _IMPORTANCE_CENTRES
     ndim = samples.shape[1]
     positions = (rng.random() + np.arange(count)) / count
@@ -85,13 +122,22 @@ def _kernel_mixture(samples, weights, rng, *, regularize=False):
     chol_inv = np.linalg.inv(chol)
     # Resampling can select an atom many times. Group only for density so
     # integer picks still address the original centres in their original order.
-    unique_centres, multiplicities = np.unique(centres, axis=0, return_counts=True)
-    whitened = unique_centres @ chol_inv.T
-    return {"centres": centres, "chol": chol, "chol_inv": chol_inv, "whitened": whitened,
-             "centre_sq": np.sum(whitened ** 2, axis=1),
-             "log_multiplicities": np.log(multiplicities),
-             "log_centre_count": math.log(count),
-             "log_norm": -0.5 * ndim * math.log(2.0 * math.pi) - float(np.sum(np.log(np.diag(chol))))}
+    unique_centres, kernel_of, multiplicities = np.unique(centres, axis=0, return_inverse=True, return_counts=True)
+    # About the mean, so a kernel far narrower than its distance to the cube's corner keeps its digits.
+    origin = np.average(unique_centres, axis=0, weights=multiplicities)
+    whitened = (unique_centres - origin) @ chol_inv.T
+    shapes = _local_kernel_shapes(whitened, multiplicities)
+    precision = np.linalg.inv(shapes)
+    precision = np.swapaxes(precision, 1, 2) @ precision
+    pull = np.einsum("cij,cj->ci", precision, whitened)
+    row, column = np.triu_indices(ndim)
+    return {"centres": centres, "kernel_of": kernel_of.reshape(-1), "chol": chol, "shapes": shapes,
+            "origin": origin, "chol_inv": chol_inv,
+            "coefficients": np.hstack([pull, np.where(row == column, -0.5, -1.0) * precision[:, row, column]]),
+            "centre_terms": (np.log(multiplicities) - 0.5 * np.einsum("ci,ci->c", pull, whitened)
+                             - np.sum(np.log(np.diagonal(shapes, axis1=1, axis2=2)), axis=1)),
+            "log_norm": (-0.5 * ndim * math.log(2.0 * math.pi) - float(np.sum(np.log(np.diag(chol))))
+                         - math.log(count))}
 
 
 def _mixture_draws(mixture, rng, n_draws, ndim):
@@ -100,39 +146,78 @@ def _mixture_draws(mixture, rng, n_draws, ndim):
     draws = rng.random((n_draws, ndim))
     kernel = ~uniform
     picks = rng.integers(_IMPORTANCE_CENTRES, size=int(kernel.sum()))
-    draws[kernel] = mixture["centres"][picks] + rng.standard_normal((int(kernel.sum()), ndim)) @ mixture["chol"].T
+    steps = rng.standard_normal((picks.size, ndim))
+    for lo in range(0, picks.size, _IMPORTANCE_DENSITY_CHUNK):
+        part = slice(lo, lo + _IMPORTANCE_DENSITY_CHUNK)
+        steps[part] = np.einsum("nij,nj->ni", mixture["shapes"][mixture["kernel_of"][picks[part]]], steps[part])
+    draws[kernel] = mixture["centres"][picks] + steps @ mixture["chol"].T
     return draws, np.flatnonzero(np.all((draws > 0.0) & (draws < 1.0), axis=1))
 
 
 _MIXTURE_CENTRE_BLOCK = 256
+_DEVICE_DENSITY_CHUNK = 4096
+_device_density_turn = itertools.count()
+
+
+@functools.cache
+def _device_log_kernel():
+    from trex.accelerators import _jax_models as models
+
+    jax = models.jax
+
+    def kernel(points, origin, chol_inv, coefficients, centre_terms):
+        terms = _quadratic_terms((points - origin) @ chol_inv.T, jax.numpy) @ coefficients.T
+        return jax.scipy.special.logsumexp(terms + centre_terms, axis=1)
+    return jax.jit(kernel)
+
+
+def _device_mixture_log_sum(mixture, points):
+    """Log-sum over the mixture's kernels on an accelerator; None on a CPU-only host.
+
+    The same float64 sums as the CPU blocks in another reduction order: the
+    difference is rounding, far below the 1e-7 nats the adaptation rounds to
+    and the reported evidence error. It keeps the host cores, which several
+    concurrent scenarios share, free for the work only they can do.
+    """
+    from trex.accelerators import _jax_models as models
+
+    devices = [device for device in models._usable_jax_devices() if getattr(device, "platform", "cpu") != "cpu"]
+    if not devices or not models.jax.config.jax_enable_x64:
+        return None
+    jax = models.jax
+    device = devices[next(_device_density_turn) % len(devices)]
+    # Padding to the fixed centre count with -inf terms compiles one shape per dimension.
+    pad = _IMPORTANCE_CENTRES - mixture["centre_terms"].size
+    constants = jax.device_put((mixture["origin"], mixture["chol_inv"],
+                                np.pad(mixture["coefficients"], ((0, pad), (0, 0))),
+                                np.pad(mixture["centre_terms"], (0, pad), constant_values=-np.inf)), device)
+    kernel, parts = _device_log_kernel(), []
+    for lo in range(0, len(points), _DEVICE_DENSITY_CHUNK):
+        block = points[lo:lo + _DEVICE_DENSITY_CHUNK]
+        padded = np.pad(block, ((0, _DEVICE_DENSITY_CHUNK - len(block)), (0, 0)), constant_values=0.5)
+        parts.append((kernel(jax.device_put(padded, device), *constants), len(block)))
+    return np.concatenate([np.asarray(part)[:size] for part, size in parts]) if parts else np.empty(0)
 
 
 def _mixture_log_density(mixture, points):
     """Log density of the prior/kernel mixture at points inside the unit cube.
 
     The centre axis is evaluated in cache-sized blocks whose per-draw log-sums
-    are combined online. The proposal family, its centre multiplicities and the
-    float64 result are the same mixture as before; only the largest temporary
-    changes, from ``draw_chunk x centres`` to ``draw_chunk x centre_block``.
+    are combined online, so the largest temporary is ``draw_chunk x centre_block``.
     """
-    log_q = np.empty(len(points))
-    chunk = _IMPORTANCE_DENSITY_CHUNK
-    centre_terms = -0.5 * mixture["centre_sq"] + mixture["log_multiplicities"]
-    for lo in range(0, len(points), chunk):
-        z = points[lo:lo + chunk] @ mixture["chol_inv"].T
-        base = -0.5 * np.sum(z ** 2, axis=1)
-        block_sum = np.full(len(z), -np.inf)
-        for first in range(0, centre_terms.size, _MIXTURE_CENTRE_BLOCK):
-            last = min(first + _MIXTURE_CENTRE_BLOCK, centre_terms.size)
-            terms = z @ mixture["whitened"][first:last].T
-            terms += centre_terms[first:last]
-            block_sum = np.logaddexp(block_sum, logsumexp(terms, axis=1))
-        log_kernel = mixture["log_norm"] + base + block_sum - mixture["log_centre_count"]
-        log_q[lo:lo + chunk] = np.logaddexp(
-            math.log(_IMPORTANCE_DEFENSIVE_FRACTION),
-            math.log1p(-_IMPORTANCE_DEFENSIVE_FRACTION) + log_kernel,
-        )
-    return log_q
+    log_sum = _device_mixture_log_sum(mixture, points)
+    if log_sum is None:
+        log_sum = np.full(len(points), -np.inf)
+        for lo in range(0, len(points), _IMPORTANCE_DENSITY_CHUNK):
+            part = slice(lo, lo + _IMPORTANCE_DENSITY_CHUNK)
+            powers = _quadratic_terms((points[part] - mixture["origin"]) @ mixture["chol_inv"].T)
+            for first in range(0, mixture["centre_terms"].size, _MIXTURE_CENTRE_BLOCK):
+                block = slice(first, first + _MIXTURE_CENTRE_BLOCK)
+                terms = powers @ mixture["coefficients"][block].T
+                terms += mixture["centre_terms"][block]
+                log_sum[part] = np.logaddexp(log_sum[part], logsumexp(terms, axis=1))
+    return np.logaddexp(math.log(_IMPORTANCE_DEFENSIVE_FRACTION),
+                        math.log1p(-_IMPORTANCE_DEFENSIVE_FRACTION) + mixture["log_norm"] + log_sum)
 
 
 class _ProposalDensity:
@@ -342,7 +427,6 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
     and never enters a draw, weight or evidence reduction.
     """
     _validate_proposal(proposal)
-    from trex.evidence import nested_controls as controls
     from trex.evidence.mc_importance import tempering_exponent
 
     if controls._IMPORTANCE_ADAPTATION_ROUNDS == 0:
@@ -411,7 +495,7 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
             "effective_sample_size": ess,
             "likelihood_calls": int(inside.size),
             "proposal_centre_terms": int(inside.size) * (
-                mixture["whitened"].shape[0] if proposal == _PROPOSAL_KERNEL_MIXTURE else 1
+                mixture["centre_terms"].size if proposal == _PROPOSAL_KERNEL_MIXTURE else 1
             ),
         })
         finished = finite.size == 0 or exponent == 1.0 or round_index + 1 == controls._IMPORTANCE_ADAPTATION_ROUNDS
@@ -568,9 +652,11 @@ def _run_importance_sampler(
                     adaptive_batch.points = points
                 return evaluate_native_batch(adaptive_batch)
             with native_importance_session(accelerated=accelerated, leased=stage_identity is not None):
+                # A whole pass per accelerator call, as the estimation groups its calls: a
+                # 1,000-point call is one kernel block, so the device never overlaps two.
                 samples, weights, adaptation = _adapt_proposal(
                     samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
-                    proposal=proposal,
+                    proposal=proposal, evaluation_chunk=_IMPORTANCE_ADAPTATION_DRAWS if accelerated else None,
                 )
                 if adaptive_batch is not None:
                     adaptation_provenance = adaptive_batch.provenance()
@@ -725,7 +811,7 @@ def _run_importance_sampler(
                      adaptation_likelihood_calls=adaptive_calls)
     execution.update(timings)
     final_centre_terms = int(inside.size) * (
-        mixture["whitened"].shape[0] if proposal == _PROPOSAL_KERNEL_MIXTURE else 1
+        mixture["centre_terms"].size if proposal == _PROPOSAL_KERNEL_MIXTURE else 1
     )
     execution["proposal_density_points"] = int(inside.size) + adaptive_calls
     execution["proposal_density_centre_terms"] = final_centre_terms + sum(

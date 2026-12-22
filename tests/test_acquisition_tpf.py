@@ -279,7 +279,7 @@ def test_real_transport_recovers_from_mast_error_and_retains_each_response(tmp_p
 
     records = acquire_tpf_products("123", [1], output, service)
 
-    assert len(calls) == 4 and all(timeout == 9 for _, timeout in calls)
+    assert [timeout for _, timeout in calls] == [network.MAST_INVOKE_TIMEOUT_SECONDS] * 3 + [9]
     assert (output / records[0]["path"]).read_bytes() == fits_bytes
     manifest = json.loads((output / "tpf_products.json").read_text())
     query = manifest["observations"]

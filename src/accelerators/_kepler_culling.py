@@ -163,8 +163,10 @@ def in_contact_window(mean_anomaly, lo, width):
 # Host-side window selection: map conservative contact windows onto rows so
 # each draw evaluates only rows its own window can touch. Rows outside carry
 # the exact baseline, so the kernel adds the baseline chi-square once per
-# observation set and removes its active-row part.
-_WINDOW_DRAW_TILE = 256
+# observation set and removes its active-row part. Each tile is one launch
+# with its own host transfers, so a tile must hold enough draws for the device
+# work to outlast them.
+_WINDOW_DRAW_TILE = 2048
 _WINDOW_MIN_DRAWS = 256
 _WINDOW_EXECUTABLES_LIMIT = 64
 _WINDOWED_EXECUTABLES = OrderedDict()
@@ -363,8 +365,10 @@ def _select_active_rows(meta, windows, is_eb):
                 right = np.searchsorted(phi, piece_end, side="right")
                 left = np.where(valid, left, 0)
                 right = np.where(valid, right, 0)
-                np.add.at(difference, (draw_rows, left), 1)
-                np.add.at(difference, (draw_rows, right), -1)
+                # Each draw row occurs once per statement, so buffered indexing adds exactly
+                # what the unbuffered np.add.at would, without its per-element cost.
+                difference[draw_rows, left] += 1
+                difference[draw_rows, right] -= 1
         active[:, order] |= np.cumsum(difference[:, :n_class], axis=1) > 0
     return active
 
@@ -568,11 +572,11 @@ class _WindowedBatchEvaluator(BatchEvaluator):
             arguments.update(row_indices=self.jnp.asarray(rows, dtype=self.jnp.int32),
                              row_mask=self.jnp.asarray(row_mask, dtype=np.bool_))
             executable = self._bucket_executable(bucket, device, tile)
-            values = executable(**{name: arguments[name] for name in executable.in_avals[1]})
-            value_parts.append(values[:take])
+            value_parts.append((executable(**{name: arguments[name] for name in executable.in_avals[1]}), take))
             position_parts.append(positions)
-        all_positions = self.jnp.asarray(np.concatenate(position_parts), dtype=self.jnp.int32)
-        all_values = (value_parts[0] if len(value_parts) == 1
-                      else self.jnp.concatenate(value_parts))
-        output = self.jnp.zeros((n_draws,), dtype=self.jnp.float64).at[all_positions].set(all_values)
-        return np.asarray(output, dtype=float)
+        # The caller reads the values on the host, so they are put in draw order there:
+        # device-side slicing and scattering are eager operations compiled per shape.
+        output = np.empty(n_draws, dtype=float)
+        output[np.concatenate(position_parts)] = np.concatenate(
+            [np.asarray(values, dtype=float)[:take] for values, take in value_parts])
+        return output

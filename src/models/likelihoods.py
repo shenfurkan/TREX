@@ -529,7 +529,7 @@ def lnL_EB(
     normalization as :func:`lnL_TP`, including after host renormalization.
     Flux and sigma are dimensionless; the returned log likelihood is in nats.
     Unevaluable draws raise, not substituted profiles. Missing or
-    nonfinite secondary LDC is an input error; no claim eligibility is set.
+    nonfinite secondary LDC is an input error.
     ``baseline_likelihood`` selects the same normalized joint density and
     prepared-data ownership as TP; host inputs still require aligned finite
     photometry and finite positive scalar/per-point errors. ``prepared``

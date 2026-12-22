@@ -45,7 +45,7 @@ Scope and boundaries
   ``numpy.random.SeedSequence`` per scenario index, so a repeat run with the
   same inputs and seed reproduces the same estimates.
 
-The owning TREX decision retains ``claim_eligible`` false.
+The owning TREX decision remains conditional and uncalibrated.
 """
 
 from __future__ import annotations

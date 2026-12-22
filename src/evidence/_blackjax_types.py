@@ -241,7 +241,6 @@ class NativeEvidenceResult:
     direction_metric: str = "fixed-isotropic"
     speculative_expansions: int = 0
     batched_initialization: bool = False
-    claim_eligible: bool = False
     evidence_calibrated: bool = False
 
     @property

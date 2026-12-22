@@ -137,6 +137,17 @@ def _real_accelerator_admitted() -> bool:
         return False
 
 
+def concurrent_scenarios() -> int:
+    """Scenarios to run at once: one beyond the admitted accelerators, or one on a CPU host.
+
+    One scenario leaves an accelerator idle between its chunks; on a CPU host
+    one scenario already uses every core.
+    """
+    if not _real_accelerator_admitted():
+        return 1
+    return 1 + sum(device.platform not in ("cpu", "interpreter") for device in _planned_devices())
+
+
 def _all_cpu_decision(decision) -> bool:
     return bool(decision) and all(
         getattr(device, "platform", None) in ("cpu", "interpreter") for device in decision
@@ -1171,24 +1182,31 @@ class _ScenarioOverlap:
     stage draws no random numbers, so every draw and lnZ is bit-identical to the
     sequential loop; the GPU no longer idles through each EB scenario's CPU-side
     window bisection. Results are recorded in submission order.
+
+    :func:`concurrent_scenarios` accelerator scenarios run at once. A scenario
+    whose kernel has no measured device decision yet runs alone, so its device
+    pilot is timed on an otherwise idle device.
     """
 
     def __init__(self) -> None:
         self._enabled = _eval_scenario is _ORIGINAL_EVAL_SCENARIO
-        self._executor = ThreadPoolExecutor(max_workers=1) if self._enabled else None
+        self._workers = concurrent_scenarios() if self._enabled else 1
+        self._executor = ThreadPoolExecutor(max_workers=self._workers) if self._enabled else None
         self._cpu_executor = ThreadPoolExecutor(max_workers=1) if self._enabled else None
         self._pending = deque()
         self._last = None
+        self._measured_kernels = set()
 
     def _commit_one(self) -> None:
-        future, record, _, _ = self._pending.popleft()
+        future, record, _, kernel = self._pending.popleft()
         record(future.result())
+        self._measured_kernels.add(kernel)
 
     def submit(self, call: partial, record) -> None:
         if not self._enabled:
             record(call())
             return
-        if len(self._pending) >= 2:
+        if len(self._pending) > self._workers:
             self._commit_one()
         previous = self._last
         stages = _scenario_stages(*call.args, **call.keywords, _previous_scenario=previous)
@@ -1203,6 +1221,9 @@ class _ScenarioOverlap:
             raise
         kernel = getattr(getattr(prepared, "evaluate", None), "kernel", None)
         cpu_only = bool(getattr(prepared, "_trex_cpu_only", False))
+        if self._workers > 1 and any(item[3] is not None and item[3] not in self._measured_kernels
+                                     for item in (*self._pending, (None, None, None, kernel))):
+            self.wait()
         executor = self._cpu_executor if cpu_only else self._executor
         # The device lease lives in context variables, so the worker runs in a copy.
         future = executor.submit(contextvars.copy_context().run, _finish_stages, stages)
@@ -1212,13 +1233,14 @@ class _ScenarioOverlap:
     def wait(self) -> None:
         error = None
         while self._pending:
-            future, record, _, _ = self._pending.popleft()
+            future, record, _, kernel = self._pending.popleft()
             try:
                 value = future.result()
             except BaseException as exc:
                 if error is None:
                     error = exc
                 continue
+            self._measured_kernels.add(kernel)
             if error is None:
                 record(value)
         if error is not None:

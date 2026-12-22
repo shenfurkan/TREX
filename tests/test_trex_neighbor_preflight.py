@@ -65,7 +65,6 @@ def test_engine_preserves_impossible_neighbor_slots_without_inventing_stellar_da
         result = run_trex_vetting(scene, **inputs, escalation_state_out=state)
     assert "scenario" in events and any(event != "scenario" for event in events)
     assert scene.to_dict() == before
-    assert result.claim_eligible is False
     slots = result.scenario_fits[N_TARGET_SCENARIOS:]
     assert len(slots) == N_NEIGHBOR_SCENARIOS
     assert all(slot["status"] == "host-excluded" and slot["ln_evidence"] == -math.inf for slot in slots)

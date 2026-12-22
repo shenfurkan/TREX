@@ -1,4 +1,4 @@
-"""Float64 likelihood parity at points used by defensive refinement."""
+"""Likelihood parity with the float64 scalar integrand, per model precision, at refinement points."""
 
 import numpy as np
 import pytest
@@ -37,8 +37,13 @@ def scenario_populations():
     }
 
 
+# The float32 kernel's limb-darkening quadrature differs from the analytic
+# float64 flux by about 1e-8; at these contact points that is at most 1.5e-5 nat.
+@pytest.mark.parametrize("precision, tolerance", [("float64", 1e-10), ("float32", 2e-5)])
 @pytest.mark.parametrize("scenario", _CONTACT_POINTS)
-def test_cpu_native_occultation_matches_the_scalar_integrand_at_the_same_unit_points(scenario, scenario_populations):
+def test_cpu_native_occultation_matches_the_scalar_integrand_at_the_same_unit_points(
+        scenario, precision, tolerance, scenario_populations, monkeypatch):
+    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", precision)
     neighbor = scenario.startswith("N")
     if neighbor:
         planet, twin = scenario.startswith("NTP"), scenario == "NEBx2P"
@@ -73,4 +78,4 @@ def test_cpu_native_occultation_matches_the_scalar_integrand_at_the_same_unit_po
         # The compiled scenario-specific executables should not accumulate across cases.
         models.jax.clear_caches()
     assert np.isfinite(expected).all(), f"expected a supported {scenario} point, got {expected}"
-    np.testing.assert_allclose(actual, expected, rtol=0., atol=1e-10, err_msg=f"{scenario} lnL (nat)")
+    np.testing.assert_allclose(actual, expected, rtol=0., atol=tolerance, err_msg=f"{scenario} lnL (nat)")

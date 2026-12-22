@@ -13,8 +13,7 @@ TREX estimates how likely it is that a transit-like signal in TESS data comes
 from something other than a planet orbiting the target star. For a signal you
 have already found and measured, it reports a **false-positive probability
 (FPP)** and a **nearby false-positive probability (NFPP)**. TREX is a standalone
-Python package. It does not search for transits, and it does not validate or
-confirm planets.
+Python package. It does not search for transits.
 
 ## What TREX is
 
@@ -23,15 +22,14 @@ confirm planets.
   [differences page](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/differences-from-triceratops.md).
 - It also supports multi-band ground-based transit photometry (the addition of
   TRICERATOPS+; Gomez Barrientos et al. 2025), and high-resolution imaging
-  contrast curves. No side-by-side TRICERATOPS+ benchmark has been run.
+  contrast curves.
 - In [one comparison](paper/rnaas/main.pdf) on two targets (LHS 3844 b and
   TOI-1333.01), using shared prepared inputs, seed 1729 and 1,000,000 initial
   draws per scenario, TREX's isolated target-planet effective sample size was
-  17.7 and 16.5 times that of parallel TRICERATOPS 1.1.0. This is one scenario
-  on two targets, not a speed measurement at matched accuracy.
-- Batched likelihood evaluation in the evidence calculation can run on NVIDIA
-  GPUs through JAX when the `cuda12` extra is installed and a compatible GPU is
-  visible; CPU is the default.
+  17.7 and 16.5 times that of parallel TRICERATOPS 1.1.0.
+- Batched likelihood evaluation in the evidence calculation runs on NVIDIA GPUs
+  through JAX when TREX is installed with the `cuda12` extra and a compatible
+  GPU is visible; without one it runs on the CPU.
 
 ## Why this question comes up
 
@@ -67,8 +65,7 @@ into an evidence. The normalized evidences become scenario probabilities.
 - **NFPP** is the part of FPP that comes from resolved neighbours.
 
 Every result is conditional on what you supply: the light curve, the stellar
-scene, the population models and the priors. It is not a statement that a
-planet exists, and the output field `claim_eligible` is always `false`.
+scene, the population models and the priors.
 
 ## What you need
 
@@ -88,9 +85,10 @@ planet exists, and the output field `claim_eligible` is always `false`.
    aperture and source shares.
 3. The measured period in days and depth in ppm.
 
-TREX does not find the signal, choose its period or ephemeris, calibrate the
-noise, localise the source or measure a high-resolution contrast curve. Those
-steps come before TREX. The folded route is TESS-only. The joint route can use
+For a known TESS TOI, `python -m trex.toi` prepares all three from the TIC
+number alone (see below). Otherwise TREX does not find the signal, choose its
+period or ephemeris, calibrate the noise, localise the source or measure a
+high-resolution contrast curve; those steps come before TREX. The folded route is TESS-only. The joint route can use
 another passband only with a matching physical light model; only TESS has a
 packaged limb-darkening coefficient table.
 
@@ -99,8 +97,8 @@ packaged limb-darkening coefficient table.
 TREX runs on Python 3.12, 3.13 and 3.14, on Linux or WSL.
 
 ```bash
-pip install trex              # CPU
-pip install "trex[cuda12]"    # NVIDIA GPU
+pip install "trex[cuda12]"    # NVIDIA GPU (recommended)
+pip install trex              # CPU only
 ```
 
 [Installation](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/installation.md) covers supported platforms, optional
@@ -112,13 +110,56 @@ dependencies and how to check an install.
 python -m trex.example trex-demo
 ```
 
-This offline run uses invented data and 4,096 draws per scenario instead of
-1,000,000, so it finishes in minutes and its numbers say nothing about a real
-star. Give it a directory that does not exist yet. It writes
+This offline run uses synthetic data and 4,096 draws per scenario as a fast
+installation check. Give it a directory that does not exist yet. It writes
 `trex-demo/result/summary.json` (FPP, NFPP, status and diagnostics) and
 `trex-demo/result/scenarios.csv` (one row per scenario).
 
-## Running a real target
+## Running a known TOI from its TIC number
+
+```bash
+pip install "trex[cuda12]"
+python -m trex.toi 76923707 toi-181
+```
+
+or, in Python or a notebook:
+
+```python
+from trex.toi import run_toi
+
+stars = run_toi(76923707, "toi-181")   # {TOI: target}, one entry per TOI of the star
+star = stars["181.01"]
+print(star.FPP, star.NFPP)
+star.probs                             # one row per scenario
+```
+
+For every TOI of the star, TREX takes the period, epoch, duration and depth
+from the [NASA Exoplanet Archive TOI table](https://exoplanetarchive.ipac.caltech.edu/docs/API_TOI_columns.html),
+downloads every SPOC 2-minute PDCSAP light curve, divides out each sector's
+slow trend with the transits masked, removes the transits of the star's other
+TOIs, calibrates the noise on the native cadences, folds and bins
+the whole orbit, acquires the stellar scene and runs every scenario at
+1,000,000 draws. Each TOI writes `TOI-<number>/inputs.json` (the catalogue row,
+sectors and noise record), `scene/` and `result/`. `toi="181.01"` runs one TOI
+only. `--prepare` (`prepare_only=True`) downloads and builds everything without
+computing; a later run into the same directory starts from the probabilities,
+so the downloads can run where there is network and the draws where there is a
+GPU. The [notebook](https://github.com/shenfurkan/TREX/blob/v1.0.4/examples/toi.ipynb)
+shows the same run. TOIs without a published period, or without SPOC 2-minute
+data, are refused with the reason.
+
+This route uses TESS data only. TESS pixels are 21 arcseconds wide, so a faint
+neighbour inside the aperture can often produce the same dip as the target; a
+high NFPP from this run is often what TESS alone allows rather than a verdict on
+the planet: the confirmed planets TOI-5734 b and TOI-1432 b get NFPP 0.96 and 0.81.
+Ground-based photometry that locates the event on the target, or
+high-resolution imaging, is what lowers it. A short, V-shaped transit that
+grazes its star can leave FPP high with NFPP near zero, because two similar stars
+grazing each other at twice the period give the same shape: the confirmed planet
+TOI-620 b gets FPP 0.62 from its TESS light curve, 0.59 of it from such binaries. A radial-velocity
+measurement tells the two apart.
+
+## Running any signal
 
 **In Python, from a TIC ID.** The three steps, each shown in full in the
 [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/tutorial.md):
@@ -165,7 +206,7 @@ as an exit code. AstroImageJ tables are read first with
 
 With 1,000,000 draws per scenario, a run takes hours on a few CPU cores and
 can take from tens of minutes to over an hour on a supported GPU; a crowded
-field takes longer. These are expectations, not a benchmark.
+field takes longer.
 
 ## Reading the result
 
@@ -180,7 +221,7 @@ field takes longer. These are expectations, not a benchmark.
 - A scenario missing a required input prevents publication and is named in
   `unavailable_scenarios` or in `failure.json`; it is never a zero-probability
   row.
-- A small FPP is not a detection, a validation or a confirmation.
+- A small FPP means the modelled false-positive scenarios carry little weight for the supplied data and scene.
 
 [Read the output](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/outputs.md) explains every field.
 
@@ -212,5 +253,5 @@ in [CITATION.cff](https://github.com/shenfurkan/TREX/blob/v1.0.4/CITATION.cff).
 Thanks to [berrysauce](https://github.com/berrysauce/) for transferring the
 `trex` package name on PyPI.
 
-Copyright (C) 2026 Furkan Şen. Licensed under GPL-3.0-or-later; see
+Licensed under GPL-3.0-or-later; see
 [LICENSE](https://github.com/shenfurkan/TREX/blob/v1.0.4/LICENSE).

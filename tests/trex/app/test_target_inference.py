@@ -31,7 +31,6 @@ def completed(tmp_path_factory):
 def test_real_engine_returns_aligned_source_rows_without_fabricated_hosts(completed):
     obj, binding, *_ = completed
     assert obj.trex_result.status == "ok"
-    assert obj.trex_result.claim_eligible is obj.claim_eligible is False
     assert len(obj.probs) == 21  # 15 target slots plus 3 slots per retained neighbor.
     assert obj.probs["ID"].tolist() == ["100001"] * 15 + ["100002"] * 3 + ["100003"] * 3
     assert all(len(getattr(obj, name)) == 21 for name in ("star_num", "u1", "u2", "fluxratio_EB", "fluxratio_comp"))
@@ -257,7 +256,7 @@ def test_packaged_example_leaves_real_diagnostics_or_only_the_failure(tmp_path, 
 
     main([str(tmp_path / "run")])
     summary = json.loads((tmp_path / "run/result/summary.json").read_text())
-    assert summary["claim_eligible"] is False and summary["effective_sample_sizes"]
+    assert summary["effective_sample_sizes"]
     assert (tmp_path / "run/result/scenarios.csv").read_text().count("\n") == 22
     original, binding, time, flux, sigma, period = completed
     failed = copy.deepcopy(original)

@@ -1,10 +1,8 @@
-"""Device-scoped, crash-recoverable accelerator admission for independent jobs.
+"""Accelerator admission for a computation.
 
-Leases cover a computation, not data acquisition or the candidate's lifetime.
-There is no global single-GPU lock or vendor/model capacity rule. A standalone
-computation takes all idle devices unless its caller supplies a device-count cap.
-Unavailable identities or contested leases carry explicit reasons, never an
-unrecorded GPU-to-CPU change.
+Every visible accelerator is used unless the caller supplies a device-count cap.
+Devices are shared between concurrent computations and processes; there is no
+lease, so a busy device is never exchanged for the CPU.
 """
 
 from __future__ import annotations
@@ -15,8 +13,8 @@ from numbers import Real
 from threading import Lock
 
 from trex.foundation.environment import read_environment
-from trex.runtime.hardware import AcceleratorLease, driver_memory_profile
-from trex.runtime.logging import _device, _field, _metric, host_logger
+from trex.runtime.hardware import driver_memory_profile
+from trex.runtime.logging import _device, _field, _metric
 
 # A shared host or embedding supervisor divides the visible devices with this cap.
 DEVICE_SHARE_ENVIRONMENT_VARIABLE = "TREX_ACCELERATOR_MAX_DEVICES"
@@ -123,7 +121,12 @@ def execution_devices(devices):
 
 @contextmanager
 def accelerator_execution_scope(devices):
-    """Acquire leases in stable identity order, preserving caller execution order."""
+    """Admit the requested devices, at most ``TREX_ACCELERATOR_MAX_DEVICES`` accelerators.
+
+    Accelerators are shared, not leased: concurrent scenarios and processes run
+    on the same devices, and a chunk that exhausts device memory is retried
+    smaller by the dispatcher.
+    """
     devices = execution_devices(devices)
     if _active_devices.get() is not None:
         yield devices
@@ -145,80 +148,26 @@ def accelerator_execution_scope(devices):
         ({**driver_memory_profile(device), "device_kind": str(getattr(device, "device_kind", "")) or None}, device)
         for device in devices if device not in cpu_devices
     ]
-    identities = [(profile.get("device_key"), index, device)
-                  for index, (profile, device) in enumerate(profiles)]
-    leases, acquired = [], []
-    reasons = []
-    token = None
-    admission_token = None
-    admission = {"release_reasons": []}
+    acquired = [device for _, device in profiles][:maximum]
+    admitted = tuple(device for device in devices if device in acquired or device in cpu_devices)
+    admission = {
+        "devices": [dict(device=str(device), **profile) for profile, device in profiles],
+        "acquired_devices": [str(device) for device in acquired],
+        "maximum_devices": maximum,
+        # Compile seconds are first-compile only when a persistent XLA cache
+        # can serve the next process.
+        "compilation_cache_configured": bool(
+            (read_environment("JAX_COMPILATION_CACHE_DIR") or "").strip()),
+    }
+    admission_token = _active_admission.set(admission)
+    token = _active_devices.set(admitted)
     try:
-        for identity, _, device in sorted(identities, key=lambda pair: pair[0] or ""):
-            if identity is None:
-                reasons.append(f"{device}: stable driver identity unavailable")
-                continue
-            lease = AcceleratorLease(device_key=identity)
-            try:
-                leased = lease.acquire()
-            except OSError:
-                leased = False
-                lease.reason = "lease metadata or temporary-file cleanup failed"
-            if leased:
-                leases.append(lease)
-                acquired.append(device)
-                if len(acquired) >= maximum:
-                    break
-            else:
-                if lease.acquired:
-                    leases.append(lease)
-                reasons.append(f"{device}: {lease.reason}")
-        acquired = [device for device in devices if device in acquired]
-        if not devices:
-            reasons.append("no execution devices supplied")
-        elif not profiles:
-            reasons.append("only CPU execution devices supplied")
-        if profiles and reasons or not devices:
-            host_logger("hardware").warning(
-                "Accelerator admission incomplete", extra={"event": "trex.hardware.admission",
-                "count": len(reasons), "reason": "accelerator admission incomplete"},
-            )
-        if profiles and not acquired:
-            host_logger("hardware").warning("No idle identifiable accelerator; CPU execution selected",
-                                            extra={"event": "trex.hardware.fallback"})
-        admitted = tuple(device for device in devices if device in acquired or device in cpu_devices)
-        admission = {
-            "devices": [dict(device=str(device), **profile) for profile, device in profiles],
-            "acquired_devices": [str(device) for device in acquired],
-            "maximum_devices": maximum, "reasons": reasons,
-            "cpu_fallback": not acquired,
-            # Compile seconds are first-compile only when a persistent XLA cache
-            # can serve the next process.
-            "compilation_cache_configured": bool(
-                (read_environment("JAX_COMPILATION_CACHE_DIR") or "").strip()),
-            "release_reasons": admission["release_reasons"],
-        }
-        admission_token = _active_admission.set(admission)
-        token = _active_devices.set(admitted)
         observer = _admission_observer.get()
         with observer(admission) if observer is not None else nullcontext():
             yield admitted
     finally:
-        if token is not None:
-            _active_devices.reset(token)
-        if admission_token is not None:
-            _active_admission.reset(admission_token)
-        for lease in reversed(leases):
-            try:
-                lease.release()
-            except OSError:
-                # Continue releasing peers even if one sidecar cannot be closed.
-                lease.reason = "lease metadata cleanup failed; ownership may be retained"
-            if lease.reason:
-                admission["release_reasons"].append(lease.reason)
-                host_logger("hardware").warning(
-                    "Accelerator lease cleanup incomplete",
-                    extra={"event": "trex.hardware.lease_cleanup"},
-                )
+        _active_devices.reset(token)
+        _active_admission.reset(admission_token)
 
 
 __all__ = [

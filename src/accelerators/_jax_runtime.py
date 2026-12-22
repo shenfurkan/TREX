@@ -80,7 +80,10 @@ def configure_jax_host_devices() -> str:
 # compiles, device decisions and checkpoint identity must stay on one setting.
 MONTE_CARLO_PRECISION_ENVIRONMENT_VARIABLE: str = "TREX_MC_PRECISION"
 MONTE_CARLO_PRECISIONS = ("float64", "float32")
-DEFAULT_MONTE_CARLO_PRECISION: str = "float64"
+# The T4's FP64 rate is 1/32 of its FP32 rate; float32 models with float64
+# reductions gave identical per-scenario evidence on TOI-181 b and halved the
+# Monte Carlo phase. ``TREX_MC_PRECISION=float64`` keeps the full-precision reference.
+DEFAULT_MONTE_CARLO_PRECISION: str = "float32"
 
 
 def monte_carlo_precision() -> str:

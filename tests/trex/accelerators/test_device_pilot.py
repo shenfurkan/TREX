@@ -1,4 +1,4 @@
-"""Measured per-kernel device choice for TREX batches (throughput + float64 parity).
+"""Per-kernel device choice for TREX batches by parity with the CPU reference.
 
 Synthetic devices and a substituted timing probe exercise the selection logic
 only; they prove dispatch decisions, not physical GPU performance. The one
@@ -60,6 +60,7 @@ def _choose(monkeypatch, table, devices, n_items=8):
 
 
 def test_faster_accelerator_that_fails_float64_parity_is_not_eligible(monkeypatch):
+    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
     cpu = models.jax.devices("cpu")[0]
     gpu = _Device(platform="gpu", name="gpu:0")
     reference = -np.arange(8.0)
@@ -70,21 +71,12 @@ def test_faster_accelerator_that_fails_float64_parity_is_not_eligible(monkeypatc
     np.testing.assert_array_equal(result, reference)
 
 
-def test_slower_parity_passing_accelerator_leaves_the_cpu_chosen(monkeypatch):
-    cpu = models.jax.devices("cpu")[0]
-    gpu = _Device(platform="gpu", name="gpu:0")
-    reference = -np.arange(8.0)
-    table = {str(cpu): (reference, 1.0), "gpu:0": (reference, 2.0)}
-    chosen, _, _ = _choose(monkeypatch, table, (gpu,))
-    assert chosen == (cpu,)
-
-
-def test_parity_passing_accelerators_are_used_together_when_their_sum_beats_the_cpu(monkeypatch):
+def test_parity_passing_accelerators_are_all_used_even_when_the_pilot_timed_them_slower(monkeypatch):
     cpu = models.jax.devices("cpu")[0]
     gpus = (_Device(platform="gpu", name="gpu:0"), _Device(platform="gpu", name="gpu:1"))
     reference = -np.arange(8.0)
-    # Each GPU alone is slower than the CPU; together they are faster. The
-    # leading offset is inside the parity bar, so this case is about throughput.
+    # A pilot timed on a shared accelerator reads slow, so its rate must not
+    # decide. The leading offset is inside the parity bar.
     table = {str(cpu): (reference, 1.0), "gpu:0": (reference + 5e-9, 1.5), "gpu:1": (reference, 1.5)}
     chosen, first, result = _choose(monkeypatch, table, gpus)
     assert chosen == gpus
@@ -160,9 +152,7 @@ def test_failed_accelerator_pilot_reuses_the_prepared_cpu_reference(monkeypatch)
     assert not hasattr(evaluate, "_cpu_pilot")
 
 
-@pytest.mark.parametrize("gpu_seconds", [0.1, 1.0])
-def test_prepared_reference_can_dispatch_a_shorter_batch(monkeypatch, gpu_seconds):
-    cpu = models.jax.devices("cpu")[0]
+def test_prepared_reference_can_dispatch_a_shorter_batch(monkeypatch):
     gpu = _Device(platform="gpu", name="gpu:0")
     reference = -np.arange(8.0)
     evaluate = _Evaluator()
@@ -170,14 +160,12 @@ def test_prepared_reference_can_dispatch_a_shorter_batch(monkeypatch, gpu_second
 
     def timed(_evaluate, device, draws):
         assert device is gpu and draws == 3
-        return reference[:draws].copy(), gpu_seconds, draws
+        return reference[:draws].copy(), 1.0, draws
 
     monkeypatch.setattr(models, "_timed_pilot", timed)
     result = np.full(3, np.nan)
     chosen, first = models._device_pilot(evaluate, (gpu,), 3, 10, 1, result)
-    # CPU measured 8/2 draws/s, not 3/2: capping the retained prefix cannot
-    # retroactively lower its measured throughput.
-    assert chosen == ((gpu,) if gpu_seconds == 0.1 else (cpu,))
+    assert chosen == (gpu,)
     assert first == 3
     np.testing.assert_array_equal(result, reference[:3])
 
@@ -239,7 +227,8 @@ def test_nonfinite_pattern_mismatch_fails_parity_even_with_tiny_finite_error():
 
 
 @pytest.mark.parametrize(("delta", "admitted"), [(4.2e-9, True), (2e-8, False), (5e-7, False)])
-def test_pilot_rejects_likelihood_drift_large_enough_to_disturb_adaptation(delta, admitted):
+def test_pilot_rejects_likelihood_drift_large_enough_to_disturb_adaptation(monkeypatch, delta, admitted):
+    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
     reference = np.array([0.0, -1.0, -np.inf])
     perturbed = reference + np.array([delta, -delta, 0.0])
     parity = models._pilot_parity(reference, perturbed)
@@ -282,7 +271,7 @@ def test_cached_decision_runs_no_second_pilot(monkeypatch):
     monkeypatch.setattr(models, "_timed_pilot", timed)
     models._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
     chosen, first = models._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
-    assert chosen == (cpu,) and first == 0
+    assert chosen == (gpu,) and first == 0
     assert len(calls) == 2
 
 

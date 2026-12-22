@@ -157,8 +157,7 @@ def _profile(device):
             "slot_inference_limit": "max proposal count per synchronized step/phase times active batch width; not a hardware evaluation counter or likelihood-internal work count",
             "same_point_checks": point_checks, "absolute_gate_nats": 1e-10,
             "cross_mode_bitwise_equality_is_acceptance": False,
-            "allocator_counters": device.memory_stats(),
-            "claim_eligible": False, "evidence_calibrated": False}
+            "allocator_counters": device.memory_stats(), "evidence_calibrated": False}
         return record
 
 

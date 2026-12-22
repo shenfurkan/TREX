@@ -329,8 +329,8 @@ Three conventions cause avoidable mistakes:
   the supported time-correlated-noise correction. `calibrate_trex_noise`
   measures, per retained sector, `max(1, std(z)) × max(1, β)` with
   `z = (flux − out-of-transit median)/σ` and `β` the binned-RMS factor at
-  `T14/cadence`; the factor supplied to every scenario is the maximum over the
-  retained sectors. A sector that cannot support the estimate defers rather
+  `T14/cadence`; each sector's `σ` takes its own factor, the same for every
+  scenario. A sector that cannot support the estimate defers rather
   than falling back to `β = 1`. Do not estimate a separate noise scale from
   folded points or per scenario. The default mask assumes a circular phase-0.5
   secondary; `event_windows` replaces that assumption with measured eclipse
@@ -341,7 +341,7 @@ Three conventions cause avoidable mistakes:
 - They are **not** `P(planet exists)`. They are conditional on the supplied
   light curve, stellar scene, population models, priors and scenario list.
 - A small FPP is **not** a model-independent detection. TREX does not validate
-  or confirm planets, and `claim_eligible` is always `false`.
+  or confirm planets.
 - Missing scenarios are **not** impossible scenarios.
 - A low ESS, a deferred run, or a missing summary is not a low probability. Read
   `failure.json` and its diagnostics; a missing `summary.json` means no
@@ -353,7 +353,7 @@ Three conventions cause avoidable mistakes:
 - A threshold screen such as `FPP < 0.01` is a reporting convention, not a
   discovery criterion. TREX's diagnostics apply `FPP < 0.01` and
   `NFPP < 0.001` for display; Giacalone et al. (2021) used the looser
-  `FPP < 0.015` classification plane. Neither value changes `claim_eligible`.
+  `FPP < 0.015` classification plane. Neither screen changes the probabilities.
 
 ## 8. Next
 

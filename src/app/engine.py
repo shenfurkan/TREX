@@ -11,8 +11,8 @@ returns a ``TrexResult`` with FPP, NFPP, scenario probabilities and diagnostics.
 
 Scientific Guardrail
 --------------------
-Results retain ``claim_eligible=False``; conditional scenario probabilities
-do not supply empirical scene-model calibration.
+Conditional scenario probabilities do not supply empirical scene-model
+calibration.
 
 Units, primary literature, and fail-closed boundary
 ----------------------------------------------------
@@ -60,6 +60,7 @@ from trex.evidence.mc_importance import run_mc_importance as _run_mc_importance
 from trex.evidence.mc_importance import validate_state as _validate_mc_importance_state
 from trex.app.doctor import INPUT_ADMISSION, record_engine_execution
 from trex.runtime.logging import host_logger
+from trex.runtime.memory import configure_host_allocator, release_host_memory
 from trex.runtime.jax_profile import monte_carlo_profile
 from trex.populations._validation import real_scalar
 from trex.populations.companion_priors import MOE2017_PRIMARY_MASS_MAXIMUM_SOLAR
@@ -519,6 +520,7 @@ def run_trex_vetting(
         TrexResult with FPP, NFPP, per-scenario probabilities, diagnostics and
         the engine's ``input_identity`` for the evaluated inputs.
     """
+    configure_host_allocator()
     admission_started = _time.monotonic()
     try:
         if release_constraints is not None:
@@ -773,6 +775,7 @@ def run_trex_vetting(
             finally:
                 _mc_importance_pilot_seed.reset(token)
         jax_profile_summary = mc_profile.summary if mc_profile is not None else None
+        release_host_memory(collect=True)
         monte_carlo_seconds = _time.monotonic() - monte_carlo_started
         if recovery is not None:
             monte_carlo_seconds += recovery.prior_seconds
@@ -903,6 +906,7 @@ def run_trex_vetting(
     nested_escalation_seconds: Optional[float] = None
     importance_seconds: Optional[float] = None
     if needs_escalation:
+        release_host_memory(collect=True)
         # Create the private run root before the importance subdirectory can create it with default parent permissions.
         os.makedirs(checkpoint_directory, mode=0o700, exist_ok=True)
         escalation_started = _time.monotonic()

@@ -157,13 +157,27 @@ class NativeUnitCubeBatch:
             n_obs = int(window_meta["n_obs"])
             sizes = np.asarray(culling._bucket_sizes(n_obs))
             tile = min(culling._WINDOW_DRAW_TILE, block)
+            staged = {}
+
+            def stage(start, block):
+                # A wave's bounds are read in one synchronization before any of its
+                # evaluations is queued: read inside each launch, a block's bounds wait on
+                # the device stream behind the previous block's evaluation, so the wave
+                # never holds two blocks at once. A failed wave stages nothing, so its
+                # retry uploads the same retained input again.
+                wave = {}
+                with models.jax.default_device(device):
+                    for begin in range(start, min(stop, start + block * pipeline.depth), block):
+                        points = self.points[begin:min(begin + block, len(self.points))]
+                        block_points = jax.device_put(pad_to_block(points, block), device)
+                        wave[begin] = (block_points, bounds_kernel(block_points), len(points))
+                staged.update({begin: (block_points, np.asarray(raw, dtype=np.float64)[:count], count)
+                               for begin, (block_points, raw, count) in wave.items()})
 
             def launch(start, block):
-                points = self.points[start:min(start + block, len(self.points))]
-                count = len(points)
-                with models.jax.default_device(device):
-                    block_points = jax.device_put(pad_to_block(points, block), device)
-                    raw = np.asarray(bounds_kernel(block_points), dtype=np.float64)[:count]
+                if start not in staged:
+                    stage(start, block)
+                block_points, raw, count = staged.pop(start)
                 ecc, argp, a_rs, ratio = (np.ascontiguousarray(raw[:, index]) for index in range(4))
                 windows = culling._contact_window_bounds(
                     ecc, argp, a_rs, ratio, float(window_meta["p_orb"]))

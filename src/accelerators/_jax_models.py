@@ -6,8 +6,8 @@ sub-cadence numerical supersampling. The orbit and light-curve physics, with
 its sources, lives in ``trex.accelerators._jax_orbits``; this module owns
 batching, device placement and the log-likelihood reduction.
 
-Model evaluation runs in float64 by default or float32 when
-``TREX_MC_PRECISION=float32``; likelihood and evidence reductions stay in
+Model evaluation runs in float32 by default or float64 when
+``TREX_MC_PRECISION=float64``; likelihood and evidence reductions stay in
 float64. Time, period, and exposure duration use days; semimajor axis uses cm;
 radii use R_earth / R_sun; angles use degrees; flux is normalized to unity.
 Without a phase-bin box, sub-exposure integration averages ``nsamples``

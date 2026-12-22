@@ -135,7 +135,6 @@ def _failure_record(error, *, stage):
     from trex.stellar_light.host_limb_darkening import summarize_ldc_grid_provenance
 
     record = {
-        "claim_eligible": False,
         "error_type": type(error).__name__,
         "reason": str(error),
         "operational_diagnosis": failure_diagnosis(error, stage=stage),

@@ -182,7 +182,7 @@ def test_mast_provider_and_network_errors_share_one_retry_budget(monkeypatch):
     monkeypatch.setattr(transport, "sleep_before_retry", waits.append)
     service = transport.AcquisitionTransport(transport.NetworkPolicy(True, attempts=3, timeout_seconds=7, backoff_seconds=2))
     assert service.post_mast("https://example.org/invoke", b"request=x") is None
-    assert calls == [7, 7, 7] and waits == [2, 4]
+    assert calls == [transport.MAST_INVOKE_TIMEOUT_SECONDS] * 3 and waits == [2, 4]
     failure = service.transport_failures[-1]
     assert failure.category == "connect_timeout" and failure.attempts == 3 and "timeout two" in failure.reason
     assert service.mast_attempts[0]["body"] == error_body

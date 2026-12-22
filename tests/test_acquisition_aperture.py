@@ -158,22 +158,23 @@ def test_sector_flux_fractions_follow_native_aperture_flux():
 
 def test_catalog_tess_magnitudes_refuses_a_gless_source_whatever_catalog_epoch_is_offered():
     from trex.acquisition.aperture import catalog_tess_magnitudes
+    from trex.acquisition.photometry import GAIA_RP_TESS_OFFSET_MAG, GAIA_RP_TESS_RELATION
 
     target = {"source_id": "target", "phot_g_mean_mag": 10.0}
     # TIC v8 Gaia DR2 G and DR3 Bronze G are measurements at the 2014-2016 and
     # 2014-2017 epochs.  They do not bracket TESS sector 65 in 2023 and cannot
     # bound a source that brightens afterwards, so even a supplied G bound is
-    # not accepted as an upper flux limit.
+    # not accepted as an upper flux limit when neither G nor G_RP is measured.
     gless = {
         "source_id": "gless",
         "phot_g_mean_mag": None,
         "phot_bp_mean_mag": 21.0353,
-        "phot_rp_mean_mag": 18.7181,
+        "phot_rp_mean_mag": None,
         "phot_g_mean_mag_upper_limit": 20.4565,
         "phot_g_mean_mag_upper_limit_reason": "tic-v8-gaia-dr2-g",
         "phot_g_mean_mag_upper_limit_source": "TIC v8 GAIAmag (Gaia DR2)",
     }
-    with pytest.raises(ApertureSceneError, match="gless \\(no measured G magnitude") as exc_info:
+    with pytest.raises(ApertureSceneError, match="gless \\(no measured G or G_RP magnitude") as exc_info:
         catalog_tess_magnitudes([target, gless])
     message = str(exc_info.value)
     assert "fewer than 10 valid G transits" in message
@@ -181,8 +182,14 @@ def test_catalog_tess_magnitudes_refuses_a_gless_source_whatever_catalog_epoch_i
     assert "2014-2016" in message
     assert "not an upper bound" in message
 
-    with pytest.raises(ApertureSceneError, match="target \\(target lacks a measured G"):
+    with pytest.raises(ApertureSceneError, match="target \\(target lacks measured G and G_RP magnitudes"):
         catalog_tess_magnitudes([{**target, "phot_g_mean_mag": None}, {"source_id": "ok", "phot_g_mean_mag": 12.0}])
+
+    rp_only = {**gless, "source_id": "rp-only", "phot_rp_mean_mag": 18.7181}
+    magnitudes = catalog_tess_magnitudes([target, rp_only])
+    assert magnitudes[0] == (9.57, "stassun2019-eq2-no-valid-color")
+    assert magnitudes[1][1] == GAIA_RP_TESS_RELATION
+    assert magnitudes[1][0] == pytest.approx(18.7181 + GAIA_RP_TESS_OFFSET_MAG, abs=1e-12)
 
     assert catalog_tess_magnitudes([target, {"source_id": "ok", "phot_g_mean_mag": 12.0}]) == [
         (9.57, "stassun2019-eq2-no-valid-color"),

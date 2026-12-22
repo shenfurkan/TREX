@@ -154,7 +154,7 @@ def unconverged_probability_mass(
     This direct sum over ``probs`` is an estimator-routing statistic, not a bound
     on true scenario evidence or FPP error: missed support may be arbitrarily
     underestimated. ``lnZ`` is dimensionless natural-log evidence and the ESS
-    values are effective draw counts. This statistic never grants claim eligibility.
+    values are effective draw counts. This statistic is a routing diagnostic only.
     """
     failing = degenerate_evidence_scenarios(lnZ, effective_sample_sizes)
     if not failing:
@@ -185,7 +185,7 @@ def compute_fpp_nfpp(
             sub-floor mass above the registered routing allowance returns
             ``degenerate_evidence`` and no FPP/NFPP. A smaller residual can retain
             conditional diagnostic estimates, not an evidence-error bound or a
-            C5 convergence certificate. No claim eligibility is granted here.
+            C5 convergence certificate.
         period_days: Observed transit period [days].  Supplying it applies the
             G21 Sect. 2.4.1 scenario prior to every scenario before
             normalization; omitting it reproduces the historical prior-free

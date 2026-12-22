@@ -21,8 +21,8 @@ from trex.foundation.errors import TrexEvidenceUnavailableError
 
 ## Import paths and compatibility identities
 
-`trex.target`, `trex.scene`, `trex.engine`, `trex.run` and `trex.example` are
-compatibility identities. They replace themselves in `sys.modules` with the
+`trex.target`, `trex.scene`, `trex.engine`, `trex.run`, `trex.example` and
+`trex.toi` are compatibility identities. They replace themselves in `sys.modules` with the
 corresponding `trex.app` module, so both paths reach the same module object and
 the same classes and functions. `trex.doctor` is a thin module that re-exports
 the supported doctor names from `trex.app.doctor`; it is not the same module
@@ -36,6 +36,7 @@ object, but the names are the same objects.
 | `trex.run` | `trex.app.run` | `python -m trex.run`; `load_input` is the command's internal loader |
 | `trex.doctor` | `trex.app.doctor` | `python -m trex.doctor`, `inspect_inputs`, `probe_mast`, `group_failures` |
 | `trex.example` | `trex.app.example` | `python -m trex.example`; `synthetic_inputs` is the example's internal scene builder |
+| `trex.toi` | `trex.app.toi` | `python -m trex.toi`, `run_toi`: a known TESS TOI from its TIC number |
 | `trex.app.aij_loader` | same | `read_aij_observation` imports AstroImageJ differential photometry |
 | `trex.app.observation_vetting` | same | `run_observation_vetting` fits scenarios jointly on native-time observations |
 | `trex.app.observation_io` | same | `export_observation_input` writes a version-2 joint observation directory |
@@ -376,8 +377,6 @@ and raises. `write_outputs` then writes `failure.json`, not a non-`ok`
 `summary.json`. Call `run_trex_vetting` directly when you need the raw
 `TrexResult` without the target wrapper.
 
-`star.claim_eligible` is a class attribute and is always `False`.
-
 ### `doctor`
 
 ```python
@@ -703,8 +702,6 @@ A dataclass with these fields:
 | `phase_wall_seconds` | dict | Wall time per phase; `None` for a phase that did not run |
 | `period_marginalization` | dict or absent | Period-evidence record, present only for a period-marginalized run |
 | `diagnostics` | list of `TrexDiagnostic` | Named checks |
-| `claim_eligible` | bool | Always `False` |
-| `claim_block_reason` | str | Why the result is not a claim |
 | `degenerate` | bool | Numerical degeneracy flag |
 
 Methods:
@@ -789,9 +786,8 @@ The returned dict contains `status`, `method`,
 `calibration_time_domain`, `cadence_source`, `period_days`, `epoch_btjd`,
 `duration_days`, `selection`, `event_windows`, `secondary_mask`,
 `event_phase_support`, `sector_combination`, `sectors`, `reference`,
-`inflation_reference`, `likelihood_scope`, `limitations`, `claim_eligible`
-(always `False`) and `native_uncertainty_factor` (the largest per-sector
-effective factor).
+`inflation_reference`, `likelihood_scope`, `limitations` and
+`native_uncertainty_factor` (the largest per-sector effective factor).
 
 `secondary_mask` is `"circular-half-phase-window"` or
 `"caller-declared-event-windows"`; `event_phase_support` distinguishes an assumed
@@ -856,6 +852,7 @@ a positive integer; booleans, fractions and text are refused.
 
 | Variable | Default | Effect |
 |---|---|---|
+| `TREX_MC_PRECISION` | `float32` | Model precision of the Monte Carlo and of its importance refinement: `float32` (orbit geometry, likelihood and evidence reductions stay float64) or the `float64` reference; any other value raises |
 | `TREX_NESTED_ESTIMATOR` | `dynesty` | Selects `dynesty` or the experimental `blackjax` nested estimator. Any other value raises `ValueError` before dispatch or completed-result reuse |
 | `TREX_BLACKJAX_PRECOND` | `eye` | Experimental BlackJAX slice directions: `eye` (fixed isotropic), `pilot` (one fixed pilot metric) or `split` (per-batch split-ensemble); any other value raises |
 | `TREX_BLACKJAX_BATCH_INIT` | `0` | `1` evaluates prior points in sequential-equivalent padded blocks; `0` keeps the sequential loop |
@@ -882,10 +879,9 @@ Runtime overrides read by `trex.runtime.hardware`:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `TREX_N_JOBS` | affinity-visible CPUs minus 2, floored at 1 | Worker-process count; must be a positive integer |
+| `TREX_N_JOBS` | every affinity-visible CPU | Worker-process count; must be a positive integer |
 | `TREX_GPU_MIN_MEMORY_BYTES` | `0` (no floor) | Minimum addressable device memory before a GPU is used |
-| `TREX_ACCELERATOR_LEASE_PATH` | host-keyed file in the system temporary directory | Location of the accelerator lease |
-| `TREX_ACCELERATOR_MAX_DEVICES` | all visible devices in the scope | Maximum devices one computation may lease; positive integer |
+| `TREX_ACCELERATOR_MAX_DEVICES` | all visible devices in the scope | Maximum accelerators one computation uses; positive integer. Devices are shared between concurrent computations and processes |
 
 Every `TREX_*` variable in these tables still accepts its retired `EXONYM_*`
 spelling for one release and reports a `FutureWarning` once per process; the
@@ -947,7 +943,30 @@ software demonstration, not a scientific result. It exits `0` when the result
 status is `ok`, `3` when the demonstration ran but its status is not `ok`, and
 `1` on an execution failure.
 
-All three commands also accept the logging wrapper's `--log-dir DIR` or
+### `python -m trex.toi`
+
+```text
+python -m trex.toi TIC DIRECTORY [--toi 181.01] [--draws N] [--seed S] [--prepare]
+```
+
+Runs every TOI of the star (or only `--toi`) from its TIC number:
+NASA Exoplanet Archive TOI ephemeris, duration and depth with their published
+uncertainties; every SPOC 2-minute PDCSAP sector, its slow trend divided out
+(Savitzky-Golay, window max(3 T14, 1 d), every TOI transit and this TOI's
+half-phase window masked); the other TOIs' transits removed;
+`calibrate_trex_noise` on the native cadences; whole-orbit phase bins;
+`target.from_tic`; `calc_probs` at `--draws` (default 1,000,000). TOIs without
+a published period are not run. A warning is logged when the catalogue
+mid-transit uncertainty at the farthest observed transit exceeds 0.1 T14, since
+the fold then smears ingress and egress. A rerun into the same directory reuses
+its retained TOI table (`toi_table.json`), light curves and scene. `--prepare`
+stops before `calc_probs`, so a host without a GPU can acquire everything and a
+GPU host can compute the probabilities later from the same directory. In Python,
+`run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False)`
+returns `{toi: target}`. A deferred TOI keeps its target with `failure_record`
+set and `result/failure.json` written; a numerical failure raises.
+
+All four commands also accept the logging wrapper's `--log-dir DIR` or
 `--no-log-file` option; these control per-process logs, not the calculation.
 
 ## Next

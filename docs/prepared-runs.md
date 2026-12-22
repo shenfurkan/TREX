@@ -31,7 +31,7 @@ deferral is reported on standard error and leaves `failure.json`, not a
 successful probability. A non-`ok` `TrexResult` from `run_trex_vetting` has no
 probability table; the target API records it as a failure and the command does
 not serialize it as a summary. A completed result is not a validation or
-confirmation; every result carries `claim_eligible: false`.
+confirmation.
 
 The engine also reads these environment variables:
 
@@ -340,8 +340,7 @@ uncaught exception.
 
 The distinction matters for unattended callers:
 
-- `0` is a completed calculation, not a validated planet. `claim_eligible` is
-  always `false`.
+- `0` is a completed calculation, not a validated planet.
 - `1` is a real execution or publication failure. The original traceback is
   printed; a `failure.json` may exist, but is not guaranteed when publication
   itself failed.

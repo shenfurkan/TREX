@@ -9,9 +9,8 @@ the linked pages carry the detail.
 ### Can TREX validate or confirm a planet?
 
 No. TREX reports probabilities conditional on its inputs, modelled scenarios and
-priors. It cannot rule out explanations it does not model. Its `claim_eligible`
-field is always `false`. Other observations and independent scientific
-assessment are needed for any planet claim.
+priors. It cannot rule out explanations it does not model. Other observations
+and independent scientific assessment are needed for any planet claim.
 
 ### Is a small FPP a detection?
 
@@ -32,6 +31,15 @@ Because a probability needs a denominator. The scenario framework of Giacalone
 et al. (2021) defines the explanations being compared. An explanation outside
 the list receives no probability mass. That is a limitation, not a statement
 that the explanation is impossible. [Scenarios](scenarios.md).
+
+### Does TREX restrict planets to 20 Earth radii?
+
+No. TREX uses the G21 broken power law over 0.5–20 R_earth and continues its
+upper segment to 30 R_earth with an exponential taper calibrated to the 0.455%
+of confirmed transiting planets above 20 R_earth in the NASA Exoplanet Archive
+(22 of 4,832 with measured radii, 2026-12-21). The extension is a TREX modeling
+choice beyond the G21 fitted range; see
+[How TREX works](how-trex-works.md#2-what-one-draw-contains).
 
 ### Does TREX search for transits?
 
@@ -308,11 +316,6 @@ failure stays visible. A `"-inf"` evidence means the scenario contributed zero
 weight: no sampled draw had finite likelihood, or the scenario was excluded as
 physically impossible or unavailable. It is not a small computed probability;
 read the scenario's status and reason.
-
-### What does `claim_eligible: false` mean?
-
-TREX does not issue planet claims. The field is always false by design. A
-threshold pass in the diagnostics is a display convention, not a claim.
 
 ## Troubleshooting by message
 

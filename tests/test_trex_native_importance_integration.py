@@ -64,7 +64,7 @@ def refinement_profile(tmp_path, request, record_property):
                "selected_file_sha256": files, "kit": kit, "calls": [],
                "snapshot_scope": "Selected imported source/test/fixture hashes; full kit, environment and resource verification belongs to the test runner",
                "timing_scope": "Single whole call including proposal/density, pilot/compilation, transfers and reduction; not cold/warm decomposition or a speedup measurement",
-               "claim_eligible": False, "evidence_calibrated": False}
+               "evidence_calibrated": False}
     path = tmp_path / ("native_importance_" + hashlib.sha256(request.node.nodeid.encode()).hexdigest()[:16] + ".json")
 
     def save():

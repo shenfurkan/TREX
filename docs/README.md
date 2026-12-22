@@ -49,8 +49,7 @@ part of it that comes from resolved neighbours.
 
 The output is conditional on the light curve, the stellar scene, the population
 models, the priors and the scenario list you supply. It is not a statement that
-a planet exists. TREX does not validate or confirm planets, and its
-`claim_eligible` field is always `false` by design.
+a planet exists. TREX does not validate or confirm planets.
 
 ## Scope and standalone boundary
 
@@ -257,7 +256,7 @@ limits. State:
   (`N = 1,000,000` for production), `nsamples` and seed;
 - FPP, NFPP, the per-scenario probabilities and the ESS/refinement diagnostics;
 - which scenarios dominate and which are unavailable, with their reasons;
-- the conditional nature of the result and the `claim_eligible: false` field.
+- the conditional nature of the result.
 
 Do not describe a small FPP as a detection, validation or confirmation. A
 deferral is a statement about convergence, not a probability of zero.

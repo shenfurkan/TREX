@@ -190,25 +190,33 @@ def test_missing_background_mask_follows_g21_like_an_all_unresolved_mask():
         assert fits_absent[index]["status"] != "unavailable", fits_absent[index]
 
 
+_RADIUS_MAX = 30.0
+_RADIUS_TAIL_SCALE = 0.5407078754158212
+
+
 def _radius_density(radius, middle_slope):
-    """Continuous G21 Eqs. 10–11 density, before normalization [Earth radii]."""
+    """Continuous G21 Eqs. 10–11 density with TREX's tapered upper tail [Earth radii]."""
     if radius <= 3.0:
         return 1.0
     if radius <= 6.0:
         return (radius / 3.0) ** middle_slope
-    return (6.0 / 3.0) ** middle_slope * (radius / 6.0) ** -0.5
+    if radius <= 20.0:
+        return (6.0 / 3.0) ** middle_slope * (radius / 6.0) ** -0.5
+    return ((6.0 / 3.0) ** middle_slope * (radius / 6.0) ** -0.5
+            * np.exp(-(radius - 20.0) / _RADIUS_TAIL_SCALE))
 
 
 def _radius_cdf_by_quadrature(radius, middle_slope):
     if radius <= 0.5:
         return 0.0
-    if radius >= 20.0:
+    if radius >= _RADIUS_MAX:
         return 1.0
 
     def integral(upper):
-        return quad(_radius_density, 0.5, upper, args=(middle_slope,), points=[3.0, 6.0])[0]
+        points = [point for point in (3.0, 6.0, 20.0) if 0.5 < point < upper]
+        return quad(_radius_density, 0.5, upper, args=(middle_slope,), points=points)[0]
 
-    return integral(radius) / integral(20.0)
+    return integral(radius) / integral(_RADIUS_MAX)
 
 
 def _solar_twin_mass_by_quadrature():
@@ -254,14 +262,16 @@ def test_numpy_and_jax_radius_transforms_match_integrated_support(mass, middle_s
     from trex.accelerators import _jax_models as models
     from trex.evidence._jax_unit_integrand import _planet_radius_quantile
 
-    radii = np.array([0.5, 2.0, 3.0, 4.2, 6.0, 10.0, 19.9])
-    quantiles = ((radii - 0.5) / 19.5 if flat else
+    radii = np.array([0.5, 2.0, 3.0, 4.2, 6.0, 10.0, 19.9, 20.0, 20.75, 22.0])
+    quantiles = ((radii - 0.5) / (_RADIUS_MAX - 0.5) if flat else
                  np.array([_radius_cdf_by_quadrature(radius, middle_slope) for radius in radii]))
     np.testing.assert_allclose(priors.sample_rp(quantiles, mass, flat), radii, rtol=2e-12, atol=1e-14)
     with models.jax.default_device(models.jax.devices("cpu")[0]):
         native = models.jax.jit(_planet_radius_quantile, static_argnums=2)
         np.testing.assert_allclose(native(quantiles, mass > 0.63, flat), radii, rtol=2e-12, atol=1e-14)
-    assert float(priors.sample_rp(1.0, mass, flat)) == 20.0, "upper endpoint must be 20 Earth radii"
+    assert float(priors.sample_rp(1.0, mass, flat)) == _RADIUS_MAX, "upper endpoint must be 30 Earth radii"
+    if not flat and mass > 0.63:
+        assert 1.0 - float(priors.radius_quantile(20.0, mass)) == pytest.approx(22.0 / 4832.0, rel=1e-11)
 
 
 @pytest.mark.parametrize("occurrence", [0.1, 1.0, priors.G21_FGKM_OCCURRENCE_ODDS_LOW, 30.0])

@@ -62,7 +62,6 @@ def test_complete_eb_integrand_matches_scalar_reference(mass, period, boxed):
     finite = np.isfinite(expected)
     assert finite.any(), "the fixture must exercise supported EB draws"
     np.testing.assert_allclose(np.asarray(result.log_integrand)[finite], expected[finite], rtol=1e-4, atol=1e-10)
-    assert native.claim_eligible is False
     program = str(models.jax.make_jaxpr(models.jax.vmap(native.evaluate))(points))
     assert "pure_callback" not in program and "io_callback" not in program
 

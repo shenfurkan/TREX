@@ -5,10 +5,12 @@ from functools import partial
 from typing import Any, Dict, Mapping, Optional, Tuple
 import numpy as np
 from trex.foundation._numerics import phase_bin_widths
-from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC
+from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC, Msun, Rsun
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
 from trex.models.flux_calibration import renorm_flux_to_host
+from trex.models.orbital_mechanics import semi_major_axis_cgs
+from trex.populations._parameters import MOE2017_Q_TWIN_THRESHOLD
 from trex.populations.companion_priors import companion_population_frequency
 from trex.populations.priors import (
     PERIOD_PRIOR_MAX_DAYS,
@@ -16,7 +18,12 @@ from trex.populations.priors import (
     scenario_period_log_prior,
 )
 from trex.runtime.progress import emit_progress
-from trex.stellar.stellar_relations import stellar_relations
+from trex.stellar.stellar_relations import (
+    STELLAR_RELATIONS_MASS_MAX_SOLAR,
+    STELLAR_RELATIONS_MASS_MIN_SOLAR,
+    stellar_radii_in_domain,
+    stellar_relations,
+)
 from trex.evidence.joint_observations import require_joint_stellar_light
 from trex.evidence.mc_population import _host_grid_coefficients
 from trex.evidence import mc_scenario
@@ -153,6 +160,28 @@ def _unevaluated_scenario_record(index, scenario, diagnostic_key, source_id, nei
         "mc_ln_evidence": -math.inf,
         "ln_evidence": -math.inf,
     }
+
+
+def _orbit_inside_host(mass_msun, radius_rsun, period_days, is_EB, use_2xP):
+    """Why no orbit of this period fits outside a host of known mass and radius, else ``None``.
+
+    The likelihood admits only detached orbits, ``a (1 - e) >= R_host + R_occultor``. That is
+    loosest for a circular orbit, the smallest occultor of the branch (a point, or the smallest
+    near-twin at twice the period) and, for an eclipsing binary, the heaviest companion of the
+    mass-ratio prior (q = 1). Bodies that overlap even there leave the scenario no support,
+    which sampling alone could only fail to find.
+    """
+    orbit_days = period_days * (2.0 if use_2xP else 1.0)
+    a_rs = semi_major_axis_cgs(orbit_days, mass_msun * (2.0 if is_EB else 1.0) * Msun) / (radius_rsun * Rsun)
+    smallest = 0.0
+    twin_masses = mass_msun * np.linspace(MOE2017_Q_TWIN_THRESHOLD, 1.0, 51)
+    # A twin outside the radius relation stays a point, the loosest bound.
+    if use_2xP and twin_masses[0] >= STELLAR_RELATIONS_MASS_MIN_SOLAR and twin_masses[-1] <= STELLAR_RELATIONS_MASS_MAX_SOLAR:
+        smallest = float(np.min(stellar_radii_in_domain(twin_masses))) / radius_rsun
+    if not a_rs < 1.0 + smallest:
+        return None
+    return ("a {0:.4g} d orbit does not fit outside the host star: a/R <= {1:.3g} for M = {2:.3g} Msun, "
+            "R = {3:.3g} Rsun").format(orbit_days, a_rs, mass_msun, radius_rsun)
 
 
 class _NeighborLdcEvents:
@@ -711,6 +740,16 @@ def calc_target_evidences(
                     )
                     representative_fit_out[idx]["reason"] = prior_unsupported[idx]
                 continue
+            enclosed = (None if host_is_secondary or target_distribution is not None
+                        else _orbit_inside_host(M_s_Msun, R_s_Rsun, period_days, is_eb, x2p))
+            if enclosed is not None:
+                if representative_fit_out is not None:
+                    representative_fit_out[idx] = _unevaluated_scenario_record(
+                        idx, scenario_name, scenario_name, target_id_str, None,
+                        "host-excluded", is_pl, is_eb, x2p, host_is_secondary, period_days,
+                    )
+                    representative_fit_out[idx]["reason"] = enclosed
+                continue
             if restore(idx):
                 continue
             check_deadline()
@@ -890,6 +929,18 @@ def calc_target_evidences(
                                 is_pl, is_eb, x2p, False, period_days,
                             )
                             representative_fit_out[si]["reason"] = prior_unsupported[si]
+                        continue
+                    enclosed = (None if "stellar_parameter_distribution" in host
+                                else _orbit_inside_host(host["M_s"], host["R_s"], period_days, is_eb, x2p))
+                    if enclosed is not None:
+                        if representative_fit_out is not None:
+                            representative_fit_out[si] = _unevaluated_scenario_record(
+                                si, NEIGHBOR_SCENARIO_NAMES[local],
+                                _SCENARIO_NAMES.get(si, "N{0}".format(si)),
+                                neighbor_source_id, ni, "host-excluded",
+                                is_pl, is_eb, x2p, False, period_days,
+                            )
+                            representative_fit_out[si]["reason"] = enclosed
                         continue
                     if restore(si):
                         continue

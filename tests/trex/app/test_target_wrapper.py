@@ -87,7 +87,6 @@ def test_public_method_parameter_contract():
 def test_table_mutations_preserve_source_coordinate_alignment(transport):
     obj = module.target(100001, np.array([1, 2]))
     assert list(obj.stars.columns) == list(module.STARS_COLUMNS)
-    assert obj.claim_eligible is False
     saved = [pixels[2].copy() for pixels in obj.pix_coords]
     with pytest.raises(ValueError, match="target"):
         obj.remove_star(100001)

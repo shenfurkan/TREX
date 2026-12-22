@@ -633,7 +633,7 @@ def test_execution_failure_retains_the_target_record_and_reraises_the_original(t
     failure = RuntimeError("supported likelihood failed")
 
     def calc(bound, *args, **kwargs):
-        bound.failure_record = {"claim_eligible": False, "error_type": "RuntimeError",
+        bound.failure_record = {"error_type": "RuntimeError",
                                 "reason": str(failure), "diagnostics": {"scenario": "TP"}}
         raise failure
 
@@ -652,7 +652,7 @@ def test_calculation_input_refusal_returns_two_with_its_record(tmp_path, monkeyp
     error = ValueError("sigma must be positive")
 
     def calc(bound, *args, **kwargs):
-        bound.failure_record = {"claim_eligible": False, "error_type": "ValueError",
+        bound.failure_record = {"error_type": "ValueError",
                                 "reason": str(error),
                                 "operational_diagnosis": failure_diagnosis(error, stage="target-api")}
         raise error
@@ -697,7 +697,7 @@ def test_scientific_deferral_returns_three_without_probabilities(tmp_path, monke
     error = TrexEvidenceUnavailableError("no capable host", {"input_requirements": [{"source_id": "100002"}]})
 
     def calc(bound, *args, **kwargs):
-        bound.failure_record = {"claim_eligible": False, "error_type": type(error).__name__,
+        bound.failure_record = {"error_type": type(error).__name__,
                                 "reason": str(error), "diagnostics": dict(error.diagnostics),
                                 "operational_diagnosis": failure_diagnosis(error, stage="target-api")}
         raise error
@@ -762,7 +762,7 @@ def test_recorded_numerical_failure_is_an_execution_failure_not_a_deferral(tmp_p
     error = TrexEvidenceUnavailableError("numerical failure", {"numerical_failures": {"TP": 1}})
 
     def calc(bound, *args, **kwargs):
-        bound.failure_record = {"claim_eligible": False, "error_type": type(error).__name__,
+        bound.failure_record = {"error_type": type(error).__name__,
                                 "reason": str(error), "diagnostics": dict(error.diagnostics),
                                 "operational_diagnosis": failure_diagnosis(error, stage="target-api")}
         raise error

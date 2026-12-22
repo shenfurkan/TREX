@@ -50,7 +50,7 @@ def main():
     # Physical validity at the public result boundary; this is not calibration.
     assert math.isfinite(obj.FPP) and 0.0 <= obj.FPP <= 1.0
     assert math.isfinite(obj.NFPP) and 0.0 <= obj.NFPP <= 1.0
-    assert obj.trex_result.claim_eligible is False and obj.trex_result.status == "ok"
+    assert obj.trex_result.status == "ok" and obj.FPP is not None
     results = Path(sys.argv[1]).parent / "standalone-results"
     obj.write_outputs(results)
     summary = json.loads((results / "summary.json").read_text())
@@ -68,7 +68,7 @@ def main():
         "trex_module": trex.__file__, "engine_module": run_trex_vetting.__module__,
         "python_executable": sys.executable, "exonym_installed": False,
         "scenario_rows": len(obj.probs), "n_draws_test_only": 4096,
-        "status": obj.trex_result.status, "claim_eligible": False,
+        "status": obj.trex_result.status,
     }))
 
 

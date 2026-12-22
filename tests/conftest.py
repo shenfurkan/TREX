@@ -55,6 +55,32 @@ def _trex_recovery_directory(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture
+def model_precision(monkeypatch, request):
+    """Run at the named Monte Carlo precision (float64 unless parametrized).
+
+    Compiled kernels hold traces of either precision, so they are dropped around the test.
+    """
+    precision = getattr(request, "param", "float64")
+    from trex.accelerators import _jax_batch, _jax_models as models, _kepler_culling
+
+    def clear_compiled():
+        models.jax.clear_caches()
+        _jax_batch._COMPILED_CACHE.clear()
+        _kepler_culling._WINDOWED_EXECUTABLES.clear()
+
+    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", precision)
+    monkeypatch.setattr(models, "_MODEL_COMPUTE_DTYPE", models.jnp.float32 if precision == "float32" else None)
+    clear_compiled()
+    yield precision
+    clear_compiled()
+
+
+@pytest.fixture
+def float64_model(model_precision):
+    """The float64 reference, for a test that compares to float64 rounding."""
+
+
+@pytest.fixture
 def field_extinction():
     """The synthetic dust-map record a TRILEGAL test submits as extinction_infty."""
     return {"status": "available", "map": "sfd98-ebv", "map_file": "trilegal_field_extinction.fits",

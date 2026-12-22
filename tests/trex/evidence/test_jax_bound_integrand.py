@@ -56,7 +56,6 @@ def test_complete_bound_population_integrand_matches_scalar(kind, hosted, measur
     assert finite.any()
     np.testing.assert_allclose(np.asarray(evaluated.log_integrand)[finite], expected[finite], rtol=1e-4, atol=1e-10)
     np.testing.assert_allclose(transformed, parameters, rtol=1e-12, atol=1e-14)
-    assert native.claim_eligible is False
     program = str(models.jax.make_jaxpr(models.jax.vmap(native.evaluate))(points))
     assert "pure_callback" not in program and "io_callback" not in program
 

@@ -97,7 +97,7 @@ def test_gaussian_stopping_mixing_and_live_count_decomposition(seed, tmp_path, r
             _retain(f"seed{seed}_live{live}_inner{inner}_tol{tolerance}", row, record_property, tmp_path)
             assert result.stop_reason == "evidence-tolerance"
             assert result.n_likelihood_calls <= 2_000_000
-            assert result.claim_eligible is result.evidence_calibrated is False
+            assert result.evidence_calibrated is False
         _retain(f"seed{seed}", {"role": "development; not independent calibration", "runs": rows},
                 record_property, tmp_path)
 

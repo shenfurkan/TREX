@@ -200,7 +200,6 @@ def calibrate_trex_noise(
             "assumes OOT stationarity and independent transit events; "
             "eccentric secondaries are excluded only when their phase and duration are declared"
         ),
-        "claim_eligible": False,
     }
     for sector in np.unique(sector_values):
         selection = sector_values == sector
