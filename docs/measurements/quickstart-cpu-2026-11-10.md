@@ -22,12 +22,12 @@ earlier work; 18,312 s is the reported wall time. The run emitted nearest-grid
 warnings for host limb-darkening requests outside the TRICERATOPS TESS grid;
 the per-draw provenance is retained in the vetting artifact.
 
-An earlier full-budget run of the synthetic case on a Kaggle T4 GPU host
+An earlier full-budget run of the synthetic case on a T4 GPU host
 reported 2,273 s, FPP 1.0819255685792538e-05 and NFPP 3.421259293268131e-10.
 The two records are different code snapshots and are not a controlled speed
 benchmark. Their FPPs differ by 9.0e-17 absolute (8.3e-12 relative).
 
 This record does not establish a real-target result. The synthetic scene and
-light curve are invented, and the CPU timing is one Kaggle host. The earlier
+light curve are invented, and the CPU timing is one host. The earlier
 paused CPU run is retained in
 [quickstart-cpu-2026-11-09.md](quickstart-cpu-2026-11-09.md) as history.
