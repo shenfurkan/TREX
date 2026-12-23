@@ -1,15 +1,17 @@
 # Python API
 
-This page lists the supported import paths and the exact call signatures,
-defaults, units, return values and errors of the public TREX interface. Field
-rules behind the parameters are in [Inputs](inputs.md), and the files a run
-writes are in [Outputs](outputs.md).
+For a developer or advanced user calling TREX from Python or the command line:
+this page lists the supported import paths and the exact call signatures,
+defaults, units, return values, errors and environment variables of the public
+interface. Field rules behind the parameters are in [Inputs](inputs.md), and
+the files a run writes are in [Outputs](outputs.md).
 
 The code blocks on this page are source-level examples of the API shape. They
 were not executed to produce this page, and no output, probability or timing
 shown here is a measured result.
 
-Importing `trex` performs no device or network work.
+Importing `trex` performs no device or network work. The supported top-level
+attribute is `__version__`.
 
 ```python
 from trex.target import target
@@ -294,7 +296,7 @@ the bound native exposure and must match it.
 star.calc_probs(
     time, flux_0, flux_err_0, P_orb,
     contrast_curve_file=None, filt="TESS", N=1_000_000,
-    parallel=False, drop_scenario=[], verbose=1, flatpriors=False,
+    parallel=True, drop_scenario=[], verbose=1, flatpriors=False,
     exptime=0.00139, nsamples=20, molusc_file=None,
     escalation_checkpoint_directory=None, escalation_state_in=None,
     escalation_state_out=None, escalation_deadline_monotonic=None,
@@ -853,7 +855,7 @@ a positive integer; booleans, fractions and text are refused.
 | Variable | Default | Effect |
 |---|---|---|
 | `TREX_MC_PRECISION` | `float32` | Model precision of the Monte Carlo and of its importance refinement: `float32` (orbit geometry, likelihood and evidence reductions stay float64) or the `float64` reference; any other value raises |
-| `TREX_NESTED_ESTIMATOR` | `dynesty` | Selects `dynesty` or the experimental `blackjax` nested estimator. Any other value raises `ValueError` before dispatch or completed-result reuse |
+| `TREX_NESTED_ESTIMATOR` | unset | Selects the `dynesty` or `blackjax` nested estimator. Unset tries BlackJAX first on a GPU, with dynesty as the fallback, and uses dynesty on a CPU. Any other value raises `ValueError` before dispatch or completed-result reuse |
 | `TREX_BLACKJAX_PRECOND` | `eye` | Experimental BlackJAX slice directions: `eye` (fixed isotropic), `pilot` (one fixed pilot metric) or `split` (per-batch split-ensemble); any other value raises |
 | `TREX_BLACKJAX_BATCH_INIT` | `0` | `1` evaluates prior points in sequential-equivalent padded blocks; `0` keeps the sequential loop |
 | `TREX_BLACKJAX_W_MARCH` | `0` | `4` or `8` enable batched speculative stepping-out probes; `0` disables them |
@@ -862,7 +864,8 @@ a positive integer; booleans, fractions and text are refused.
 | `TREX_ESCALATION_WALL_SECONDS` | `32400` (540 minutes) | Operational refinement wall budget in seconds, parsed as a positive finite number; the engine never uses more than 540 minutes |
 | `TREX_ESCALATION_DEADLINE_MONOTONIC` | none | Host monotonic deadline read by `python -m trex.run`; must be finite when set |
 
-Unset or default values select the assessed route: `dynesty`, fixed-isotropic
+Unset or default values select the assessed route: BlackJAX first on a GPU and
+`dynesty` otherwise, fixed-isotropic
 BlackJAX slice directions, sequential (unbatched) initialization, zero
 speculative expansions and the `kernel-mixture` proposal for nested-ensemble
 importance refinement. Every other accepted value of these inference controls is
@@ -882,6 +885,7 @@ Runtime overrides read by `trex.runtime.hardware`:
 | `TREX_N_JOBS` | every affinity-visible CPU | Worker-process count; must be a positive integer |
 | `TREX_GPU_MIN_MEMORY_BYTES` | `0` (no floor) | Minimum addressable device memory before a GPU is used |
 | `TREX_ACCELERATOR_MAX_DEVICES` | all visible devices in the scope | Maximum accelerators one computation uses; positive integer. Devices are shared between concurrent computations and processes |
+| `TREX_JAX_BATCH_MEMORY_BYTES` | measured device/allocator headroom | Fixed working-set budget in bytes for one accelerator draw batch; must be a positive integer. A malformed value raises instead of falling back |
 
 Every `TREX_*` variable in these tables still accepts its retired `EXONYM_*`
 spelling for one release and reports a `FutureWarning` once per process; the
@@ -918,10 +922,14 @@ See [Prepared runs](prepared-runs.md) for both input formats and resume rules.
 
 ```text
 python -m trex.doctor [INPUT_DIRECTORY]
-    [--mast-tic TIC] [--timeout SECONDS] [--failure PATH ...]
+    [--mast-tic TIC] [--catalog-cone RA DEC [--radius ARCSEC] [--catalog-output PATH]]
+    [--timeout SECONDS] [--failure PATH ...]
 ```
 
-At least one of `INPUT_DIRECTORY`, `--mast-tic` or `--failure` is required.
+At least one of `INPUT_DIRECTORY`, `--mast-tic`, `--catalog-cone` or `--failure`
+is required. `--catalog-cone` queries the catalogues at ICRS coordinates in
+decimal degrees within `--radius` (default 60, at most 300 arcsec);
+`--catalog-output` also writes that coverage report to a file.
 `INPUT_DIRECTORY` runs the engine's pre-draw admission through `target.doctor`.
 `--mast-tic` performs one bounded MAST metadata query on the current host;
 `--timeout` is a positive wall-clock limit in seconds, at most 60, default
@@ -946,7 +954,7 @@ status is `ok`, `3` when the demonstration ran but its status is not `ok`, and
 ### `python -m trex.toi`
 
 ```text
-python -m trex.toi TIC DIRECTORY [--toi 181.01] [--draws N] [--seed S] [--prepare]
+python -m trex.toi TIC DIRECTORY [--toi 5960.01] [--draws N] [--seed S] [--prepare]
 ```
 
 Runs every TOI of the star (or only `--toi`) from its TIC number:
@@ -956,15 +964,20 @@ uncertainties; every SPOC 2-minute PDCSAP sector, its slow trend divided out
 half-phase window masked); the other TOIs' transits removed;
 `calibrate_trex_noise` on the native cadences; whole-orbit phase bins;
 `target.from_tic`; `calc_probs` at `--draws` (default 1,000,000). TOIs without
-a published period are not run. A warning is logged when the catalogue
-mid-transit uncertainty at the farthest observed transit exceeds 0.1 T14, since
-the fold then smears ingress and egress. A rerun into the same directory reuses
-its retained TOI table (`toi_table.json`), light curves and scene. `--prepare`
+a published period are not run. A sector whose catalogue mid-transit uncertainty
+exceeds half of T14 is left out and named in `inputs.json`
+(`unplaced_sector_timing_uncertainty_days`); a TOI with no sector left is refused with
+that reason instead of a probability. Between 0.1 and 0.5 T14 a warning is logged,
+since the fold then smears ingress and egress. A rerun into the same directory reuses
+its retained TOI table (`toi_table.json`), light curves and scene without a new
+archive query. `--prepare`
 stops before `calc_probs`, so a host without a GPU can acquire everything and a
 GPU host can compute the probabilities later from the same directory. In Python,
 `run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False)`
 returns `{toi: target}`. A deferred TOI keeps its target with `failure_record`
-set and `result/failure.json` written; a numerical failure raises.
+set and `result/failure.json` written; a numerical failure raises. The command
+exits `0` when every TOI has a result with status `ok`, `3` when one was deferred
+or has another status, `1` on a failure and `130` when interrupted.
 
 All four commands also accept the logging wrapper's `--log-dir DIR` or
 `--no-log-file` option; these control per-process logs, not the calculation.

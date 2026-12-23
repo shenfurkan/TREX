@@ -1,7 +1,8 @@
 # Concepts: what TREX calculates
 
-This page defines the astronomy, the probability arithmetic and the diagnostics
-TREX reports, in the order they appear in a run. Each term also appears in the
+For a reader new to false-positive vetting: this page defines the astronomy,
+the probability arithmetic and the diagnostics TREX reports, in the order they
+appear in a run. Each term also appears in the
 [glossary](glossary.md).
 
 If you want the implementation details behind these definitions, read
@@ -19,17 +20,20 @@ TRICERATOPS+ benchmark has been run. In one comparison on two targets
 (LHS 3844 b and TOI-1333.01), shared prepared inputs, seed 1729 and 1,000,000
 initial draws per scenario, TREX's isolated target-planet effective sample
 size was 17.7 and 16.5 times that of parallel TRICERATOPS 1.1.0; this is one
-scenario on two targets, not a speed measurement at matched accuracy. Batched
-likelihood evaluation can run on NVIDIA GPUs through JAX when the cuda12 extra
-is installed and a compatible GPU is visible; CPU is the default. See the
-[research note](../paper/rnaas/main.pdf).
+scenario on two targets, not a speed measurement at matched accuracy.
+Batched likelihood evaluation runs on NVIDIA GPUs by default and on the CPU
+otherwise; a no-CUDA install of the same package uses `requirements-nocuda.txt`
+and `pip install --no-deps trex`. On CPU, 1,000,000 draws per scenario take
+hours. See the [differences page](differences-from-triceratops.md).
 
 ## 1. Transits, candidates and false positives
 
 A **light curve** is a series of brightness measurements of a star over time.
 The folded route expects a **phase-folded** light curve: the measurements
 stacked on the candidate period so that every orbit overlaps, with time
-measured in days from the midpoint of the transit. The out-of-transit flux is
+measured in days from the midpoint of the transit. Folding on twice the period
+keeps odd and even transits apart, which is what separates a planet from a pair
+of similar stars with twice the period. The out-of-transit flux is
 normalized to about 1. The joint-observation route keeps native-time
 observations for one or more bands; see [Prepared runs](prepared-runs.md).
 
@@ -100,8 +104,8 @@ surroundings. TREX uses the inventory of Giacalone et al. (2021), *AJ* 161, 24,
 | Background star as host | `BEB`, `BEBx2P` | background star | target dilutes; the secondary also eclipses |
 | Resolved neighbour as host | `NTP`, `NEB`, `NEBx2P` | that neighbour | the rest of the aperture dilutes |
 
-`x2P` means the pair's true period is twice the observed signal period, so only
-one of its two eclipses appears in the folded signal. It applies to every binary
+`x2P` means the pair's true period is twice the observed signal period, so its
+two eclipses take turns as the odd and even transits. It applies to every binary
 family: `EBx2P`, `PEBx2P`, `SEBx2P`, `DEBx2P`, `BEBx2P` and `NEBx2P`.
 
 The 15 target scenarios are three target-only scenarios, six with an unresolved
@@ -367,5 +371,3 @@ Three conventions cause avoidable mistakes:
 - [Background population](background-population.md): the TRILEGAL stars behind
   the `D*` and `B*` scenarios.
 - [Glossary](glossary.md): every term in one place.
-- [Research note](../paper/rnaas/main.pdf): the two-target effective sample
-  size comparison and its qualifications.

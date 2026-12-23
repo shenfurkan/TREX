@@ -1,13 +1,13 @@
 # Inputs and units
 
-This page lists what you have to supply: either a phase-folded light curve or
-native-time joint observations, the measured transit parameters, the
-per-sector weights or per-dataset shares, the scene (calibrated target, resolved
-neighbours, aperture flux shares and background population), the passbands, the
-contrast curve and the TRILEGAL file, with their units, accepted values and the
-validation TREX applies. It is a reference; the [tutorial](tutorial.md) shows
-the folded calls in order and [From a scene](from-scene.md) shows how to build a
-scene by hand.
+For a user preparing inputs: this page lists what you have to supply,
+either a phase-folded light curve or native-time joint observations, the
+measured transit parameters, the per-sector weights or per-dataset shares, the
+scene (calibrated target, resolved neighbours, aperture flux shares and
+background population), the passbands, the contrast curve and the TRILEGAL
+file, with their units, accepted values and the validation TREX applies. It is
+a reference; the [tutorial](tutorial.md) shows the folded calls in order and
+[From a scene](from-scene.md) shows how to build a scene by hand.
 
 TREX never replaces a missing measurement with a default. The run either
 refuses the input or records the affected scenarios as unavailable with the
@@ -50,17 +50,24 @@ them explicitly.
 ### Time
 
 `time` is phase-relative: days measured from the transit midpoint, with the
-conjunction at zero. A typical fold is
+conjunction at zero. Fold on twice the period, so that odd and even transits
+stay apart, the odd ones at zero and the even ones at `period_days`:
 
 ```python
-phase = ((time_btjd - epoch_btjd + 0.5 * period_days) % period_days) - 0.5 * period_days
+phase = ((time_btjd - epoch_btjd + 0.5 * period_days) % (2 * period_days)) - 0.5 * period_days
 ```
+
+A curve folded on one period also works. It stacks odd and even transits, so
+TREX compares each binary of twice the period with the average of its two
+eclipses, and a pair with unequal or unevenly spaced eclipses can keep FPP
+higher than the data allow. TREX tells the two apart by the time span: more
+than one period means the transits are separate.
 
 TREX does not test that the array is folded, centred, sorted, unique or limited
 to a transit window, and it applies no outlier rejection: every point you pass
 enters every scenario's likelihood. An absolute BTJD or BJD array is accepted
 and used as if those numbers were phase offsets, so a run can finish with a
-meaningless likelihood. Fold first and confirm that the dip sits at zero.
+meaningless likelihood. Fold first and confirm that a dip sits at zero.
 
 BJD and BTJD are offsets on the same physical timescale: `BTJD = BJD − 2457000`,
 both counting in TDB. The offset changes no rate and cancels in a phase
@@ -117,9 +124,9 @@ the target distribution or the prior.
 pre-draw admission checks only that `depth_ppm` is finite and positive.
 
 The scenario period prior is a broken power law normalized over 0.1–50 d and
-evaluated at the applied model period (`P` or `2P`). A period outside that range
-is not refused; the prior is clamped to the nearest edge bin, so such a signal is
-modelled with the edge-bin prior rather than with a prior centred on its period.
+evaluated at the applied model period (`P` or `2P`; the binaries at `2P` use the
+law continued to 100 d). An observed period above 50.05 d has no prior for some
+scenarios: the result is `prior-unsupported`, without an FPP or NFPP.
 See [Scenarios](scenarios.md).
 
 ### Exposure and bin width
@@ -343,10 +350,10 @@ the eclipsing and companion-hosted scenarios; solar is not substituted.
 
 The remaining constructor fields are the contrast arrays and their provenance
 (section 4), `unresolved_resolution_limit_arcsec`, the background population
-(below), `metallicity_provenance`, and two diagnostic records:
-`localization_evidence` and `neighbor_parameter_evaluations`. The diagnostics are
-retained for reporting only; the centroid record does not reweight or remove a
-neighbour, and the neighbour log-prior is neutral.
+(below), `metallicity_provenance`, `localization_evidence` and
+`neighbor_parameter_evaluations`. A difference-image record in
+`localization_evidence` weighs each neighbour as the star that dims; a legacy
+centroid record there, and `neighbor_parameter_evaluations`, are for reporting only.
 
 ### Metallicity provenance
 
@@ -832,7 +839,7 @@ before the expensive run.
 | `contrast curve requires matching separation and contrast arrays` | fewer than two points or mismatched vectors |
 | `contrast curve separations must be positive and strictly increasing` | separations out of order, duplicated, or non-positive |
 | `exptime must equal the bound native exposure [days]; do not use a guessed default` | `calc_probs` exposure differs from the binding |
-| `positive depth/exposure and non-negative bin width are required` | binding: depth outside `(0, 10⁶)`, exposure `<= 0`, or a negative bin width |
+| `positive depth/exposure, non-negative scalar bin width and positive per-bin widths are required` | binding: depth outside `(0, 10⁶)`, exposure `<= 0`, a negative bin width, or a per-bin width `<= 0` |
 | `depth_ppm must be finite in (0, 1e6)` | `target.from_tic` acquisition domain |
 | `bound input artifact is missing or changed: <path>` | an `input_artifacts` file moved or was edited |
 | `TRILEGAL population cache lacks required columns: <names>` | missing `TESS`, `Mact`, `logg`, `logTe` or `[M/H]` |

@@ -170,7 +170,7 @@ def _output_refusal(output, handoff_path):
     if output.is_symlink():
         return f"output path is a symlink, not a directory: {output}"
     if not output.exists():
-        return None
+        return None if output.parent.is_dir() else f"output's parent directory does not exist: {output.parent}"
     if not output.is_dir():
         return f"output path exists and is not a directory: {output}"
     entries = sorted(path.name for path in output.iterdir())

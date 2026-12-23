@@ -155,6 +155,9 @@ def _mixture_draws(mixture, rng, n_draws, ndim):
 
 
 _MIXTURE_CENTRE_BLOCK = 256
+# EXECUTION_POLICY: heaviest draws evaluated twice, and how often their values may still change.
+_CONFIRMED_DRAWS = 4096
+_CONFIRMATION_PASSES = 10
 _DEVICE_DENSITY_CHUNK = 4096
 _device_density_turn = itertools.count()
 
@@ -362,7 +365,28 @@ def _proposal_log_density(proposal, mixture, points):
     return _mixture_log_density(mixture, points)
 
 
-def _block_pipeline_metrics(execution, adaptation=None):
+def _confirm_heaviest(log_l, log_q, evaluate, tolerance):
+    """Evaluate the draws that carry the estimate a second time; ``(log_l, corrected values)``.
+
+    A few accelerator evaluations in hundreds return values their inputs do not reproduce. One value that
+    is too high carries the whole estimate, so the heaviest draws are repeated until none of them changes.
+    A value that is too low loses one draw in a million and needs no search.
+    """
+    corrected = []
+    for _ in range(_CONFIRMATION_PASSES):
+        index = np.sort(np.argsort(log_l - log_q, kind="stable")[-_CONFIRMED_DRAWS:])
+        index = index[np.isfinite(log_l[index])]
+        again = evaluate(index)
+        wrong = ~(np.abs(again - log_l[index]) <= tolerance)
+        if not wrong.any():
+            return log_l, corrected
+        corrected += [[int(i), float(log_l[i]), float(value)] for i, value in zip(index[wrong], again[wrong])]
+        log_l = log_l.copy()
+        log_l[index[wrong]] = again[wrong]
+    raise NumericalLikelihoodError("the likelihood of the same draws keeps changing", int(wrong.sum()))
+
+
+def _block_pipeline_metrics(execution):
     """Observed in-flight depth, live capacity and utilization per native wave.
 
     The native evaluator records one row per observed pipeline depth with its
@@ -375,8 +399,6 @@ def _block_pipeline_metrics(execution, adaptation=None):
     pipelines = list(execution.get("adaptive_pipeline") or ())
     for record in execution.get("recovery_waves") or ():
         pipelines.extend(record.get("adaptive_pipeline") or ())
-    if adaptation is not None:
-        pipelines.extend(adaptation.get("adaptive_pipeline") or ())
     widths, capacities = [], []
     for pipeline in pipelines:
         for wave in pipeline.get("waves") or ():
@@ -636,21 +658,19 @@ def _run_importance_sampler(
         evaluate_native_batch, pilots = native_importance_evaluator(accelerated=accelerated)
 
     adaptation = []
-    adaptation_provenance = None
+    batch = None
     timings = {"proposal_density_seconds": 0.0, "likelihood_seconds": 0.0}
     if stage_identity is not None:
         if native is not None:
             from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
 
-            adaptive_batch = None
-
             def adapt(points):
-                nonlocal adaptive_batch
-                if adaptive_batch is None:
-                    adaptive_batch = NativeUnitCubeBatch(native, points)
+                nonlocal batch
+                if batch is None:
+                    batch = NativeUnitCubeBatch(native, points)
                 else:
-                    adaptive_batch.points = points
-                return evaluate_native_batch(adaptive_batch)
+                    batch.points = points
+                return evaluate_native_batch(batch)
             with native_importance_session(accelerated=accelerated, leased=stage_identity is not None):
                 # A whole pass per accelerator call, as the estimation groups its calls: a
                 # 1,000-point call is one kernel block, so the device never overlaps two.
@@ -658,8 +678,6 @@ def _run_importance_sampler(
                     samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
                     proposal=proposal, evaluation_chunk=_IMPORTANCE_ADAPTATION_DRAWS if accelerated else None,
                 )
-                if adaptive_batch is not None:
-                    adaptation_provenance = adaptive_batch.provenance()
         else:
             # No native scenario callback: the identical proposal is shaped by
             # the float64 scalar unit-cube integrand the scenario declares.
@@ -709,7 +727,9 @@ def _run_importance_sampler(
         from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
 
         if checkpoint is None:
-            evaluate = NativeUnitCubeBatch(native, draws[inside])
+            # The adaptation's batch keeps its compiled kernels for the fresh draws.
+            evaluate = batch or NativeUnitCubeBatch(native, draws[inside])
+            evaluate.points = draws[inside]
             started = _perf_counter()
             log_l = evaluate_native_batch(evaluate, leased=stage_identity is not None)
             timings["likelihood_seconds"] += _perf_counter() - started
@@ -721,7 +741,8 @@ def _run_importance_sampler(
         else:
             # Keep the actual device-admission/pilot/lease scheduler over the
             # recovery waves; never call a bare callback on an unleased device.
-            evaluate = NativeUnitCubeBatch(native, draws[inside])
+            evaluate = batch or NativeUnitCubeBatch(native, draws[inside])
+            evaluate.points = draws[inside]
             session = (native_importance_session(accelerated=accelerated, leased=stage_identity is not None)
                        if completed < inside.size else nullcontext(0))
             with session as active_devices:
@@ -817,11 +838,18 @@ def _run_importance_sampler(
     execution["proposal_density_centre_terms"] = final_centre_terms + sum(
         int(record.get("proposal_centre_terms", 0)) for record in adaptation
     )
-    execution.update(_block_pipeline_metrics(execution, adaptation_provenance))
+    execution.update(_block_pipeline_metrics(execution))
     execution["proposal"] = proposal
     invalid = np.isnan(log_l) | np.isposinf(log_l)
     if np.any(invalid):
         raise NumericalLikelihoodError("the importance-refinement likelihood returned NaN or +inf", int(invalid.sum()))
+    if native is not None:
+        from trex.accelerators import _jax_models as models
+
+        log_l, corrected = _confirm_heaviest(
+            log_l, log_q, lambda index: evaluate_native_batch(evaluate, index, leased=stage_identity is not None),
+            models.DEVICE_PILOT_LNL_TOLERANCE_FLOAT32)
+        execution["corrected_draws"] = corrected
     log_w = log_l - log_q
     finite = np.isfinite(log_w)
     if not np.any(finite):

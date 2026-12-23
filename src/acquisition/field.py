@@ -24,6 +24,27 @@ def _require_policy(policy):
         raise TypeError("policy must be a NetworkPolicy")
 
 
+def _target_dr3_identity(tic, output, transport):
+    """The Gaia DR3 source TIC v8 names through its DR2 ``GAIA`` identity, or None, with the query record.
+
+    TIC v8 was matched to Gaia DR2 (Stassun et al. 2019, Sect. 2), so its identity is carried to DR3 by
+    Gaia's own neighbourhood table under the 100 mas rule used for the neighbours.
+    """
+    if not tic.get("GAIA"):
+        return None, None
+    dr2_id = gaia_identifier(tic["GAIA"])
+    query, links, failure = query_gaia_neighborhood(output, transport, "dr2_source_id", [dr2_id], uuid4().hex)
+    if links is None:
+        reason = failure.reason if failure is not None else query.get("reason", "no response")
+        error = AcquisitionError(f"Gaia DR2-to-DR3 neighbourhood query for the target failed: {reason}",
+                                 retryable=bool(failure and failure.retryable))
+        error.network_failure = failure
+        raise error
+    named = [dr3_id for dr3_id, link in dr2_counterparts(links, list({row["dr3_source_id"] for row in links})).items()
+             if link["dr2_source_id"] == dr2_id]
+    return (named[0] if len(named) == 1 else None), query
+
+
 def acquire_field_context(tic_id, output_dir, *, search_radius_arcsec, policy, target_coordinates=None):
     """Retain TIC and Gaia responses and their unique epoch-matched association.
 
@@ -50,8 +71,18 @@ def acquire_field_context(tic_id, output_dir, *, search_radius_arcsec, policy, t
         ra, dec, epoch = target_coordinates
         position_source = "caller-supplied ICRS position"
     rows, gaia_query = fetch_gaia_sources(ra, dec, search_radius_arcsec, output, transport)
-    target, neighbors = normalize_and_match_gaia(
-        rows, ra, dec, epoch, match_radius_arcsec=TIC_GAIA_MATCH_RADIUS_ARCSEC)
+    identity_query = None
+    try:
+        target, neighbors = normalize_and_match_gaia(
+            rows, ra, dec, epoch, match_radius_arcsec=TIC_GAIA_MATCH_RADIUS_ARCSEC)
+    except AcquisitionError as exc:
+        if len(getattr(exc, "candidates", ())) < 2:
+            raise
+        named, identity_query = _target_dr3_identity(tic, output, transport)
+        if named is None:
+            raise
+        target, neighbors = normalize_and_match_gaia(
+            rows, ra, dec, epoch, match_radius_arcsec=TIC_GAIA_MATCH_RADIUS_ARCSEC, expected_source_id=named)
     tic_neighbors = acquire_tic_neighbors(target, neighbors, output, policy=policy, centre=(ra, dec),
                                           transport=transport)
     association = {"status": "available", "tic_id": str(tic["ID"]), "target_coordinate_epoch_jyear": epoch,
@@ -59,6 +90,8 @@ def acquire_field_context(tic_id, output_dir, *, search_radius_arcsec, policy, t
                    "search_radius_arcsec": search_radius_arcsec, "target": target, "neighbors": neighbors,
                    "tic_query": TIC_TARGET_QUERY_FILE, "gaia_query": GAIA_CONE_QUERY_FILE,
                    "tic_neighbors_query": TIC_NEIGHBORS_QUERY_FILE}
+    if identity_query is not None:
+        association["target_identity_query"] = identity_query
     write_json(output / FIELD_CONTEXT_FILE, association)
     return tic, target, neighbors, {"tic": tic_query, "gaia": gaia_query, "tic_neighbors": tic_neighbors}
 

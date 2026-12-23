@@ -58,7 +58,7 @@ def test_g21_period_support_defers_instead_of_counting_structural_zeros():
     )
 
     scene = synthetic_trex_tp_integrand_case()
-    scene["period_days"] = 30.0
+    scene["period_days"] = 50.07
     names = (*TARGET_SCENARIO_NAMES, *NEIGHBOR_SCENARIO_NAMES)
     ess, fits = {}, {}
     lnz, status = calc_target_evidences(
@@ -81,7 +81,7 @@ def test_g21_period_support_defers_instead_of_counting_structural_zeros():
         assert index not in ess, (index, ess)
         assert fits[index]["status"] == "prior-unsupported"
         assert "density is zero" in fits[index]["reason"]
-        assert "0.1-50 d" in fits[index]["reason"]
+        assert "0.1-100 d" in fits[index]["reason"]
     for index in set(range(lnz.size)) - expected:
         assert np.isfinite(lnz[index]), (index, lnz[index])
     before = lnz.copy()
@@ -108,7 +108,7 @@ def test_status_and_evidence_do_not_depend_on_representative_fit_records():
         background_area_sq_deg=0.1,
         background_population=synthetic_trex_background_integrand_population(),
     )
-    for period, expected_status in ((5.0, "ok"), (30.0, "prior-unsupported")):
+    for period, expected_status in ((5.0, "ok"), (30.0, "ok"), (50.07, "prior-unsupported")):
         fits: dict = {}
         with_records, status_with = calc_target_evidences(
             **{**scene, "period_days": period}, **common, representative_fit_out=fits)
@@ -130,7 +130,7 @@ def test_prior_unsupported_scenario_survives_a_checkpoint_resume(tmp_path):
     from trex.evidence.monte_carlo_state import InitialMonteCarloRecovery
 
     scene = synthetic_trex_tp_integrand_case()
-    scene["period_days"] = 30.0
+    scene["period_days"] = 50.07
     draws = 16
     recovery = InitialMonteCarloRecovery(
         tmp_path, "prior-support-test", 1729, draws, 18, None, resume=False)

@@ -1,6 +1,7 @@
 # Scenarios
 
-This page is a reference for what each row of `scenarios.csv` claims is
+For a reader interpreting `scenarios.csv` and the scenario probabilities: this
+page is a reference for what each row claims is
 happening. It covers the scenario names, their physical configuration, the
 population they draw from, the inputs that make them available, and which
 scenarios enter FPP and NFPP. Read [Concepts](concepts.md) for FPP, evidence and
@@ -35,8 +36,8 @@ where the event is and what other light enters the aperture:
 - `N`: a resolved neighbour is the host. The three neighbour scenarios are
   `NTP`, `NEB` and `NEBx2P`.
 
-`x2P` means the pair's true period is `2P`, so eclipses occur every `P`; only
-one of the two eclipses is assumed to appear in the folded signal. The label is
+`x2P` means the pair's true period is `2P`, so eclipses occur every `P` and its
+two eclipses alternate as odd and even transits. The label is
 used only for eclipsing-binary scenarios. In every EB family it also selects the
 near-twin mass-ratio branch (`q >= 0.95`; see the priors below).
 
@@ -145,7 +146,7 @@ simulated mass, radius (derived from its mass and surface gravity), temperature
 and TRILEGAL `[M/H]`; the target's light dilutes the event.
 
 The occurrence weight is the expected number of such stars inside the circular
-unresolved field: the population's surface density times `π r_limit²`. Every
+unresolved field: the population's surface density times `π r_limit²`, at most one. Every
 retained star can be drawn, and the star is placed at a separation uniform in
 area out to the unresolved limit. The contrast curve only excludes detections
 over its measured separation range; inside its inner working angle and beyond
@@ -167,9 +168,16 @@ The neighbour's mass and radius are scene inputs. When the scene supplies a
 mass, radius and temperature from it per draw; otherwise those values are fixed
 and their uncertainties are not marginalized. Its limb darkening comes from its
 own temperature and metallicity where available. A neighbour without its own
-metallicity may use the target's measured value on the reference-grid path. The
-retained centroid diagnostic supplies a neutral spatial weight (`0.0`), not a
-calibrated source-assignment likelihood.
+metallicity may use the target's measured value on the reference-grid path.
+
+The target pixels say which star dims. TREX subtracts the in-transit image from
+the images just before and after, and compares the light that went missing with
+the detector's response at every star's position. The log likelihood of each
+neighbour relative to the target is added to its three scenarios. The amplitude
+is free, so the depth is not counted twice, and the noise is measured on the same
+star where nothing happens. Without target pixels, or where no sector can tell,
+the weight is `0.0` and `difference_image.json` gives the reason. Two stars much
+closer than a pixel (21 arcsec) can only be told apart by a strong signal.
 
 ## Availability: what each family needs
 
@@ -213,7 +221,7 @@ listed in [From TIC](from-tic.md).
 | Target mass in the bound-companion domain: 0.075–40 M☉ and a stellar mass-ratio floor below one | bound-companion families | those slots are unavailable; the engine withholds FPP |
 | Target aperture flux fraction in `(0, 1]` | all | input admission refuses |
 | Neighbour aperture flux fraction `> 0` and `>= observed depth fraction` | that neighbour's three scenarios | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
-| An orbit at the scenario's period that fits outside the host star | target-hosted scenarios and neighbours of fixed mass and radius | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
+| An orbit at the scenario's period that fits outside the host star | target-hosted scenarios and neighbours; with a mass and radius distribution only when the orbit is certain to be inside | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
 | Neighbour mass and radius, or a usable distribution on the reference-grid path, if it can host the depth | that neighbour's three scenarios | the whole run is refused at preflight (`TrexEvidenceUnavailableError`) |
 | Neighbour's own metallicity, or the target-metallicity fallback | that neighbour's three scenarios on the reference-grid path | fallback is used and recorded; this is not an unavailable scenario |
 | Neighbour's own `stellar_atmosphere` when physical stellar light is selected | that neighbour's three scenarios | input admission refuses; the target's composition is not borrowed on that path |
@@ -247,8 +255,9 @@ These outcomes are not interchangeable:
   reason, marks a scenario whose orbit does not fit outside its host: at the
   scenario's period, even a circular orbit around the heaviest allowed pair is
   smaller than the star (a giant with a one-day signal, for example). It
-  applies per scenario to the target and to neighbours of fixed mass and
-  radius.
+  applies per scenario to the target and to its neighbours. A neighbour with a
+  mass and radius distribution is excluded only when the orbit is certain to
+  lie inside it (prior probability of the contrary below 1e-9).
 - **Zero evidence from sampling.** An evaluated scenario can return `-inf`
   because no sampled draw produced a finite weight. The status may be
   `no-finite-likelihood-draws`. That is not proof that the prior support is
@@ -269,16 +278,16 @@ evidence; they are not fitted to the target.
 
 | Prior | Applies to | Form and source constants | Source |
 |---|---|---|---|
-| Period | every target and neighbour slot | Planet: `P^1.5` for 0.1–10 d, `P^0` for 10–50 d. EB: `P^5.0` for 0.1–0.3 d, `P^0.5` for 0.3–50 d. Integrated over `P ± 0.1 d`, normalized over 0.1–50 d, clamped at the support edges. Evaluated at `2P` for `x2P`. | Giacalone et al. (2021) §2.4.1; `PERIOD_PRIOR_MIN_DAYS = 0.1`, `PERIOD_PRIOR_MAX_DAYS = 50`, `PERIOD_PRIOR_HALF_WIDTH_DAYS = 0.1` |
+| Period | every target and neighbour slot | Planet: `P^1.5` for 0.1–10 d, `P^0` for 10–50 d. EB: `P^5.0` for 0.1–0.3 d, `P^0.5` for 0.3–50 d. Integrated over `P ± 0.1 d`, normalized over 0.1–50 d; only the part inside the support counts. Evaluated at `2P` for `x2P`, whose binary law continues to 100 d. | Giacalone et al. (2021) §2.4.1; `PERIOD_PRIOR_MIN_DAYS = 0.1`, `PERIOD_PRIOR_MAX_DAYS = 50`, `PERIOD_PRIOR_HALF_WIDTH_DAYS = 0.1` |
 | Planet radius | every planet event (`TP`, `PTP`, `STP`, `DTP`, `BTP`, `NTP`) | Broken power law over 0.5–20 R⊕ with breaks at 3 and 6 R⊕: slopes `(0, -4, -0.5)` for hosts above 0.63 M☉ and `(0, -7, -0.5)` at or below it; above 20 R⊕ the last segment is multiplied by `exp[-(R - 20)/0.5407]` to 30 R⊕, normalized over 0.5–30 R⊕. The 0.63 M☉ boundary is a TREX modelling choice, not a published occurrence cutoff; the 20–30 R⊕ tail is a TREX extension beyond G21's fitted range whose taper scale fixes the high-mass tail fraction above 20 R⊕ at 22/4,832 (0.455%). | Giacalone et al. (2021) §2.4.2, Eqs. 10–11; NASA Exoplanet Archive PSCompPars (2026-12-21); tail construction TREX |
 | Inclination | every transiting or eclipsing event | Isotropic, uniform in `cos i`, restricted to the band that can transit. | Geometry; no fitted parameter |
-| Eccentricity | every event | Planets: Kipping Beta(0.867, 3.030). Binaries: `p(e) ∝ e^-0.8` for `P <= 10 d`, and the period-dependent Eq. 17 law above 10 d. Evaluated at the scenario's model period (`2P` for `x2P`). | Kipping (2013), MNRAS 434, L51, <https://doi.org/10.1093/mnrasl/slt075>; Moe & Di Stefano (2017), ApJS 230, 15, <https://doi.org/10.3847/1538-4365/aa6fb6> |
+| Eccentricity | every event | Planets: Kipping Beta(0.867, 3.030). Binaries: `p(e) ∝ e^-0.8` for `P <= 10 d`, and the period-dependent Eq. 17 law above 10 d; circular for `P <= 2 d`, at most `1 − (P / 2 d)^(-2/3)` above it (Eq. 3). Evaluated at the scenario's model period (`2P` for `x2P`). | Kipping (2013), MNRAS 434, L51, <https://doi.org/10.1093/mnrasl/slt075>; Moe & Di Stefano (2017), ApJS 230, 15, <https://doi.org/10.3847/1538-4365/aa6fb6> |
 | Eclipsing-pair mass ratio | every EB family | Moe & Di Stefano broken power law with a twin excess. The support is split at `q = 0.95`: `EB` draws `q < 0.95`, `x2P` draws `q >= 0.95`. | Moe & Di Stefano (2017); Giacalone et al. (2021) §2.4.4 |
-| Bound-companion frequency and orbit | `P*`/`S*` | Primaries 0.075–0.60 M☉: Winters et al. (2019) branch, 0.324 companions per primary, log-normal projected separation peaked at 20 AU with 1.16 dex scatter, Reggiani & Meyer (2013) `q^0.25` mass ratio. Primaries above 0.60 M☉: Moe & Di Stefano (2017) Eq. 23 period cumulative and broken-power-law mass ratio; 0.60–0.80 M☉ is an explicit extrapolation. Frequency capped at one companion per primary; above 40 M☉ is refused. | Winters et al. (2019), AJ 157, 216, <https://doi.org/10.3847/1538-3881/ab05dc>; Reggiani & Meyer (2013), A&A 553, A124, <https://doi.org/10.1051/0004-6361/201321631>; Moe & Di Stefano (2017) |
+| Bound-companion frequency and orbit | `P*`/`S*` | Primaries 0.075–0.60 M☉: Winters et al. (2019) branch, 0.324 companions per primary before companions too light to be stars are removed, log-normal projected separation peaked at 20 AU with 1.16 dex scatter, Reggiani & Meyer (2013) `q^0.25` mass ratio. Primaries from 0.80 M☉: Moe & Di Stefano (2017) Eq. 23 period cumulative and broken-power-law mass ratio. Between 0.60 and 0.80 M☉ both populations contribute, with a weight that moves linearly in mass. Frequency capped at one companion per primary; above 40 M☉ is refused. | Winters et al. (2019), AJ 157, 216, <https://doi.org/10.3847/1538-3881/ab05dc>; Reggiani & Meyer (2013), A&A 553, A124, <https://doi.org/10.1051/0004-6361/201321631>; Moe & Di Stefano (2017) |
 | Companion mass, radius and temperature | `P*`/`S*`, EB secondaries | Mass from `q` times the primary mass; radius and temperature from the stellar mass–radius–temperature relation. A drawn bound companion is masked by the Mardling & Aarseth (2001) Eq. 90 stability criterion. | Torres, Andersen & Giménez (2010), A&ARv 18, 67, <https://doi.org/10.1007/s00159-009-0025-1>; Mardling & Aarseth (2001), MNRAS 321, 398, <https://doi.org/10.1046/j.1365-8711.2001.03974.x> |
-| Background-star occurrence and position | `D*`/`B*` | Retained TRILEGAL stars at least as faint as the target. Expected count `λ = N_stars / A_sim × π r_limit²`, with `A_sim` converted from square degrees to square arcseconds; separation uniform in area out to `r_limit`; contrast mask removes draws the imaging would detect. | Girardi et al. (2005), A&A 436, 895, <https://doi.org/10.1051/0004-6361:20042352> |
+| Background-star occurrence and position | `D*`/`B*` | Retained TRILEGAL stars at least as faint as the target. Expected count `λ = N_stars / A_sim × π r_limit²`, with `A_sim` converted from square degrees to square arcseconds, used as a weight of at most one; separation uniform in area out to `r_limit`; contrast mask removes draws the imaging would detect. | Girardi et al. (2005), A&A 436, 895, <https://doi.org/10.1051/0004-6361:20042352> |
 | Resolved-neighbour stellar parameters | `N*` | Scene values, or the scene-supplied `stellar_parameter_distribution` marginalized per draw. No separate prior is invented for a neighbour without a distribution. | Scene contract; `resolved_neighbor_host`, `HostMeasure` |
-| Resolved-neighbour spatial weight | `N*` | Neutral: exactly `0.0` log weight for every neighbour. The retained centroid diagnostic is not a calibrated source-assignment likelihood. | `spatial_prior` contract |
+| Which star dims | `N*` | Log likelihood of the difference image at the neighbour's position minus that at the target's; `0.0` without target pixels. | Bryson et al. (2013), PASP 125, 889, <https://doi.org/10.1086/671767>; `trex.acquisition.difference_image` |
 
 The period factor is the only prior applied at normalization. The planet radius,
 eccentricity, inclination, mass-ratio, companion-frequency and background terms
@@ -368,7 +377,7 @@ conditional statement about the target.
 
 | Apparent reading | Correct reading |
 |---|---|
-| `x2P` doubles the observed signal period | It doubles the **model** period: the pair's true period is `2P`, so only one eclipse appears at the signal period. It applies only to EB families and selects the `q >= 0.95` branch. |
+| `x2P` doubles the observed signal period | It doubles the **model** period: the pair's true period is `2P`, and its two eclipses alternate as the odd and even transits. It applies only to EB families and selects the `q >= 0.95` branch. |
 | `DTP` is a planet on a background star | `DTP` is a planet on the **target**, diluted by a background star. `BTP` is the planet on the background star. |
 | `DEB` is an EB on a background star | `DEB` is an EB on the **target**, diluted by a background star. `BEB` is the EB on the background star. |
 | `PTP` and `STP` are the same geometry | `PTP` has the planet on the **target**, with a bound companion diluting it. `STP` has the planet on the **bound companion**. |

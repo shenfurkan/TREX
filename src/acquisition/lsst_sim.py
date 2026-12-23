@@ -3,7 +3,7 @@
 When the TRILEGAL web service cannot supply a population, the same TRILEGAL
 code's precomputed all-sky simulation for the LSST footprint
 (Dal Tio et al. 2022, ApJS 262, 22, DOI 10.3847/1538-4365/ac7be6; table
-``lsst_sim.simdr2`` at the NOIRLab Astro Data Lab, read 2026-11-09) supplies
+``lsst_sim.simdr2`` at the NOIRLab Astro Data Lab) supplies
 the stars of the same 0.1 deg^2 field. It is a fallback, never a substitute:
 the record names the provider and the TRILEGAL failure that triggered it, and
 a later acquisition tries TRILEGAL first again.

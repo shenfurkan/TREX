@@ -63,10 +63,12 @@ class PreparedObservations:
     __slots__ = (
         "time", "flux", "sigma", "evaluation_times", "weights", "kind", "shape",
         "exptime_days", "nsamples", "bin_integration_days", "exposure_response",
+        "fold_shift_days",
     )
 
     def __init__(self, time, flux, sigma, evaluation_times, weights, kind, shape,
-                 exptime_days, nsamples, bin_integration_days, exposure_response):
+                 exptime_days, nsamples, bin_integration_days, exposure_response,
+                 fold_shift_days=0.0):
         self.time = time
         self.flux = flux
         self.sigma = sigma
@@ -78,35 +80,73 @@ class PreparedObservations:
         self.nsamples = nsamples
         self.bin_integration_days = bin_integration_days
         self.exposure_response = exposure_response
+        self.fold_shift_days = fold_shift_days
 
 
-def _quadrature(time_values, exptime_days, nsamples, bin_integration_days, exposure_response):
+def _validate_fold_shift_days(fold_shift_days: float) -> float:
+    if (isinstance(fold_shift_days, (bool, np.bool_))
+            or not isinstance(fold_shift_days, Real)
+            or not math.isfinite(fold_shift_days)
+            or fold_shift_days < 0.0):
+        raise ValueError("fold_shift_days must be a finite non-negative real scalar")
+    return float(fold_shift_days)
+
+
+def alias_fold_shift_days(time_days, period_days: float) -> float:
+    """Shift that averages the two halves of a ``2P`` orbit, or 0 when the times keep them apart.
+
+    A curve folded at ``P`` spans at most ``P`` and stacks alternate events, so a
+    ``2P`` binary is compared as ``0.5 [F(t) + F(t + P)]``. A curve folded at
+    ``2P`` spans more than ``P`` and keeps odd and even events separate: the
+    binary is evaluated at its own times, and unequal depths or uneven spacing
+    count against it.
+    """
+    return 0.0 if float(np.ptp(np.asarray(time_days, dtype=float))) > period_days else float(period_days)
+
+
+def _quadrature(time_values, exptime_days, nsamples, bin_integration_days,
+                exposure_response, fold_shift_days=0.0):
     """Flattened evaluation times and weights for one validated observation set.
 
     The three branches keep the exact expressions of the public path: an
     explicit response supplies its own grid, a per-point phase-bin width its own
     trapezoid rows, and the legacy exposure box its ``nsamples`` midpoints.
+    A positive fold shift repeats each grid at the alias offset and averages
+    the two folded epochs with equal weights.
     """
     if exposure_response is not None:
         response_times = exposure_response.evaluation_times(time_values)
-        return response_times.reshape(-1), exposure_response.weights, "response", response_times.shape
+        weights = exposure_response.weights
+        if fold_shift_days > 0.0:
+            shifted_times = exposure_response.evaluation_times(time_values + fold_shift_days)
+            if shifted_times.shape != response_times.shape:
+                raise ValueError("folded response grid changed shape at the alias shift")
+            response_times = np.concatenate((response_times, shifted_times), axis=1)
+            weights = 0.5 * np.concatenate((weights, weights), axis=-1)
+        return response_times.reshape(-1), weights, "response", response_times.shape
     if isinstance(bin_integration_days, np.ndarray):
         # One trapezoid rule per bin: broad baseline bins integrate over
         # their own span, where an EB secondary eclipse can fall.
         row_offsets, row_weights = _per_bin_two_box_quadrature(bin_integration_days, exptime_days)
+        if fold_shift_days > 0.0:
+            row_offsets = np.concatenate((row_offsets, fold_shift_days + row_offsets), axis=1)
+            row_weights = 0.5 * np.concatenate((row_weights, row_weights), axis=1)
         return (time_values[:, None] + row_offsets).reshape(-1), row_weights, "bin", row_offsets.shape
     if bin_integration_days > 0.0:
         offsets, weights = _two_box_convolution_quadrature(bin_integration_days, exptime_days)
     else:
         offsets = exptime_days * ((np.arange(nsamples) + 0.5) / nsamples - 0.5)
         weights = np.full(nsamples, 1.0 / nsamples)
+    if fold_shift_days > 0.0:
+        offsets = np.concatenate((offsets, fold_shift_days + offsets))
+        weights = 0.5 * np.concatenate((weights, weights))
     return (time_values[:, None] + offsets[None, :]).reshape(-1), weights, "legacy", (time_values.size, offsets.size)
 
 
 def prepare_observations(
     time: np.ndarray, flux: np.ndarray, sigma,
     exptime_days: float | None, nsamples: int = 20, bin_integration_days: float = 0.0,
-    *, exposure_response=None,
+    *, exposure_response=None, fold_shift_days: float = 0.0,
 ) -> PreparedObservations:
     """Validate one observation set and build its time quadrature once.
 
@@ -122,6 +162,7 @@ def prepare_observations(
         _validate_exptime_days(exptime_days)
     elif not isinstance(exposure_response, ExposureResponse) or exptime_days is not None:
         raise ValueError("explicit exposure_response requires ExposureResponse and exptime_days=None")
+    fold_shift_days = _validate_fold_shift_days(fold_shift_days)
     if isinstance(nsamples, (bool, np.bool_)) or not isinstance(nsamples, Integral) or nsamples < 1:
         raise ValueError("nsamples must be a positive integer")
     time_values = np.asarray(time)
@@ -134,11 +175,12 @@ def prepare_observations(
         raise ValueError("explicit exposure_response cannot also apply phase-bin integration")
     flux, sigma = _validated_observations(time_values, flux, sigma)
     evaluation_times, weights, kind, shape = _quadrature(
-        time_values, exptime_days, nsamples, bin_integration_days, exposure_response)
+        time_values, exptime_days, nsamples, bin_integration_days, exposure_response,
+        fold_shift_days=fold_shift_days)
     return PreparedObservations(
         time_values, flux, sigma, evaluation_times, weights, kind, shape,
         None if exposure_response is not None else float(exptime_days),
-        int(nsamples), bin_integration_days, exposure_response,
+        int(nsamples), bin_integration_days, exposure_response, fold_shift_days,
     )
 
 
@@ -156,7 +198,7 @@ def _batman_transit(
     nsamples: int = 20,
     t0_days: float = 0.0,
     bin_integration_days: float = 0.0,
-    *, angular_profile=None, exposure_response=None, prepared=None,
+    *, angular_profile=None, exposure_response=None, prepared=None, fold_shift_days: float = 0.0,
 ) -> np.ndarray:
     """Mandel-Agol flux convolved with exposure and phase-bin boxes.
 
@@ -181,6 +223,7 @@ def _batman_transit(
         _validate_exptime_days(exptime_days)
     elif not isinstance(exposure_response, ExposureResponse) or exptime_days is not None:
         raise ValueError("explicit exposure_response requires ExposureResponse and exptime_days=None")
+    fold_shift_days = _validate_fold_shift_days(fold_shift_days)
     _validate_eccentric_orbit(ecc, argp_deg)
     for value in (period_days, rp_rs, a_rs):
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) or not math.isfinite(value) or value <= 0:
@@ -211,6 +254,7 @@ def _batman_transit(
                 prepared.exposure_response is None
                 and prepared.exptime_days == float(exptime_days)
                 and prepared.nsamples == int(nsamples)
+                and prepared.fold_shift_days == fold_shift_days
                 and (
                     widths is bin_integration_days
                     or (np.ndim(bin_integration_days) == np.ndim(widths) == 0
@@ -219,13 +263,16 @@ def _batman_transit(
                         and np.array_equal(bin_integration_days, widths))
                 )
             )
+        if exposure_response is not None and prepared.fold_shift_days != fold_shift_days:
+            same_grid = False
         if not same_grid:
             raise ValueError("prepared observations belong to another quadrature grid")
         evaluation_times, weights = prepared.evaluation_times, prepared.weights
         kind, shape = prepared.kind, prepared.shape
     else:
         evaluation_times, weights, kind, shape = _quadrature(
-            time_values, exptime_days, nsamples, bin_integration_days, exposure_response)
+            time_values, exptime_days, nsamples, bin_integration_days, exposure_response,
+            fold_shift_days=fold_shift_days)
 
     try:
         separation, foreground = kepler_sky_geometry(evaluation_times, period_days, a_rs, inc_deg, ecc, argp_deg, t0_days)
@@ -346,6 +393,7 @@ def simulate_EB(
     secondary_angular_profile=None,
     exposure_response=None,
     prepared=None,
+    fold_shift_days: float = 0.0,
 ) -> tuple[np.ndarray, float]:
     """Simulate an eclipsing binary light curve.
 
@@ -375,9 +423,12 @@ def simulate_EB(
     be supplied together; each replaces only its body's quadratic angular law.
     ``exposure_response`` applies the same declared temporal quadrature to
     both eclipses; its no-double-integration contract follows simulate_TP.
+    ``fold_shift_days`` averages the model with its copy shifted by that
+    interval, so folded ``2P`` observations include both orbital alias epochs.
     """
     if (angular_profile is None) != (secondary_angular_profile is None):
         raise ValueError("a tabulated binary requires both bodies' original angular profiles")
+    fold_shift_days = _validate_fold_shift_days(fold_shift_days)
     for value in (u1_EB, u2_EB):
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) or not math.isfinite(value):
             raise ValueError("secondary limb-darkening coefficients must be finite real scalars")
@@ -410,12 +461,14 @@ def simulate_EB(
         time, P_orb, k, a_rs, inc_deg, u1, u2, exptime_days,
         ecc, argp_deg, nsamples, bin_integration_days=bin_integration_days,
         angular_profile=angular_profile, exposure_response=exposure_response, prepared=prepared,
+        fold_shift_days=fold_shift_days,
     )
     secondary_flux = _batman_transit(
         time, P_orb, 1.0 / k, a_rs / k, inc_deg, u1_EB, u2_EB, exptime_days,
         ecc, argp_deg + 180.0, nsamples, t0_days=secondary_phase * P_orb,
         bin_integration_days=bin_integration_days,
         angular_profile=secondary_angular_profile, exposure_response=exposure_response, prepared=prepared,
+        fold_shift_days=fold_shift_days,
     )
 
     # Both eclipsed bodies and the constant source share one conserved total light.
@@ -519,6 +572,7 @@ def lnL_EB(
     baseline_likelihood=None,
     exposure_response=None,
     prepared=None,
+    fold_shift_days: float = 0.0,
 ) -> float:
     """Log-likelihood for an eclipsing binary scenario.
 
@@ -535,12 +589,14 @@ def lnL_EB(
     photometry and finite positive scalar/per-point errors. ``prepared``
     carries the once-validated observations and quadrature grid for both
     eclipses; draw-dependent geometry is still evaluated on every call.
+    ``fold_shift_days`` is forwarded to :func:`simulate_EB`.
     """
     if prepared is None:
         flux, sigma = _validated_observations(time, flux, sigma)
     else:
         _require_prepared(prepared, time, flux, sigma)
         flux, sigma = prepared.flux, prepared.sigma
+    fold_shift_days = _validate_fold_shift_days(fold_shift_days)
     model, _ = simulate_EB(
         time, R_EB_solar, EB_fluxratio, P_orb, inc_deg, a_cm, R_s_solar,
         u1, u2, exptime_days, ecc, argp_deg, companion_fluxratio,
@@ -551,6 +607,7 @@ def lnL_EB(
         secondary_angular_profile=secondary_angular_profile,
         exposure_response=exposure_response,
         prepared=prepared,
+        fold_shift_days=fold_shift_days,
     )
     return _model_log_likelihood(model, flux, sigma, baseline_likelihood)
 

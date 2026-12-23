@@ -2,7 +2,7 @@
 
 One explicit release selects every physical Gaia table used by acquisition.
 DR3 is the default release. DR4 is admitted only for the RVS association and
-FLAME-Spec radius roles that require a unique epoch-consistent DR3-DR4 match;
+FLAME-Spec mass and radius roles that require a unique epoch-consistent DR3-DR4 match;
 other DR4 tables are refused rather than silently mapping a DR4 row onto a
 DR3-calibrated pipeline.
 """
@@ -26,7 +26,7 @@ _DR3_TABLES = {
     "starhorse": "gaiaedr3_contrib.starhorse_1_1",
 }
 # Gaia DR4 documentation 1.0, Sections 25.4.6 (ap_rvs) and 25.7: only the RVS
-# association and FLAME-Spec radius inputs are admitted, gated by the unique
+# association and FLAME-Spec mass and radius inputs are admitted, gated by the unique
 # epoch-consistent dr3_neighbourhood counterpart.
 _DR4_TABLES = {
     "dr3_neighbourhood": "gaiadr4.dr3_neighbourhood",

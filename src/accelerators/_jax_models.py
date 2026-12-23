@@ -188,7 +188,8 @@ if HAS_JAX_TREX:
         )
 
 
-    @partial(jax.jit, static_argnames=("companion_is_host", "nsamples", "secondary_to_host"))
+    @partial(jax.jit, static_argnames=("companion_is_host", "nsamples", "secondary_to_host",
+                                       "fold_shift_days"))
     def _batch_lnL_EB_jit(
         time: jnp.ndarray,
         flux_obs: jnp.ndarray,
@@ -211,18 +212,24 @@ if HAS_JAX_TREX:
         nsamples: int,
         bin_weights: "jnp.ndarray | None" = None,
         secondary_to_host: bool = False,
+        fold_shift_days: float = 0.0,
     ) -> jnp.ndarray:
         def single_eval(r_eb, f_eb, inc_val, a_val, r_host, u1_val, u2_val, eb_u1, eb_u2, ecc_val, w_val, cfr_val):
-            model = _jax_orbits._simulate_eb_jax(
-                time, r_eb, None if secondary_to_host else f_eb, p_orb, inc_val, a_val, r_host, u1_val, u2_val,
-                exptime_days, ecc=ecc_val, argp_deg=w_val,
-                companion_fluxratio=cfr_val,
-                companion_is_host=companion_is_host,
-                nsamples=nsamples,
-                u1_EB=eb_u1, u2_EB=eb_u2,
-                secondary_to_host_flux_ratio=f_eb if secondary_to_host else None,
-                compute_dtype=_MODEL_COMPUTE_DTYPE,
-            )
+            def model_at(times):
+                return _jax_orbits._simulate_eb_jax(
+                    times, r_eb, None if secondary_to_host else f_eb, p_orb, inc_val, a_val, r_host,
+                    u1_val, u2_val, exptime_days, ecc=ecc_val, argp_deg=w_val,
+                    companion_fluxratio=cfr_val,
+                    companion_is_host=companion_is_host,
+                    nsamples=nsamples,
+                    u1_EB=eb_u1, u2_EB=eb_u2,
+                    secondary_to_host_flux_ratio=f_eb if secondary_to_host else None,
+                    compute_dtype=_MODEL_COMPUTE_DTYPE,
+                )
+            model = model_at(time)
+            if fold_shift_days > 0.0:
+                # Folded observations at period P mix both halves of a 2P orbit.
+                model = 0.5 * (model + model_at(time + fold_shift_days))
             if bin_weights is not None:
                 # Same trapezoid-kernel treatment as the TP path above.
                 model = jnp.sum(
@@ -286,12 +293,12 @@ if HAS_JAX_TREX:
             rp_arr, inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr,
             times, flux_sel, inv_sel, row_mask, weights_all, row_weight_sel)
         return _out_of_window_chi2(chi2_in, chi2_base, baseline, baseline_moments)
-    @partial(jax.jit, static_argnames=("nsamples", "secondary_to_host"))
+    @partial(jax.jit, static_argnames=("nsamples", "secondary_to_host", "fold_shift_days"))
     def _batch_lnL_windowed_EB_jit(
         time, flux_obs, inv_sigma_sq, p_orb, exptime_days, companion_is_host, nsamples,
         bin_weights, secondary_to_host, baseline_moments, row_weights, reb_arr, feb_arr,
         inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr, eb_u1_arr, eb_u2_arr, ecc_arr,
-        w_arr, cfr_arr, row_indices, row_mask,
+        w_arr, cfr_arr, row_indices, row_mask, fold_shift_days: float = 0.0,
     ):
         times, weights_all, flux_sel, inv_sel, row_weight_sel = _window_draw_inputs(
             time, flux_obs, inv_sigma_sq, bin_weights, row_indices, row_weights)
@@ -299,13 +306,17 @@ if HAS_JAX_TREX:
         def single_eval(r_eb, f_eb, inc_val, a_val, r_host, u1_val, u2_val, eb_u1, eb_u2,
                         ecc_val, w_val, cfr_val, t_draw, f_draw, i_draw, mask_draw,
                         w_draw, a_draw):
-            model = _jax_orbits._simulate_eb_jax(
-                t_draw, r_eb, None if secondary_to_host else f_eb, p_orb, inc_val, a_val,
-                r_host, u1_val, u2_val, exptime_days, ecc=ecc_val, argp_deg=w_val,
-                companion_fluxratio=cfr_val, companion_is_host=companion_is_host,
-                nsamples=nsamples, u1_EB=eb_u1, u2_EB=eb_u2,
-                secondary_to_host_flux_ratio=f_eb if secondary_to_host else None,
-                compute_dtype=_MODEL_COMPUTE_DTYPE)
+            def model_at(times):
+                return _jax_orbits._simulate_eb_jax(
+                    times, r_eb, None if secondary_to_host else f_eb, p_orb, inc_val, a_val,
+                    r_host, u1_val, u2_val, exptime_days, ecc=ecc_val, argp_deg=w_val,
+                    companion_fluxratio=cfr_val, companion_is_host=companion_is_host,
+                    nsamples=nsamples, u1_EB=eb_u1, u2_EB=eb_u2,
+                    secondary_to_host_flux_ratio=f_eb if secondary_to_host else None,
+                    compute_dtype=_MODEL_COMPUTE_DTYPE)
+            model = model_at(t_draw)
+            if fold_shift_days > 0.0:
+                model = 0.5 * (model + model_at(t_draw + fold_shift_days))
             if bin_weights is not None:
                 model = jnp.sum(model * w_draw, axis=-1)
             chi2_in = jnp.sum(jnp.where(mask_draw, i_draw * jnp.square(f_draw - model), 0.0))
@@ -371,9 +382,9 @@ DEVICE_PILOT_LNL_TOLERANCE = 1e-8
 # 1e-4 nat on high-likelihood draws; the wider bar still refuses a mismatched
 # model while allowing the accelerator to run the selected model precision.
 DEVICE_PILOT_LNL_TOLERANCE_FLOAT32 = 1e-2
-# Draws more than this far below the pilot maximum underflow exp() relative to
-# it in float64 (smallest subnormal ~ exp(-745)) and cannot move an evidence.
-_FLOAT64_LOG_UNDERFLOW = 745.0
+# A draw further below the pilot maximum than this is smaller than float64's rounding
+# of that maximum, so no evidence can see it (-ln of the unit roundoff, 2**-53).
+_FLOAT64_LOG_ROUNDOFF = 53.0 * float(np.log(2.0))
 _DEVICE_DECISIONS: dict = {}
 
 
@@ -446,13 +457,15 @@ def _evaluate_batch(kernel, shared, draws, n_items, eval_times, exposure_samples
         evaluate = _WindowedBatchEvaluator(
             jax, jnp, kernel, window_kernel, shared, draws,
             eval_times.size * exposure_samples,
-            static_arguments=("companion_is_host", "nsamples", "secondary_to_host"),
-            family=family, window_meta=window_meta, pilot_draws=DEVICE_PILOT_DRAWS,
+            static_arguments=("companion_is_host", "nsamples", "secondary_to_host",
+                              "fold_shift_days"),
+            family=family, window_meta=window_meta,
         )
     else:
         evaluate = BatchEvaluator(
             jax, jnp, kernel, shared, draws, eval_times.size * exposure_samples,
-            static_arguments=("companion_is_host", "nsamples", "secondary_to_host"),
+            static_arguments=("companion_is_host", "nsamples", "secondary_to_host",
+                              "fold_shift_days"),
         )
     if prepare_only:
         return _PreparedBatch(evaluate, eval_times.size, exposure_samples)
@@ -544,6 +557,7 @@ def batch_lnL_EB(
     u1_EB: np.ndarray | float,
     u2_EB: np.ndarray | float,
     secondary_to_host_flux_ratio=None,
+    fold_shift_days: float = 0.0,
     chunk_size_divisor: int = 1,
     _chunk_plan: Optional[dict] = None,
     _prepare_only: bool = False,
@@ -557,11 +571,18 @@ def batch_lnL_EB(
     are refused, as in the CPU ``simulate_EB``.
     ``secondary_to_host_flux_ratio`` accepts F_secondary/F_primary instead of
     the legacy target-referenced feb_arr fraction, which must then be None.
+    ``fold_shift_days`` averages each binary model with its copy shifted by that
+    interval for folded ``2P`` observations.
     ``chunk_size_divisor`` reduces only the runtime working set for a retry.
     Private ``_prepare_only`` returns a deferred batch for scenario overlap.
     """
     if not HAS_JAX_TREX:
         raise RuntimeError("JAX/jaxoplanet is not available in the current environment")
+    if (isinstance(fold_shift_days, (bool, np.bool_)) or np.ndim(fold_shift_days) != 0
+            or np.asarray(fold_shift_days).dtype.kind not in "iuf"
+            or not np.isfinite(float(fold_shift_days)) or float(fold_shift_days) < 0.0):
+        raise ValueError("fold_shift_days must be a finite non-negative real scalar")
+    fold_shift_days = float(fold_shift_days)
     n_items = len(reb_arr)
     if n_items == 0:
         return np.empty(0, dtype=float)
@@ -583,6 +604,7 @@ def batch_lnL_EB(
         p_orb=float(p_orb), exptime_days=float(exptime_days),
         companion_is_host=bool(companion_is_host), nsamples=int(exposure_samples), bin_weights=bin_weights,
         secondary_to_host=secondary_to_host_flux_ratio is not None,
+        fold_shift_days=fold_shift_days,
     )
     draws = dict(
         reb_arr=reb_arr, feb_arr=feb_arr, inc_arr=inc_arr, a_cm_arr=_per_draw(a_cm_arr, n_items, "a_cm"),
@@ -597,7 +619,7 @@ def batch_lnL_EB(
                            window_meta=(
                                _observation_window_set(
                                    time, eval_times, bin_weights, exposure_samples,
-                                   exptime_days, float(p_orb))
+                                   exptime_days, float(p_orb), fold_shift_days=fold_shift_days)
                                if n_items >= _WINDOW_MIN_DRAWS else None))
 
 

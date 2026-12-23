@@ -371,7 +371,7 @@ def _run_nested_sampler(
             )
         else:
             run_kwargs["resume"] = True
-            if dynesty.__version__ == "3.0.0" and str(sampler.internal_state).endswith(".INBASE"):
+            if str(sampler.internal_state).endswith(".INBASE"):
                 # Dynesty's outer loop snapshots ncall before live-point
                 # initialization on a fresh run, but includes those calls on
                 # resume. Give its loop the same offset without changing the

@@ -4,11 +4,10 @@ A contrast curve measured at Keck/NIRC2 or Gemini/Zorro/'Alopeke is not a TESS
 measurement. Converting its limiting delta-magnitude to a TESS-equivalent limit
 needs that filter's photon response; a bare filter name is not a response. The
 tables here are reduced from the SVO Filter Profile Service's published
-transmission curves (``https://svo2.cab.inta-csic.es/svo/theory/fps/``,
-retrieved 2026-12-07). Each table keeps the published shape to a relative
-band-integrated flux error below 1e-5 for a Planck spectrum (checked against
-the full SVO tables; see the retained copy under
-``literature/svo_contrast_bands_2026-12-07/``).
+transmission curves (``https://svo2.cab.inta-csic.es/svo/theory/fps/``).
+Each table keeps the published shape to a relative band-integrated flux error
+below 1e-5 for a Planck spectrum (checked against the full SVO tables; see the
+retained SVO copy).
 
 The response is a declared filter-profile model, not an end-to-end instrument
 calibration. A curve whose facility/instrument/band does not match a table here
@@ -107,8 +106,8 @@ _TABLES = {
 }
 
 # Gemini's Alopeke and Zorro EO profiles are the same published transmission in
-# SVO (checked 2026-12-07: identical wavelength and response rows); the selected
-# id still names the instrument that observed the curve.
+# SVO (identical wavelength and response rows); the selected id still names the
+# instrument that observed the curve.
 _IDENTICAL_ALIASES = {
     "Gemini/Alopeke.EO_562": "Gemini/Zorro.EO_562",
     "Gemini/Alopeke.EO_832": "Gemini/Zorro.EO_832",

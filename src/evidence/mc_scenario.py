@@ -18,8 +18,9 @@ from trex.accelerators._jax_models import HAS_JAX_TREX, batch_lnL_EB, batch_lnL_
 from trex.foundation._numerics import _log_mean_exp, _log_weight_ess
 from trex.foundation.constants import Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
-from trex.models.likelihoods import lnL_EB, lnL_TP
+from trex.models.likelihoods import alias_fold_shift_days, lnL_EB, lnL_TP
 from trex.models.orbital_mechanics import semi_major_axis_cgs
+from trex.photometry.binning import stack_half_orbits
 from trex.populations.companion_priors import companion_hierarchical_stability_supported
 from trex.populations.priors import sample_ecc, sample_inc, sample_w
 from trex.stellar.stellar_relations import stellar_relations
@@ -436,6 +437,13 @@ def _scenario_stages(
         rng = np.random.default_rng()
 
     eff_period = period_days * 2.0 if use_2xP else period_days
+    # A curve folded at P stacks the two halves of a 2P binary orbit; one folded at 2P does not.
+    fold_shift_days = (alias_fold_shift_days(time, period_days)
+                       if use_2xP and joint_observations is None else 0.0)
+    lnL_offset = 0.0
+    if not use_2xP and joint_observations is None and baseline_likelihood is None:
+        time, flux, sigma, bin_integration_days, lnL_offset = stack_half_orbits(
+            time, flux, sigma, bin_integration_days, period_days)
 
     M_host = M_s_neighbor if M_s_neighbor is not None else M_s_Msun
     R_host = _per_draw_values(
@@ -843,7 +851,8 @@ def _scenario_stages(
                     companion_is_host=companion_is_host, nsamples=nsamples,
                     bin_integration_days=at_points(bin_integration_days),
                     **(dict(u1_EB=eb_u1[draws], u2_EB=eb_u2[draws],
-                            secondary_to_host_flux_ratio=secondary_to_host_ratio[draws]) if is_EB else {}),
+                            secondary_to_host_flux_ratio=secondary_to_host_ratio[draws],
+                            fold_shift_days=fold_shift_days) if is_EB else {}),
                 )
 
             screening = batch is original_batch and not audit
@@ -939,15 +948,6 @@ def _scenario_stages(
 
                         fast_log_weight = log_weight[idx_fast]
                         values = _screened_lnL(values, fast_log_weight, full_grid)
-                        if capture_pilot and ess_out is not None and not np.any(numerical_failures[idx_fast]):
-                            skipped = np.flatnonzero(np.isneginf(values))
-                            # The evidence cutoff bounds weights at power one only; pilot
-                            # tempering can restore their influence. A scalar tail can
-                            # lower ESS, so complete the grid before testing combined ESS.
-                            if skipped.size and (idx_reference.size
-                                                 or _log_weight_ess(values + fast_log_weight)
-                                                 < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE):
-                                values[skipped] = full_grid(skipped)
                     lnL[idx_fast] = values
                     evaluated = True
                 except (MemoryError, OSError, RuntimeError) as exc:
@@ -996,13 +996,15 @@ def _scenario_stages(
                         nsamples=nsamples,
                         bin_integration_days=bin_integration_days,
                         **(dict(u1_EB=float(eb_u1[i]), u2_EB=float(eb_u2[i]),
-                                secondary_to_host_flux_ratio=float(secondary_to_host_ratio[i])) if is_EB else {}),
+                                secondary_to_host_flux_ratio=float(secondary_to_host_ratio[i]),
+                                fold_shift_days=fold_shift_days) if is_EB else {}),
                         **angular_options(i),
                     )
                 except NumericalLikelihoodError as exc:
                     error = exc
                     lnL[i] = np.nan
                 record_numerical_failure([i], [lnL[i]], f"scalar-{kind}", error)
+    lnL += lnL_offset
 
     # Evidence = log(mean_i(exp(lnL_i + lnprior_i))). The companion occurrence
     # prior varies draw by draw for the unresolved-companion scenarios, so it
@@ -1127,8 +1129,9 @@ def _scenario_stages(
     ):
         from trex.evidence.mc_importance import make_centres
 
+        # Centres follow the transit geometry, so a draw the screen skipped still counts.
         centres = make_centres(
-            logw, occultor_quantile[0], x_ecc, x_w, x_inc, band_low,
+            np.where(transit_mask, log_weight, -np.inf), occultor_quantile[0], x_ecc, x_w, x_inc, band_low,
             population_variates, background_population if background_star is not None else None,
             seed=pilot_seed.get(), scenario=(ldc_scenario, is_planet, use_2xP),
             target_tess_mag=target_tess_mag, datasets=resolution_options.get("datasets", ()),

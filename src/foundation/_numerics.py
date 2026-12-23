@@ -129,6 +129,29 @@ _TWO_BOX_PANEL_ORDER: int = 5
 _PANEL_NODES, _PANEL_WEIGHTS = leggauss(_TWO_BOX_PANEL_ORDER)
 
 
+def _reduced_gauss_rule(nodes: np.ndarray, weights: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Gauss rule with ``count`` nodes for the discrete measure ``(nodes, weights)``.
+
+    Lanczos tridiagonalization with full reorthogonalization, then the Golub and
+    Welsch (1969, Math. Comp. 23, 221, DOI 10.1090/S0025-5718-69-99647-1)
+    eigenvalue step. Polynomials up to degree ``2 count - 1`` integrate exactly.
+    """
+    scale = float(np.max(np.abs(nodes)))
+    basis = [np.sqrt(weights / np.sum(weights))]
+    diagonal, off_diagonal = [], []
+    for step in range(count):
+        vector = nodes / scale * basis[step]
+        diagonal.append(basis[step] @ vector)
+        for _ in range(2):
+            for previous in basis:
+                vector = vector - (previous @ vector) * previous
+        if step < count - 1:
+            off_diagonal.append(np.linalg.norm(vector))
+            basis.append(vector / off_diagonal[-1])
+    values, vectors = np.linalg.eigh(np.diag(diagonal) + np.diag(off_diagonal, 1) + np.diag(off_diagonal, -1))
+    return values * scale, vectors[0] ** 2
+
+
 def _gauss_legendre_panel(lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
     """Five-point Gauss-Legendre nodes and weights mapped onto [lo, hi]."""
     nodes, weights = _PANEL_NODES, _PANEL_WEIGHTS
@@ -159,11 +182,11 @@ def _two_box_convolution_quadrature(
     widths match) on ``[-(w_bin + w_exp) / 2, +(w_bin + w_exp) / 2]`` with a
     plateau of half width ``|w_bin - w_exp| / 2`` and linear ramps elsewhere.
 
-    The trapezoid is used exactly rather than supersampled: each of its (at
-    most three) linear panels is integrated with a Gauss-Legendre rule against
-    the instantaneous forward model. This avoids ``nsamples**2`` nested
-    midpoint evaluations (400 at the production default), and constant widths
-    let the rule be cached.
+    The trapezoid is used exactly rather than supersampled: its (at most
+    three) linear panels are integrated with a Gauss-Legendre rule, and that
+    rule is reduced to the five-node Gauss rule of the whole kernel, so the
+    forward model is evaluated five times per bin. Constant widths let the
+    rule be cached.
     """
     _require_positive_width(bin_integration_days, "bin_integration_days")
     _require_positive_width(exposure_days, "exposure_days")
@@ -187,7 +210,8 @@ def _two_box_convolution_quadrature(
     weights.append(gl_weights * (half_span - nodes) * kernel_norm)
 
     offsets_array = np.concatenate(offsets)
-    weights_array = np.concatenate(weights)
+    offsets_array, weights_array = _reduced_gauss_rule(
+        offsets_array, np.concatenate(weights), _TWO_BOX_PANEL_ORDER)
     # Renormalize so the discrete kernel conserves flux exactly: the panel sum
     # is one analytically, and this removes the accumulated rounding so the
     # weights sum to one at machine precision before they are cached and shared.

@@ -103,7 +103,7 @@ def _flame_classified_giant(flags_flame):
     """Whether FLAME's first flag character marks a giant.
 
     Gaia DR3 documentation release 1.3, Sec. 20.2.1, ``flags_flame``:
-    A=1 marks a giant; A=2 means unavailable mass/age (read 2026-11-14).
+    A=1 marks a giant; A=2 means unavailable mass/age.
     A giant classification is evolutionary evidence that a temperature-only
     main-sequence substitution would contradict, whether or not a usable FLAME
     mass and radius were retained.
@@ -501,7 +501,7 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
     if inputs["relation"] == "stassun2019-eq2-no-valid-color":
         # Eq. (2)'s 0.6 mag centre-and-width prefers a solar colour and suppresses red rows; Stassun
         # Sect. 2.3.1 excludes the reddest M dwarfs from it. Admit every T that Eq. (1) gives over
-        # TICv8's colour domain instead, smoothed by the measured G error (2026-11-22). The 0.6 mag
+        # TICv8's colour domain instead, smoothed by the measured G error. The 0.6 mag
         # stays in the conditioning record as a scenario width; it is not a Gaussian or a prior
         # width here, and the interval is a relation-domain bound rather than a confidence interval.
         g = inputs["g_mag"]

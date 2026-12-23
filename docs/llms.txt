@@ -17,33 +17,36 @@
 > parallel TRICERATOPS 1.1.0. This is one scenario on two targets, not a speed
 > measurement at matched accuracy.
 >
-> Batched likelihood evaluation can run on NVIDIA GPUs through JAX when the
-> cuda12 extra is installed and a compatible GPU is visible; CPU is the default.
+> Batched likelihood evaluation runs on NVIDIA GPUs by default and on the CPU
+> otherwise; a no-CUDA install of the same package uses requirements-nocuda.txt
+> and pip install --no-deps trex. On CPU, 1,000,000 draws per scenario take
+> hours.
 
 Resolve these links relative to this file to stay on the same release.
 
-## Start here
+## Reading order
 
-- [Overview](README.md): purpose and common tasks
-- [Installation](installation.md): Python 3.12-3.14, platform requirements and CUDA
-- [Tutorial](tutorial.md): offline synthetic run, then a measured-signal workflow
+- [Overview](README.md): why a transit-like dip may not be a planet, what TREX computes and the first calls
+- [Installation](installation.md): NVIDIA (default) and without-CUDA installs, what JAX sees, verification
+- [Tutorial](tutorial.md): offline synthetic run, a known TOI in one call, then a measured-signal workflow
 - [From a TIC ID](from-tic.md): scene acquisition and its limits
-- [Prepared runs](prepared-runs.md): single-curve, joint-observation and period-measure input
-- [Outputs](outputs.md): summary.json, scenarios.csv, period-marginalization.json, failure.json and interpretation
-
-## Reference and explanation
-
-- [Full index](index.md): all pages, including the glossary and troubleshooting
-- [Inputs](inputs.md): photometry, joint observations, passbands, stellar scene, background population and units
-- [Python API](api.md): scene, target, inference, AstroImageJ and Gaia inputs
-- [From a scene](from-scene.md): offline scene, joint-dataset and contrast-curve path
 - [Concepts](concepts.md): transits, false positives, scenarios, FPP/NFPP and ESS
 - [How TREX works](how-trex-works.md): priors, forward model, evidence and limits
+- [Inputs](inputs.md): photometry, joint observations, passbands, stellar scene, background population and units
+- [Outputs](outputs.md): summary.json, scenarios.csv, period-marginalization.json, failure.json and interpretation
+- [Scenarios](scenarios.md): the 15 target and 3 per-neighbour scenarios
+- [Background population](background-population.md): TRILEGAL, the population file and the recorded fallback
+- [Prepared runs](prepared-runs.md): single-curve, joint-observation and period-measure input
+- [From a scene](from-scene.md): offline scene, joint-dataset and contrast-curve path
 - [Relationship to TRICERATOPS](differences-from-triceratops.md): provenance and source-level differences
-- [Research note](../paper/rnaas/main.pdf): two-target effective sample size comparison and its qualifications
+- [FAQ and troubleshooting](faq.md): common questions, runtimes, deferrals and error messages
+- [Python API](api.md): scene, target, inference, AstroImageJ and Gaia inputs
+- [Module and function reference](modules.md): what each module and public function does
+- [Glossary](glossary.md): every term and threshold in one place
 
-## Measurement records
+## Full index and measurement records
 
+- [Full index](index.md): every page in reading order
 - [Synthetic quick-start, CPU completion](measurements/quickstart-cpu-2026-11-10.md): one full-budget synthetic run and its limits
 - [Earlier CPU pause](measurements/quickstart-cpu-2026-11-09.md): superseded historical record
 

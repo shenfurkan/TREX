@@ -858,9 +858,8 @@ class TargetScene:
             if self.feh_dex is None:
                 raise ValueError("metallicity provenance requires the target metallicity value")
             self.metallicity_provenance = _metallicity_record(metallicity_provenance, self.feh_dex)
-        # Retained centroid diagnostic (legacy ``trex-spatial-prior-v1``).
-        # This record is not a source-assignment likelihood; centroid-derived
-        # neighbour weights remain neutral even when the diagnostic is present.
+        # A ``trex-difference-image-v1`` record weighs the neighbours; the legacy
+        # ``trex-spatial-prior-v1`` centroid diagnostic is retained and leaves them neutral.
         self.localization_evidence: Optional[Dict[str, Any]] = (
             None if localization_evidence is None else copy.deepcopy(dict(localization_evidence))
         )
@@ -1186,9 +1185,9 @@ class TargetScene:
         ``aperture_flux_fraction`` uses it instead of the joint scene share and
         the coherent joint value is retained as
         ``aperture_flux_fraction_joint_95``; otherwise the two are equal. Every
-        entry also carries a neutral ``log_prior``: the retained difference-image
-        centroid diagnostic does not implement a calibrated scenario likelihood
-        and must not reweight or delete a neighbour. Measured aperture dilution
+        entry also carries ``log_prior``: the neighbour's difference-image log
+        likelihood relative to the target, or zero without that measurement (a
+        centroid diagnostic is not one). Measured aperture dilution
         remains independently applied. Flux-only sources remain in the scene's
         aperture and dataset light budgets, not in the host evidence list.
         """
@@ -1198,6 +1197,7 @@ class TargetScene:
         log_priors = neighbor_log_priors(
             [neighbor["separation_arcsec"] for neighbor in hosts],
             self.localization_evidence,
+            [neighbor["source_id"] for neighbor in hosts],
         )
         entries: List[Dict[str, Any]] = []
         for index, neighbor in enumerate(hosts):

@@ -1,9 +1,11 @@
 # TREX
 
-TREX estimates how likely it is that a transit-like signal in TESS data comes
-from something other than a planet orbiting the target star. For a signal you
-have already found and measured, it reports a **false-positive probability
-(FPP)** and a **nearby false-positive probability (NFPP)**.
+For a new reader: why a transit-like dip may not be a planet, what TREX
+computes, and where to start. TREX estimates how likely it is that a
+transit-like signal in TESS data comes from something other than a planet
+orbiting the target star. For a signal you have already found and measured, it
+reports a **false-positive probability (FPP)** and a **nearby false-positive
+probability (NFPP)**.
 
 ## What TREX covers
 
@@ -20,11 +22,12 @@ have already found and measured, it reports a **false-positive probability
   isolated target-planet effective sample size was 17.7 and 16.5 times that of
   parallel TRICERATOPS 1.1.0. This is one scenario on two targets, not a speed
   measurement at matched accuracy.
-- Batched likelihood evaluation can run on NVIDIA GPUs through JAX when the
-  cuda12 extra is installed and a compatible GPU is visible; CPU is the default.
+- Batched likelihood evaluation runs on NVIDIA GPUs by default and on the CPU
+  otherwise. For a no-CUDA install of the same package, use
+  `requirements-nocuda.txt` and `pip install --no-deps trex`; on CPU, 1,000,000
+  draws per scenario take hours.
 
-See the [differences page](differences-from-triceratops.md) and the
-[research note](../paper/rnaas/main.pdf).
+See the [differences page](differences-from-triceratops.md).
 
 ## Why this question comes up
 
@@ -61,10 +64,12 @@ from archives or accept an externally calibrated `TargetScene`.
   identified and measured, evaluate the implemented astrophysical scenarios,
   retain its inputs and diagnostics, and expose a Python API and a prepared-file
   command line.
-- **TREX does not** search for transits, choose a period or ephemeris, calibrate
-  the light-curve noise for you, measure source localization or a
-  high-resolution contrast curve, or turn a probability into a validation or
-  confirmation. A small FPP is not a detection.
+- **TREX does not** search for transits, choose a period or ephemeris, measure
+  the depth or duration for a signal of your own, localise the source or
+  measure a high-resolution contrast curve, or turn a probability into a
+  validation or confirmation. The one-call TOI route reads catalogue
+  ephemerides and prepares the TESS data and scene. A small FPP is not a
+  detection.
 - **The standalone boundary** is the `trex` package and its public imports
   (`trex.target`, `trex.scene`, `trex.engine`, and the documented helpers). A
   host application may call them, but TREX does not depend on the host's
@@ -141,16 +146,20 @@ and refinement diagnostics are in `summary.json` (`effective_sample_sizes`,
 Install TREX from PyPI with Python 3.12 to 3.14:
 
 ```bash
-python3.14 -m venv .venv
-source .venv/bin/activate
-python -m pip install trex
+pip install trex            # NVIDIA GPU (CUDA 12), the default; with no visible GPU the same code runs on the CPU
 ```
 
-A clone that contains `uv.lock` can use `uv sync` instead. The default install
-runs JAX on the CPU. On Linux with an NVIDIA GPU and a compatible driver, the
-`cuda12` extra adds CUDA dependencies; it does not guarantee that JAX detects
-the GPU. See [Installation](installation.md) for requirements, platform limits
-and verification.
+Without CUDA, install the same package's non-CUDA requirements, then the
+package without dependencies:
+
+```bash
+pip install -r https://raw.githubusercontent.com/shenfurkan/TREX/v1.0.4/requirements-nocuda.txt
+pip install --no-deps trex
+```
+
+Without a visible GPU, trex runs the same code on the CPU. On CPU, 1,000,000
+draws per scenario take hours. See [Installation](installation.md) for
+requirements, platform limits and verification.
 
 ## First run
 
@@ -196,8 +205,6 @@ If you already know the field and need an interface:
 - [Background population](background-population.md): TRILEGAL and the fallback.
 - [FAQ and troubleshooting](faq.md): failure messages and what to do next.
 - [Glossary](glossary.md): terms used across these pages.
-- [Research note](../paper/rnaas/main.pdf): the two-target effective sample
-  size comparison and its qualifications.
 
 [The documentation index](index.md) lists every page with a one-line
 description. The Fezadan-hosted HTML viewer renders
@@ -232,9 +239,9 @@ The multi-band ground-based transit support follows the addition of
 TRICERATOPS+ (Gomez Barrientos et al. 2025, *AJ* 170, 148,
 <https://doi.org/10.3847/1538-3881/ade68b>); high-resolution imaging contrast
 curves are from the original TRICERATOPS framework. No side-by-side
-TRICERATOPS+ benchmark has been run. The
-[research note](../paper/rnaas/main.pdf) describes the two-target effective
-sample size comparison.
+TRICERATOPS+ benchmark has been run. The two-target effective sample size
+comparison is one scenario on two targets, not a speed measurement at matched
+accuracy.
 
 Please cite TREX as described in `CITATION.cff` in the TREX repository, and cite
 the Giacalone et al. paper for the scenario framework. Individual model
@@ -263,15 +270,18 @@ deferral is a statement about convergence, not a probability of zero.
 
 ## Runtime
 
-A full-budget synthetic run takes hours on a few CPU cores and tens of minutes
-to over an hour on a supported GPU. A real target can take longer, and a laptop
-may be too slow for the production budget. Runtime depends on the light curve,
-the scene,
-whether low-ESS scenarios need refinement, and the hardware. The 4,096-draw
-example finishes in minutes; production uses 1,000,000 draws per scenario.
+TREX runs on NVIDIA GPUs by default and on the CPU otherwise; for a no-CUDA
+install of the same package, use `requirements-nocuda.txt` and
+`pip install --no-deps trex`. On CPU, 1,000,000 draws per scenario take hours.
+With 1,000,000 draws per scenario, an NVIDIA GPU run of a known TOI takes
+6-25 minutes, downloads not included: ten stars are listed in the
+[README](https://github.com/shenfurkan/TREX/blob/v1.0.4/README.md#ten-known-tois-measured).
+Runtime depends on the light curve, the scene, whether low-ESS
+scenarios need refinement, and the hardware. The 4,096-draw example finishes
+in minutes.
 
-These are expectations, not a benchmark. One synthetic input does not establish
-general accuracy or CPU/GPU equivalence. The retained records are the
-[full-budget CPU completion](measurements/quickstart-cpu-2026-11-10.md) and the
-[earlier CPU pause](measurements/quickstart-cpu-2026-11-09.md); both use invented
-data.
+These are expectations from measured runs, not a benchmark. One synthetic input
+does not establish general accuracy or CPU/GPU equivalence. The retained
+records are the [full-budget CPU completion](measurements/quickstart-cpu-2026-11-10.md)
+and the [earlier CPU pause](measurements/quickstart-cpu-2026-11-09.md); both use
+invented data.

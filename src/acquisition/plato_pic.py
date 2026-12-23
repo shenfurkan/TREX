@@ -1,7 +1,7 @@
 """ESA PLATO Archive (PAX) PIC targets and contaminants for a declared cone.
 
 The target table, cone predicate and keyset columns follow the astroquery PLATO
-module and the ESA PAX TAP documentation read 2026-11-16:
+module and the ESA PAX TAP documentation:
 https://docs.astropy.org/projects/astroquery/en/latest/esa/plato/plato.html
 The contaminant table's columns are not documented there, so that query selects
 ``*`` and this module validates only the required position columns and the

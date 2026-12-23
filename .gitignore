@@ -14,3 +14,8 @@ dist/
 .vscode/
 trex-demo/
 trex-quickstart/
+AGENTS.md
+/dac.toml
+/.dac/
+
+scratch/

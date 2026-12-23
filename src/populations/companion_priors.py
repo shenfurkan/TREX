@@ -5,7 +5,9 @@ semi-major axis to Winters et al. (2019)'s projected-separation fit, assuming
 circular orbits and independent isotropic orientations and phases. Kepler's
 third law uses both masses (G21 Sect. 2.4.3 step 3).
 The higher-mass branch samples the Moe & Di Stefano (2017) Eq. 23 period
-distribution.  One shared rule,
+distribution, calibrated from 0.80 solar masses.  Between the two samples,
+0.60--0.80, a companion comes from either population, with a weight that moves
+linearly in primary mass from the first to the second.  One shared rule,
 :func:`companion_hierarchical_stability_supported`, masks companion periods
 that Mardling & Aarseth (2001) Eq. 90 makes dynamically unstable for the
 observed inner orbit; MC, scalar, JAX and nested paths all apply it.
@@ -29,7 +31,8 @@ from trex.populations._parameters import (
     WINTERS_2019_M_DWARF_MINIMUM_MASS_SOLAR, WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR,
     WINTERS_2019_M_DWARF_COMPANION_RATE, WINTERS_2019_LOG10_SEPARATION_MEAN_AU,
     WINTERS_2019_LOG10_SEPARATION_STANDARD_DEVIATION_DEX, REGGIANI_M_DWARF_Q_EXPONENT,
-    MOE2017_PRIMARY_MASS_MAXIMUM_SOLAR, MOE2017_COMPANION_FRACTION_SLOPE,
+    MOE2017_PRIMARY_MASS_CALIBRATION_MINIMUM_SOLAR, MOE2017_PRIMARY_MASS_MAXIMUM_SOLAR,
+    MOE2017_COMPANION_FRACTION_SLOPE,
     MOE2017_COMPANION_LOGPERIOD_BIN_DEX, MOE2017_LOGPERIOD_MIN_DAYS,
     MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS, MOE2017_LOGPERIOD_FIRST_BREAK_DAYS,
     MOE2017_LOGPERIOD_SECOND_BREAK_DAYS, MOE2017_LOGPERIOD_SECOND_INTEGRAL_LINEAR_COEFFICIENT,
@@ -228,13 +231,13 @@ def winters_log_semimajor_axis_parameters() -> Tuple[float, float]:
 def sample_companion_log_semimajor_axis(x: np.ndarray, M_s: float) -> np.ndarray:
     """Draw moment-matched log10(a/AU), finite real quantiles strictly in (0,1).
 
-    The primary mass is in [0.075,0.60] Msun; invalid values raise ValueError.
+    The primary mass is in [0.075,0.80] Msun; invalid values raise ValueError.
     Endpoint quantiles of the unbounded Gaussian have no finite separation.
     """
     u = unit_quantiles(x, "companion separation quantiles", open_endpoints=True)
     M_s = real_scalar(M_s, "primary mass", positive=True)
-    if not WINTERS_2019_M_DWARF_MINIMUM_MASS_SOLAR <= M_s <= WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR:
-        raise ValueError("Winters et al. (2019) M-dwarf prior requires 0.075 <= primary mass <= 0.60 solar masses")
+    if not WINTERS_2019_M_DWARF_MINIMUM_MASS_SOLAR <= M_s <= MOE2017_PRIMARY_MASS_CALIBRATION_MINIMUM_SOLAR:
+        raise ValueError("Winters et al. (2019) M-dwarf prior requires 0.075 <= primary mass <= 0.80 solar masses")
     mean, sigma = winters_log_semimajor_axis_parameters()
     return mean + sigma * _standard_normal_ppf(u)
 
@@ -448,11 +451,24 @@ def companion_population_frequency(M_s: float) -> float:
     below 0.1 Msun) have no supported stellar companion and raise rather
     than drawing a boundary twin. The other branch integrates the Moe & Di Stefano
     (2017) Eqn. 23 q > 0.3 rate corrected to the drawn stellar-q support; its
-    calibration spans 0.8--40 Msun, so 0.6--0.8 is a documented extrapolation
-    and above 40 Msun is refused.
+    calibration spans 0.8--40 Msun and above 40 Msun is refused. Between 0.60
+    and 0.80 Msun the rate moves linearly from the first to the second.
     """
+    m_dwarf, solar_type = _companion_frequency_by_law(M_s)
+    return m_dwarf + solar_type
+
+
+def _companion_frequency_by_law(M_s: float) -> Tuple[float, float]:
+    """Companions per primary drawn from the Winters and from the Moe population."""
     M_s = real_scalar(M_s, "primary mass", positive=True)
-    if M_s <= WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR:
+    # shortcut: a linear passage between two samples; replace with a companion
+    # rate and separation law measured for 0.60--0.80 Msun primaries.
+    solar_weight = min(max(
+        (M_s - WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR)
+        / (MOE2017_PRIMARY_MASS_CALIBRATION_MINIMUM_SOLAR - WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR),
+        0.0), 1.0)
+    m_dwarf = solar_type = 0.0
+    if solar_weight < 1.0:
         if M_s < WINTERS_2019_M_DWARF_MINIMUM_MASS_SOLAR:
             raise ValueError(
                 "Winters et al. (2019) M-dwarf prior requires a primary mass of at least 0.075 solar masses"
@@ -467,8 +483,26 @@ def companion_population_frequency(M_s: float) -> float:
         retained = math.expm1(exponent * math.log(grid_floor)) / math.expm1(
             exponent * math.log(survey_floor)
         )
-        return float(WINTERS_2019_M_DWARF_COMPANION_RATE * retained)
-    return min(float(_moe2017_supported_period_cumulative(M_s)[1][-1]), 1.0)
+        m_dwarf = (1.0 - solar_weight) * float(WINTERS_2019_M_DWARF_COMPANION_RATE * retained)
+    if solar_weight > 0.0:
+        solar_type = solar_weight * min(float(_moe2017_supported_period_cumulative(M_s)[1][-1]), 1.0)
+    return m_dwarf, solar_type
+
+
+def companion_law_quantile(x, M_s: float, array_module=np):
+    """Choose each draw's companion population and return its own quantile.
+
+    Returns ``(solar_type, quantile)``: draws below the Moe population's share
+    of the companions belong to it, the others to the Winters population, and
+    each part is stretched back to [0, 1]. Outside 0.60--0.80 Msun one
+    population holds every draw and the quantile is returned unchanged.
+    """
+    m_dwarf, solar_type = _companion_frequency_by_law(M_s)
+    if not (m_dwarf and solar_type):
+        return array_module.full(array_module.shape(x), solar_type > 0.0), x
+    share = solar_type / (m_dwarf + solar_type)
+    chosen = x < share
+    return chosen, array_module.where(chosen, x / share, (x - share) / (1.0 - share))
 
 
 def sample_companion_log_period(x: np.ndarray, M_s: float) -> np.ndarray:
@@ -573,7 +607,8 @@ def sample_q_companion(
     M dwarfs use the field-binary q^0.25 model of Reggiani & Meyer (2013),
     independent of the Winters projected separation, with the q floor set by
     the 0.1 Msun stellar grid; the period argument is unused there and may be
-    ``None``. The model is extrapolated beyond the M-dwarf observations'
+    ``None``. Between 0.60 and 0.80 Msun ``None`` selects this law and periods
+    select the Moe law. The model is extrapolated beyond the M-dwarf observations'
     separation and mass-ratio coverage and is not a calibrated planet-host or
     triple distribution. Higher masses use the solar-primary broken power law
     of Moe & Di Stefano (2017) Fig. 2 and Eqns. 5-7, 9 and 13, which remains
@@ -583,7 +618,9 @@ def sample_q_companion(
     u = unit_quantiles(x, "companion mass-ratio quantiles")
     M_s = real_scalar(M_s, "primary mass", positive=True)
 
-    if M_s <= WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR:
+    if M_s <= WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR or (
+        log_period_days is None and M_s < MOE2017_PRIMARY_MASS_CALIBRATION_MINIMUM_SOLAR
+    ):
         floor = _stellar_mass_ratio_floor(M_s)
         if floor >= 1.0:
             raise ValueError("bound-companion model has no supported stellar mass-ratio domain")

@@ -5,13 +5,14 @@ from functools import partial
 from typing import Any, Dict, Mapping, Optional, Tuple
 import numpy as np
 from trex.foundation._numerics import phase_bin_widths
-from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC, Msun, Rsun
+from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC, G, Msun, Rsun
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
 from trex.models.flux_calibration import renorm_flux_to_host
 from trex.models.orbital_mechanics import semi_major_axis_cgs
 from trex.populations._parameters import MOE2017_Q_TWIN_THRESHOLD
 from trex.populations.companion_priors import companion_population_frequency
+from trex.populations.period_priors import TWIN_PERIOD_PRIOR_MAX_DAYS
 from trex.populations.priors import (
     PERIOD_PRIOR_MAX_DAYS,
     PERIOD_PRIOR_MIN_DAYS,
@@ -108,11 +109,10 @@ def _scenario_prior_category(index: int) -> tuple[bool, bool]:
 def prior_unsupported_scenarios(period_days: Optional[float], count: int) -> Dict[int, str]:
     """Scenarios whose G21 period prior density is exactly zero, with the reason.
 
-    The G21 Sect. 2.4.1 density is normalized over 0.1-50 d, and a ``2 P_orb``
-    scenario takes the prior at that doubled model period. A model period
-    outside that support therefore has zero prior mass: it is prior-unsupported,
+    The G21 Sect. 2.4.1 density covers model periods of 0.1-50 d, and 0.1-100 d
+    for a ``2 P_orb`` scenario, which takes the prior at that doubled period. A
+    model period outside that support has zero prior mass: it is prior-unsupported,
     not an evaluated scenario whose sampled likelihood happened to be zero.
-    No retained extension covers a longer period, so the support is not padded.
     """
     if period_days is None:
         return {}
@@ -126,7 +126,8 @@ def prior_unsupported_scenarios(period_days: Optional[float], count: int) -> Dic
         reasons[index] = (
             "G21 2021, AJ 161, 24, Sect. 2.4.1 period prior density is zero at "
             "model period {0:.12g} d (support {1:g}-{2:g} d)".format(
-                model_period, PERIOD_PRIOR_MIN_DAYS, PERIOD_PRIOR_MAX_DAYS)
+                model_period, PERIOD_PRIOR_MIN_DAYS,
+                TWIN_PERIOD_PRIOR_MAX_DAYS if use_2xP else PERIOD_PRIOR_MAX_DAYS)
         )
     return reasons
 
@@ -182,6 +183,41 @@ def _orbit_inside_host(mass_msun, radius_rsun, period_days, is_EB, use_2xP):
         return None
     return ("a {0:.4g} d orbit does not fit outside the host star: a/R <= {1:.3g} for M = {2:.3g} Msun, "
             "R = {3:.3g} Rsun").format(orbit_days, a_rs, mass_msun, radius_rsun)
+
+
+# A host measure is excluded when an orbit outside the star has a smaller prior probability than this: the
+# evidence is at most that probability times the best likelihood. The widest orbits left only just clear the
+# star, and their transits last a large part of the period.
+_ENCLOSED_ORBIT_PROBABILITY = 1e-9
+_LEAST_STELLAR_MASS_SOLAR = 0.075
+
+
+def _orbit_inside_measured_host(distribution, period_days, is_EB, use_2xP):
+    """``_orbit_inside_host`` for a host whose mass and radius are drawn from a stellar measure.
+
+    A uniform draw of a giant's measure almost never reaches a star small enough for a short orbit, so the
+    probability of ``a >= R_host`` is integrated instead: circular orbit, point occultor, q = 1. The normal mass
+    marginal reaches zero; masses that cannot be a star are left out.
+    """
+    orbit_days = period_days * (2.0 if use_2xP else 1.0)
+    total = 2.0 if is_EB else 1.0
+    marginals = distribution.get("marginals")
+    if marginals is None:
+        mass, radius = (np.asarray(distribution[key], dtype=float) for key in ("mass_solar", "radius_solar"))
+        fits = semi_major_axis_cgs(orbit_days, mass * total * Msun) >= radius * Rsun
+        probability = float(np.asarray(distribution["weights"], dtype=float)[fits].sum())
+    else:
+        from scipy.special import ndtr
+        mean, sigma = marginals["mass_mean"], marginals["mass_std"]
+        mass = np.linspace(min(_LEAST_STELLAR_MASS_SOLAR, mean), mean + 10.0 * sigma, 20001)
+        density = np.exp(-0.5 * ((mass - mean) / sigma) ** 2) / (math.sqrt(2.0 * math.pi) * sigma * ndtr(mean / sigma))
+        # R^2 = G M / g, so a >= R asks for a surface gravity of at least G M / a^2.
+        logg = np.log10(G * mass * Msun / semi_major_axis_cgs(orbit_days, mass * total * Msun) ** 2)
+        probability = float(np.trapezoid(density * ndtr((marginals["logg_mean"] - logg) / marginals["logg_std"]), mass))
+    if probability >= _ENCLOSED_ORBIT_PROBABILITY:
+        return None
+    return "a {0:.4g} d orbit does not fit outside the host star: probability {1:.1e} over its mass and radius".format(
+        orbit_days, probability)
 
 
 class _NeighborLdcEvents:
@@ -367,10 +403,6 @@ def resolved_neighbor_host(
         host_u1_n, host_u2_n = np.atleast_1d(component.u1), np.atleast_1d(component.u2)
         physical = dict(stellar_light=source_light, target_teff_k=atmosphere["teff_k"])
     neighbor_log_prior = _validate_scalar(neighbor.get("log_prior", 0.0), "neighbor spatial log-prior", positive=False)
-    if neighbor_log_prior > 0.0:
-        raise ValueError(
-            "resolved neighbor {0} has an invalid spatial log-prior".format(index)
-        )
     return {
         "source_id": neighbor.get("source_id", index),
         "M_s": M_n,
@@ -930,7 +962,8 @@ def calc_target_evidences(
                             )
                             representative_fit_out[si]["reason"] = prior_unsupported[si]
                         continue
-                    enclosed = (None if "stellar_parameter_distribution" in host
+                    enclosed = (_orbit_inside_measured_host(host["stellar_parameter_distribution"], period_days, is_eb, x2p)
+                                if "stellar_parameter_distribution" in host
                                 else _orbit_inside_host(host["M_s"], host["R_s"], period_days, is_eb, x2p))
                     if enclosed is not None:
                         if representative_fit_out is not None:

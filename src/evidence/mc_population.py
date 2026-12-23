@@ -9,13 +9,13 @@ from trex.foundation.physical_constants import MILLIARCSECONDS_PER_ARCSECOND, PO
 from trex.populations._parameters import (
     MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS,
     MOE2017_LOGPERIOD_MAX_DAYS,
-    WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR,
 )
 from trex.populations.companion_imaging import imaging_log_prior
 from trex.populations.companion_priors import (
     _companion_log_period_from_log_separation,
     companion_hierarchical_stability_supported,
     companion_log_separation_au,
+    companion_law_quantile,
     companion_population_frequency,
     sample_companion_log_period,
     sample_companion_log_semimajor_axis,
@@ -126,7 +126,20 @@ def _host_grid_coefficients(
 
 def _bound_orbit(x_period, x_q, primary_mass):
     """Resolve the existing bound prior at one primary mass [Msun]."""
-    if primary_mass <= WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR:
+    solar_type, x_period = companion_law_quantile(x_period, primary_mass)
+    log_occurrence = math.log(companion_population_frequency(primary_mass))
+    if solar_type.all() or not solar_type.any():
+        return *_bound_orbit_of_law(x_period, x_q, primary_mass, solar_type.any()), log_occurrence
+    resolved = tuple(np.empty(x_period.shape, dtype) for dtype in (float, float, float, bool))
+    for law, rows in ((True, solar_type), (False, ~solar_type)):
+        for column, values in zip(resolved, _bound_orbit_of_law(x_period[rows], x_q[rows], primary_mass, law), strict=True):
+            column[rows] = values
+    return *resolved, log_occurrence
+
+
+def _bound_orbit_of_law(x_period, x_q, primary_mass, solar_type):
+    """Axis, period, companion mass and support from one companion population."""
+    if not solar_type:
         interior = (x_period > 0) & (x_period < 1)
         # Zero-measure Gaussian endpoints remain rejected, never clipped into the prior.
         admitted_period = np.where(interior, x_period, 0.5) if not interior.all() else x_period
@@ -141,7 +154,7 @@ def _bound_orbit(x_period, x_q, primary_mass):
         supported = (log_period >= MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS) & (
             log_period <= MOE2017_LOGPERIOD_MAX_DAYS
         )
-    return log_axis, log_period, companion_mass, supported, math.log(companion_population_frequency(primary_mass))
+    return log_axis, log_period, companion_mass, supported
 
 
 def _bound_orbits_by_mass(x_period, x_q, primary_mass):
@@ -459,6 +472,8 @@ def _draw_background_star(
         simulated_area_sq_deg=simulated_area_sq_deg,
         field_radius_arcsec=field_radius_arcsec,
     )
+    # Giacalone et al. (2021) Sect. 2.4.3 limits an unresolved star's weight to one.
+    expectation = min(expectation, 1.0)
 
     index = indices[rng.integers(0, star_count, n_draws)]
     if metallicity_out is not None:

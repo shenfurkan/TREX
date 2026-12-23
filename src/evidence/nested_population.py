@@ -12,12 +12,12 @@ from trex.foundation.physical_constants import MILLIARCSECONDS_PER_ARCSECOND, PO
 from trex.populations._parameters import (
     MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS,
     MOE2017_LOGPERIOD_MAX_DAYS,
-    WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR,
 )
 from trex.populations.companion_imaging import ContrastCurve, ImagingConstraint
 from trex.populations.companion_priors import (
     _companion_log_period_from_log_separation,
     companion_log_separation_au,
+    companion_law_quantile,
     companion_population_frequency,
     sample_companion_log_period,
     sample_companion_log_semimajor_axis,
@@ -165,18 +165,18 @@ class _BoundCompanionPopulation(NamedTuple):
         unsupported = UnresolvedPopulationDraw(
             0.0, self.host_mass, self.host_radius, self.host_teff, False
         )
-        m_dwarf = self.host_mass <= WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR
         expected = _BOUND_POPULATION_N_DIMENSIONS
         if point.shape != (expected,) or self.n_dimensions != expected:
             raise ValueError(f"bound population requires {expected} unit dimensions; old-dimensional checkpoint cannot be resumed")
         if not np.isfinite(point).all() or np.any(point < 0) or np.any(point > 1):
             raise ValueError("bound population variates must be finite and in [0, 1]")
-        if m_dwarf:
-            if point[0] == 0 or point[0] == 1:
+        solar_type, quantile = companion_law_quantile(point[0], self.host_mass)
+        if not solar_type:
+            if quantile == 0 or quantile == 1:
                 return unsupported
             log_axis = float(
                 sample_companion_log_semimajor_axis(
-                    np.array([point[0]]), self.host_mass
+                    np.array([quantile]), self.host_mass
                 )[0]
             )
             if not math.isfinite(log_axis):
@@ -198,7 +198,7 @@ class _BoundCompanionPopulation(NamedTuple):
                 return unsupported
         else:
             log_period = float(
-                sample_companion_log_period(np.array([point[0]]), self.host_mass)[0]
+                sample_companion_log_period(np.array([quantile]), self.host_mass)[0]
             )
             if not (
                 MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS <= log_period <= MOE2017_LOGPERIOD_MAX_DAYS
@@ -622,7 +622,8 @@ def background_star_population(
         contrast_separations=separations,
         contrast_values=values,
         field_radius_arcsec=field_radius_arcsec,
-        log_occurrence_weight=math.log(expectation),
+        # Giacalone et al. (2021) Sect. 2.4.3 limits an unresolved star's weight to one.
+        log_occurrence_weight=math.log(min(expectation, 1.0)),
         mh_dex=mh_dex,
         av_mag=None if av_mag is None else av_mag,
         contrast_curve=ContrastCurve(separations, values) if measured else None,

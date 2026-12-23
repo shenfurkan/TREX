@@ -82,8 +82,8 @@ def parse_votable_bytes(raw_bytes: bytes, *, require_query_status: bool = True,
                 and any(info.name == "request_date" for info in infos)):
             # VizieR 7.6 states zero matches by an executed query (request_date,
             # "Query execution date") on the requested table with no DATA and no
-            # matches INFO (real CfA/IDIA replies, 2026-12-06). A reply that
-            # never ran the query carries no execution date and is still refused.
+            # matches INFO (real CfA/IDIA replies). A reply that never ran the
+            # query carries no execution date and is still refused.
             return {"data": [], "table": None, "table_name": empty_table_name}
         if raw_table is None or raw_table.find("{*}DATA") is None:
             # Name the table and INFO the provider sent so a refused reply can be diagnosed.

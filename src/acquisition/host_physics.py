@@ -15,7 +15,7 @@ TIC_V8_COOL_DWARF_LIST_TAG = "cooldwarfs_v8"
 GAIA_FLAME_MASS_SOURCE = "gaia-dr3-flame"
 GAIA_GSPPHOT_SOURCE = "gaia-dr3-gspphot"
 GAIA_GSP_SPEC_SOURCE = "gaia-dr3-gspspec-calibrated"
-GAIA_FLAME_SPEC_RADIUS_SOURCE = "gaia-dr4-flame-spec"
+GAIA_FLAME_SPEC_SOURCE = "gaia-dr4-flame-spec"
 DERIVED_GRAVITATIONAL_MASS_SOURCE = "derived-gravitational-logg-radius"
 ANDRAE_2023_GSPPHOT_LOGG_ERROR_INFLATION = 10.0
 
@@ -201,8 +201,10 @@ def select_host_physics(target: Dict[str, Any], tic_row: Optional[Dict[str, Any]
     Precedence: a TIC v8 Cool Dwarf List row (empirical M-dwarf calibration,
     Stassun et al. 2019 Sect. 3.3) -> Gaia DR3 GSP-Phot Teff/radius with the
     FLAME -> g R^2/G -> TIC v8 mass chain -> TIC v8 Teff/radius/mass -> Gaia DR3
-    GSP-Spec Teff and Recio-Blanco et al. (2023) calibrated log g with the Gaia
-    DR4 FLAME-Spec radius and a derived g R^2/G mass. GSP-Phot is used only when
+    GSP-Spec Teff (Recio-Blanco et al. 2023) with the Gaia DR4 FLAME-Spec mass and
+    radius of one stellar-model solution; g R^2/G would pair that radius with
+    another release's log g, whose error enters the mass tenfold per dex.
+    GSP-Phot is used only when
     its Teff, log g and radius are all present, so the host Teff, radius and the
     g R^2/G mass come from one GSP-Phot solution; a row lacking log g takes the
     complete TIC v8 set instead. Raises ``ValueError`` when no source supplies
@@ -229,19 +231,14 @@ def select_host_physics(target: Dict[str, Any], tic_row: Optional[Dict[str, Any]
     else:
         values = evolved_host if isinstance(evolved_host, dict) else {}
         evolved_teff = _finite_positive(values.get("teff_k"))
-        evolved_logg = _finite_value(values.get("logg_cgs"))
         evolved_radius = _finite_positive(values.get("radius_solar"))
-        mass = _derived_mass_from_logg_radius(evolved_logg, evolved_radius)
-        if None not in (evolved_teff, evolved_logg, evolved_radius, mass):
-            mass_err = _derived_mass_error_from_logg_radius(
-                mass, _finite_value(values.get("logg_err_cgs")), evolved_radius,
-                _symmetric_error(values.get("radius_lower_solar"), values.get("radius_upper_solar")),
-            )
-            return {"teff_k": evolved_teff, "radius_solar": evolved_radius,
-                    "mass_solar": mass, "mass_solar_err": mass_err,
+        mass = _finite_positive(values.get("mass_solar"))
+        if None not in (evolved_teff, evolved_radius, mass):
+            return {"teff_k": evolved_teff, "radius_solar": evolved_radius, "mass_solar": mass,
+                    "mass_solar_err": _symmetric_error(values.get("mass_lower_solar"), values.get("mass_upper_solar")),
                     "field_sources": {"teff_k": GAIA_GSP_SPEC_SOURCE,
-                                      "radius_solar": GAIA_FLAME_SPEC_RADIUS_SOURCE,
-                                      "mass_solar": DERIVED_GRAVITATIONAL_MASS_SOURCE}}
+                                      "radius_solar": GAIA_FLAME_SPEC_SOURCE,
+                                      "mass_solar": GAIA_FLAME_SPEC_SOURCE}}
         raise ValueError("host lacks GSP-Phot Teff/log g/radius, a complete TIC v8 Teff/radius/mass, "
                          "and a GSP-Spec/FLAME-Spec solution")
     return {"teff_k": tic_physics["teff_k"], "radius_solar": tic_physics["radius_solar"],

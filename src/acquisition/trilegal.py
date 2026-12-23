@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import ssl
 import time
 from datetime import datetime, timezone
@@ -29,6 +30,7 @@ FORM_URL = "https://stev.oapd.inaf.it/cgi-bin/trilegal_1.6"
 # waits twice the longest observed non-answer; page reads keep the caller's
 # short socket timeout.
 SUBMISSION_TIMEOUT_SECONDS = 600.0
+FORM_RETRY_WAITS_SECONDS = (30.0, 60.0)
 # The standalone poller runs under one absolute window, so a slow per-attempt
 # transfer cannot extend its attempt count into an unbounded session.
 STANDALONE_POLL_ATTEMPTS = 90
@@ -201,11 +203,11 @@ def form_overrides(ra_deg, dec_deg, extinction_infty, *, field_area_sq_deg=REFER
             "extinction_infty": format(value, _FIELD_EXTINCTION_FORM_FORMAT)}
 
 
-# TRILEGAL 1.6 (https://stev.oapd.inaf.it/trilegal, retrieved 2026-11-16)
+# TRILEGAL 1.6 (https://stev.oapd.inaf.it/trilegal)
 # offers the documented Roman2024 photometric system: all WFI filters, Vega,
 # mean of all detectors from the Roman technical information effective areas
 # (March 2024), per the provider's systems page
-# https://stev.oapd.inaf.it/cmd_3.9/photsys.html (retrieved 2026-11-16).
+# https://stev.oapd.inaf.it/cmd_3.9/photsys.html.
 # The system nickname follows the provider's tab_mag_odfnew convention.
 # TRILEGAL_ROMAN_COLUMNS is the expected WFI filter set (wavelength order); no
 # acquisition path checks a returned header against it yet, so the first live
@@ -241,8 +243,9 @@ def result_url(form_url, page):
     parser.feed(page)
     parser.close()
     if not parser.hrefs:
-        detail = "response reports server busy" if "server busy" in page.lower() else "cause unknown"
-        raise TrilegalUnavailableError("TRILEGAL did not return a result link ({0})".format(detail))
+        said = " ".join(re.sub(r"<[^>]*>", " ", page).split())[:300] or "an empty page"
+        raise TrilegalUnavailableError(
+            "TRILEGAL did not return a result link; it answered: {0}".format(said), retryable=True)
     host = urlparse(form_url).netloc
     for href in parser.hrefs:
         url = urljoin(form_url, href)
@@ -528,11 +531,19 @@ def query_trilegal(session, overrides, *, timeout, poll, post_timeout=SUBMISSION
         if urlparse(url).scheme != "https" or urlparse(url).netloc != urlparse(FORM_URL).netloc:
             raise TrilegalUnavailableError("TRILEGAL form has an unexpected submission URL")
         kwargs = {"files": [(name, (None, value)) for name, value in submitted]} if encoding == "multipart/form-data" else {"data": submitted}
-        stage = "submission"
-        response = session.post(url, timeout=post_timeout, stream=True, allow_redirects=False, **kwargs)
-        response_text = _response_text(response, max_response_bytes, "form submission")
-        stage = "result-link"
-        output_url = result_url(url, response_text)
+        for wait_seconds in (*FORM_RETRY_WAITS_SECONDS, None):
+            stage = "submission"
+            response = session.post(url, timeout=post_timeout, stream=True, allow_redirects=False, **kwargs)
+            response_text = _response_text(response, max_response_bytes, "form submission")
+            stage = "result-link"
+            try:
+                output_url = result_url(url, response_text)
+                break
+            except TrilegalUnavailableError as exc:
+                # A page without any link started no simulation, so the form can be sent again.
+                if wait_seconds is None or not exc.retryable:
+                    raise
+                time.sleep(wait_seconds)
         if request_path is not None:
             _write_record(request_path, writer, _submission_record(
                 ra_deg, dec_deg, submitted, output_url, field_extinction=field_extinction,

@@ -252,9 +252,14 @@ def _blackjax_accepts_stated_error(run: Any) -> bool:
 
 
 def residual_could_flip_decision(
-    lnZ: np.ndarray, ess: Mapping[int, float], *, period_days: Optional[float] = None
+    lnZ: np.ndarray, ess: Mapping[int, float], *, period_days: Optional[float] = None,
+    unresolved: Optional[Mapping[int, float]] = None,
 ) -> bool:
-    """Whether sub-floor scenarios can flip C1/C2; zero sampled mass is unbounded."""
+    """Whether sub-floor scenarios can flip C1/C2; zero sampled mass is unbounded.
+
+    ``unresolved`` holds the log evidence [nats] a refused refinement measured for
+    a scenario. It is a second realization: the larger estimate sets the bound.
+    """
     values = _period_weighted_evidences(lnZ, period_days)
     probs, status = _normalize_probabilities(values)
     unsupported = set(prior_unsupported_scenarios(period_days, len(lnZ)))
@@ -266,9 +271,22 @@ def residual_could_flip_decision(
     scenarios = {_scenario_name(index): float(value) for index, value in enumerate(probs)}
     residual = [_scenario_name(index) for index in failures]
     zero = [_scenario_name(index) for index in failures if np.isneginf(lnZ[index])]
+    repeats = [scenarios]
+    if unresolved:
+        probs, _ = _normalize_probabilities(
+            _period_weighted_evidences(with_unresolved_estimates(lnZ, unresolved), period_days))
+        repeats.append({_scenario_name(index): float(value) for index, value in enumerate(probs)})
     return residual_could_change_decision(
-        scenarios, residual, [scenarios], **({"unbounded_residual": zero} if zero else {})
+        scenarios, residual, repeats, **({"unbounded_residual": zero} if zero else {})
     )
+
+
+def with_unresolved_estimates(lnZ: np.ndarray, unresolved: Mapping[int, float]) -> np.ndarray:
+    """Evidences [nats] with each refused refinement's estimate where it is the larger one."""
+    values = np.array(lnZ, dtype=float)
+    for index, value in unresolved.items():
+        values[index] = max(values[index], value)
+    return values
 
 
 def evidence_needs_escalation(

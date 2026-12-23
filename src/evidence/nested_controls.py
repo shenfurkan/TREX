@@ -253,16 +253,18 @@ _IMPORTANCE_DEFENSIVE_FRACTION: float = 0.1
 # NUMERICAL_POLICY: the stage's adaptive passes. A pilot under this Kish ESS is tempered so
 # its centres spread; each pass draws this many points; passes end once the plain weights reach
 # the ESS below, or at the round limit. They shape the proposal and never enter the estimate.
+# A proposal cut short of that ESS misses mass, and its stated error does not show it, so the limit
+# is a guard against a pilot that cannot settle, not a budget.
 _IMPORTANCE_PILOT_ESS: float = 200.0
 _IMPORTANCE_ADAPTATION_DRAWS: int = 100_000
-_IMPORTANCE_ADAPTATION_ROUNDS: int = 10
+_IMPORTANCE_ADAPTATION_ROUNDS: int = 30
 _IMPORTANCE_ADAPTATION_ESS: float = 1000.0
 _IMPORTANCE_ESTIMATOR: str = "nested-importance-sampling"
 # Points per worker task and per kernel-density block: memory/throughput only.
 _IMPORTANCE_EVALUATION_CHUNK: int = 1000
 _IMPORTANCE_DENSITY_CHUNK: int = 2000
 _IMPORTANCE_CHECKPOINT_SECONDS: float = 60.0
-_NATIVE_UNIT_LIKELIHOOD_VERSION: str = "quadratic-contact-float64-v1"
+_NATIVE_UNIT_LIKELIHOOD_VERSION: str = "quadratic-contact-float64-v2"
 
 
 class ImportanceEvidenceResult(NamedTuple):

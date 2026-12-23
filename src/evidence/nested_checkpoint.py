@@ -45,6 +45,28 @@ def nested_checkpoint(path, *, deadline):
         checkpoint_context.reset(token)
 
 
+def _content_digest(value):
+    """Digest [bytes] of a value's content; mapping order and shared references do not enter.
+
+    An archive record keeps its response order when it is first acquired and is
+    sorted when it is read back; both are the same input.
+    """
+    if value is None or callable(value) or isinstance(value, (str, bytes, int, float, np.ndarray, np.generic)):
+        return hashlib.sha256(pickle.dumps(value, protocol=5)).digest()
+    if isinstance(value, dict):
+        tag, parts = b"mapping", sorted(_content_digest(key) + _content_digest(item) for key, item in value.items())
+    elif isinstance(value, (list, tuple)):
+        tag, parts = b"sequence", [_content_digest(item) for item in value]
+    else:
+        reduced = value.__reduce_ex__(5)
+        if isinstance(reduced, str):
+            return hashlib.sha256(pickle.dumps(value, protocol=5)).digest()
+        # Items 3 and 4 of a reduction are iterators over list and mapping entries.
+        tag, parts = b"object", [_content_digest(list(part) if index in (3, 4) and part is not None else part)
+                                 for index, part in enumerate(reduced)]
+    return hashlib.sha256(tag + b"".join(parts)).digest()
+
+
 def checkpoint_identity(value):
     # Bind actual inputs/controls to avoid wrong-input reuse. Serialization is
     # one-way here; only the trusted native dynesty restore unpickles anything.
@@ -63,7 +85,7 @@ def checkpoint_identity(value):
         raise RuntimeError("TREX source files are unavailable for checkpoint identity")
     grid = load_triceratops_tess_grid()
     tables = grid.sha256, grid.supplement_sha256, grid.extension_sha256, grid.phoenix_sha256
-    return hashlib.sha256(pickle.dumps((sources, tables, value), protocol=5)).hexdigest()
+    return _content_digest((sources, tables, value)).hex()
 
 
 def _save_archive(path, metadata, **arrays):
@@ -247,6 +269,7 @@ class SamplerCheckpoint:
             sampler.save(str(native))
             payload = native.read_bytes()
             _save_archive(self.path, {"identity": self.identity, "monitored_calls": int(calls),
+                                     "queue_size": int(sampler.queue_size),
                                      "payload_sha256": hashlib.sha256(payload).hexdigest()},
                           payload=np.frombuffer(payload, dtype=np.uint8))
         finally:
@@ -282,6 +305,12 @@ class SamplerCheckpoint:
             sampler = dynesty.DynamicNestedSampler.restore(str(native), pool=pool)
         finally:
             native.unlink(missing_ok=True)
+        # dynesty may adopt the new pool's size; the queue length decides the proposal
+        # order, so the run keeps the one it started with.
+        queue_size = metadata.get("queue_size", sampler.queue_size)
+        for part in (sampler, sampler.sampler, sampler.batch_sampler):
+            if part is not None:
+                part.queue_size = queue_size
         if pool is not None and sampler.queue_size == 1:
             # dynesty's single-item queue passes the parent's Generator itself
             # into proposal evolution. Moving that call into a new process

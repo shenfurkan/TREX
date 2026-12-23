@@ -49,6 +49,7 @@ from trex.evidence.evidence_escalation_policy import (
     _nested_likelihood_call_cap,
     _scenario_record,
     residual_could_flip_decision,
+    with_unresolved_estimates,
 )
 from trex.evidence.marginal_likelihoods import (
     MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY,
@@ -144,6 +145,7 @@ def run_nested_escalation(
     stellar_light=None,
     joint_observations=None,
     target_distribution=None,
+    unresolved_refinements: Optional[Mapping[int, float]] = None,
 ) -> dict:
     """Re-integrate finite sub-floor scenarios with nested sampling.
 
@@ -158,6 +160,9 @@ def run_nested_escalation(
     the calibrated BlackJAX route; a resolved result whose stated uncertainty
     meets the 0.1-nat bar is accepted directly, otherwise dynesty runs with
     the configured workers. An explicit environment selection is honoured.
+
+    ``unresolved_refinements`` maps a scenario index to the log evidence a refused
+    importance refinement measured; the decision rule reads it beside ``lnZ``.
 
     ``n_live_points`` is an optional explicit live count; BlackJAX uses its
     calibrated 3,200 default when it is omitted and refuses a lower value.
@@ -210,7 +215,8 @@ def run_nested_escalation(
     # Sub-floor mass above the allowance gates the run. Within it, a residual is still
     # re-integrated while its own estimate could flip C1/C2 under C5's registered factor.
     # Missing inputs or a failed attempt stay unmet even within that allowance.
-    could_flip = residual_could_flip_decision(lnZ, ess, period_days=period_days)
+    unresolved = dict(unresolved_refinements or {})
+    could_flip = residual_could_flip_decision(lnZ, ess, period_days=period_days, unresolved=unresolved)
     gating = (
         unconverged_probability_mass(probs, ess, lnZ)
         > MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY
@@ -255,7 +261,9 @@ def run_nested_escalation(
 
     # Zero sampled weight is unbounded, so handle it before finite realized masses.
     # A failed attempt defers the combined result, not independent scenario work.
-    ordered = sorted(failures, key=lambda index: (np.isneginf(lnZ[index]), float(probs[index])), reverse=True)
+    rank, _ = _normalize_probabilities(
+        _period_weighted_evidences(with_unresolved_estimates(lnZ, unresolved), period_days))
+    ordered = sorted(failures, key=lambda index: (np.isneginf(lnZ[index]), float(rank[index])), reverse=True)
     if n_live_points is not None and _selected_nested_estimator() == "blackjax":
         _blackjax_live_points(n_live_points)
     seeds, recorded_seed = _scenario_seeds(random_seed, len(lnZ))
@@ -551,7 +559,9 @@ def run_nested_escalation(
         if unconverged_probability_mass(
             post_probs, remaining, substituted
         ) <= MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY:
-            could_flip = residual_could_flip_decision(substituted, remaining, period_days=period_days)
+            could_flip = residual_could_flip_decision(
+                substituted, remaining, period_days=period_days,
+                unresolved={key: value for key, value in unresolved.items() if key in remaining})
             if not could_flip and not outcome["unmet_scenarios"]:
                 break
 

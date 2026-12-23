@@ -14,7 +14,7 @@ import math
 
 import numpy as np
 
-from trex.models.likelihoods import simulate_EB, simulate_TP
+from trex.models.likelihoods import alias_fold_shift_days, simulate_EB, simulate_TP
 from trex.foundation._numerics import _require_positive_width, phase_bin_widths
 
 
@@ -80,7 +80,10 @@ def replay_representative_model(time, record, *, exptime_days, bin_integration_d
             options[ratio_key] = draw[ratio_key]
         model, _ = simulate_EB(
             R_EB_solar=draw["R_EB"], EB_fluxratio=draw.get("fluxratio_EB"),
-            u1_EB=draw["u1_EB"], u2_EB=draw["u2_EB"], **options,
+            u1_EB=draw["u1_EB"], u2_EB=draw["u2_EB"],
+            fold_shift_days=(alias_fold_shift_days(values, 0.5 * draw["P_orb"])
+                             if draw.get("use_2xP") else 0.0),
+            **options,
         )
     elif draw.get("is_planet") is True and draw.get("is_EB") is False:
         _require_positive_width(draw.get("R_p"), "representative planet radius")

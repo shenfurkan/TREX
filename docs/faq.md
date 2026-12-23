@@ -1,8 +1,8 @@
 # FAQ and troubleshooting
 
-This page answers the questions that come up while installing, running and
-reading TREX, and maps the common error messages to a cause. Short answers first;
-the linked pages carry the detail.
+For a new or returning user: answers to the questions that come up while
+installing, running and reading TREX, and a map of common error messages to a
+cause. Short answers first; the linked pages carry the detail.
 
 ## Scientific meaning
 
@@ -24,6 +24,23 @@ Read [Concepts](concepts.md#7-what-the-probabilities-do-not-mean).
 FPP sums every modelled explanation except a planet on the target. NFPP sums the
 explanations hosted by resolved nearby stars. NFPP is part of FPP, so it cannot
 be larger than FPP for the same normalization. [Concepts](concepts.md#4-from-evidence-to-fpp-and-nfpp).
+
+### Why does a confirmed planet get a high FPP or NFPP?
+
+Even a confirmed planet can get a high FPP or NFPP from TESS data alone. The
+one-call route uses only TESS light curves, and TESS pixels are 21 arcseconds
+wide, so a faint neighbour inside the aperture can produce the same dip as the
+target. A high NFPP is then what the TESS data allow, not a verdict on the
+planet; ground-based photometry that locates the event on the target, or
+high-resolution imaging, lowers it. A short, V-shaped transit that grazes its
+star can keep FPP above 0.01 while NFPP stays near zero: two similar stars
+grazing each other at twice the period can give nearly the same shape, which a
+radial-velocity measurement tells apart. A catalogue period too uncertain to
+place the transits of a later sector would make the result unreliable; such a
+sector is left out, and a TOI with no other sector gets the reason instead of a
+probability. A smaller uncertainty is recorded in `inputs.json` as
+`farthest_transit_timing_uncertainty_days`. The README lists current confirmed-planet
+examples.
 
 ### Why does TREX use a fixed scenario list?
 
@@ -90,11 +107,51 @@ required `jaxlib` release. [Installation](installation.md).
 
 ### Do I need a GPU?
 
-No. The default install uses CPU JAX. A full-budget run is not short: the
-recorded synthetic quick-start took 18,312 s on four x86-64 CPUs, and an earlier
-T4 GPU record of the same synthetic input took 2,273 s. Those are different code
-snapshots and are not a controlled speed benchmark; neither is a real-target
-timing. [Measurement](measurements/quickstart-cpu-2026-11-10.md).
+No. NVIDIA GPU is the default install; for a no-CUDA install of the same
+package use `requirements-nocuda.txt` and `pip install --no-deps trex`.
+Without a visible GPU, `pip install trex` runs the same code on the CPU. On
+CPU, 1,000,000 draws per scenario take hours. A recorded synthetic
+quick-start took 18,312 s on four x86-64 CPUs, and an earlier T4 GPU record of
+the same synthetic input took 2,273 s. Those are different code snapshots and
+are not a controlled speed benchmark; neither is a real-target timing.
+[Measurement](measurements/quickstart-cpu-2026-11-10.md).
+
+### How long does a run take?
+
+Ten known TOIs at 1,000,000 draws per scenario took 6-25 min each on a 4 GB laptop
+GPU or two shared T4 GPUs, downloads not included
+([table](https://github.com/shenfurkan/TREX/blob/v1.0.4/README.md#ten-known-tois-measured)).
+On CPU,
+1,000,000 draws per scenario take hours. When the one-call route
+runs on the CPU it warns: "on the CPU, 1,000,000 draws per scenario take hours;
+run on a machine with an NVIDIA GPU (`pip install trex`), or use --prepare here
+and compute on a GPU later."
+
+### Can I prepare without a GPU and compute later?
+
+Yes. `python -m trex.toi TIC DIRECTORY --prepare` (or `run_toi(..., prepare_only=True)`)
+downloads the light curves, calibrates the noise, folds the orbit and acquires
+the scene, then stops before computing probabilities. A later run into the same
+directory without `--prepare` reuses the retained TOI table, light curves and
+scene and computes the probabilities, where a GPU is available. The same split
+works for prepared inputs with `python -m trex.doctor` followed by
+`python -m trex.run`. `--prepare` is also the answer to the CPU warning: "on the
+CPU, 1,000,000 draws per scenario take hours; run on a machine with an NVIDIA
+GPU (`pip install trex`), or use --prepare here and compute on a GPU later."
+
+### Which sectors and data does the one call use?
+
+`python -m trex.toi` reads the NASA Exoplanet Archive TOI table rows for the
+TIC, downloads every SPOC 2-minute PDCSAP light curve that MAST returns for the
+star, and uses the paired SPOC target-pixel cutouts for the aperture geometry.
+It then acquires the scene with `target.from_tic` from public archives (Gaia
+DR3 neighbours, stellar parameters, metallicity, TRILEGAL background). It does
+not offer a sector filter: every SPOC 2-minute sector MAST returns is included.
+For a session with only chosen sectors, check the star's sectors in MAST
+metadata first and use the manual `target.from_tic` route on those sectors
+instead. The one call uses all TOIs of the star with a published period unless
+`toi=` / `--toi` selects one; the other TOIs' transits are removed from the
+photometry.
 
 ### How do I check whether JAX sees my GPU?
 
@@ -102,8 +159,9 @@ timing. [Measurement](measurements/quickstart-cpu-2026-11-10.md).
 python -c "import jax; print(jax.devices())"
 ```
 
-CPU-only output is a supported configuration. Installing the `cuda12` extra is
-not a GPU test; the driver and device must also be visible to JAX.
+CPU devices are a supported result: without a visible GPU, trex runs the same
+code on the CPU. See [Installation](installation.md) for the no-CUDA route and
+what dependencies JAX sees.
 
 ### Why will the example not run a second time?
 
@@ -228,20 +286,23 @@ estimate depends on a few draws. TREX may refine a scenario, defer the result, o
 report why a scenario was unavailable. A high ESS is not proof that all
 important possibilities were sampled.
 
-### Why did my run defer instead of reporting an FPP?
+### What does a deferred result mean?
 
-The engine publishes a result only when the evidence set passes its convergence
-routing. Common causes:
+A deferred result means TREX refused to publish FPP or NFPP because the
+evidence is missing, insufficient or has not converged. It writes
+`failure.json` (for the one-call route, `TOI-<number>/result/failure.json`)
+with `operational_diagnosis.status: deferred`, the reason and the next action,
+and no probability table. A deferral is not a probability of zero and not a
+planet rejection. Read its diagnosis before a new attempt; a wall-time pause is
+separate: it leaves a checkpoint and exit 75, not a deferred result.
+
+Common causes:
 
 - a scenario stayed below 100 effective draws and held more than 10⁻³ of the
   normalized probability after any attempted refinement,
 - a sampled scenario had no finite weight and could flip the decision,
 - a supported likelihood failed numerically,
 - a required input was missing.
-
-A deferral is a refusal to publish an unconverged number. It is not a low FPP.
-A wall-time pause is a separate outcome: it leaves a checkpoint and exit 75,
-not a deferred result.
 
 ### Why is there no summary or FPP?
 
@@ -261,9 +322,10 @@ there, the run defers.
 
 ### Which nested estimator is used?
 
-dynesty by default, with 400 live points and an evidence tolerance of 0.05
-nats. The opt-in BlackJAX route is experimental. Set
-`TREX_NESTED_ESTIMATOR=blackjax` to select it; any other value raises. The
+On a GPU, TREX tries BlackJAX first and accepts one finished run whose stated
+error is at most 0.1 nat; otherwise, and on a CPU, it uses dynesty with 400 live
+points and an evidence tolerance of 0.05 nats. Set `TREX_NESTED_ESTIMATOR` to
+`dynesty` or `blackjax` to choose one; any other value raises. The
 selected estimator is recorded in the prepared-run binding.
 
 ### Is the BlackJAX route validated?
@@ -274,8 +336,9 @@ separate 50-seed runs, and a one-parameter exponential for 100 of 100. A nat is
 the natural-log unit of evidence
 ([Concepts](concepts.md#3-priors-likelihood-and-evidence)). The route is not
 calibrated for real scenes, multimodal likelihoods or GPU execution, and the
-native Gaussian baseline still requires dynesty. dynesty remains the default.
-[How TREX works](how-trex-works.md#the-opt-in-blackjax-estimator).
+native Gaussian baseline still requires dynesty. Set
+`TREX_NESTED_ESTIMATOR=dynesty` to avoid the route on a GPU.
+[How TREX works](how-trex-works.md#the-blackjax-estimator).
 
 ### Why does a paused run exit with 75?
 
@@ -289,7 +352,7 @@ not delete the checkpoint.
 Yes, from a retained BlackJAX checkpoint. The route keeps its own native
 `.blackjax.npz` state and continues at a complete boundary under the same input
 and control identity. The prepared-run binding records the estimator, so resume
-with the same estimator; do not switch it. BlackJAX remains experimental. See
+with the same estimator; do not switch it. See
 [Checkpoints and resume](outputs.md#4-checkpoints-and-resume).
 
 ## Reading the outputs

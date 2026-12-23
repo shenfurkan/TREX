@@ -41,6 +41,14 @@ def _declared_requirements(project):
             for value in values]
 
 
+def _declared_marker(requirement, extra):
+    marker = str(requirement.marker) if requirement.marker is not None else ""
+    if extra:
+        extra_marker = f'extra == "{extra}"'
+        marker = f"{marker} and {extra_marker}" if marker else extra_marker
+    return marker
+
+
 @pytest.fixture(scope="module")
 def standalone_distributions(tmp_path_factory):
     directory = tmp_path_factory.mktemp("standalone-dist")
@@ -59,7 +67,7 @@ def test_standalone_wheel_and_sdist_are_exonym_free_and_rebuildable(standalone_d
     source_files.extend(path for path in (SOURCE / "_data").iterdir() if path.is_file())
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     declared = {(canonicalize_name(item.name), tuple(sorted(item.extras)), str(item.specifier),
-                 f'extra == "{extra}"' if extra else "")
+                 _declared_marker(item, extra))
                 for extra, item in _declared_requirements(project)}
     with zipfile.ZipFile(wheel) as archive:
         assert not any(name.startswith("exonym/") for name in archive.namelist())

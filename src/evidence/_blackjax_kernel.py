@@ -10,7 +10,7 @@ The prior is uniform on the unit cube; the supplied native integrand retains
 the scientific transforms/support. Invalid numerical evaluations are errors,
 including proposals the slice sampler would otherwise reject. Physical zeros
 remain negative infinity. Raw dead/live states and caller-owned keys are kept.
-``integrate`` is experimental; only TREX_NESTED_ESTIMATOR=blackjax selects it.
+``integrate`` is calibrated on synthetic controls only.
 Transition correctness and compression error do not establish calibration.
 
 Uses BlackJAX 1.7.1's NSS constrained-step and base-state APIs, not its adaptive

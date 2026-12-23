@@ -1,14 +1,14 @@
 """Read GALAH DR3 abundance rows and validate Gaia associations.
 
 Cold acquisition uses Data Central's ADQL main-star table instead of streaming
-the 833 MB official allstar FITS.  The live TAP service (read 2026-11-15,
-https://datacentral.org.au/vo/tap/sync) exposes ``galah_dr3.main_star``; its
+the 833 MB official allstar FITS.  The live TAP service
+(https://datacentral.org.au/vo/tap/sync) exposes ``galah_dr3.main_star``; its
 ``TAP_SCHEMA.columns`` description names ``source_id`` as the Gaia DR2
 source_id, so the targeted query is keyed by the DR2 counterparts already
-obtained from ``gaiaedr3.dr2_neighbourhood``.  The GALAH DR3 page (read
-2026-11-14, https://www.galah-survey.org/dr3/the_catalogues/) names Data
-Release 3.2 and the ``_v2`` allstar FITS; Data Central's GALAH update page (read
-2026-11-14, https://docs.datacentral.org.au/galah/dr3/updates/) states that DR3.2
+obtained from ``gaiaedr3.dr2_neighbourhood``.  The GALAH DR3 page
+(https://www.galah-survey.org/dr3/the_catalogues/) names Data
+Release 3.2 and the ``_v2`` allstar FITS; Data Central's GALAH update page
+(https://docs.datacentral.org.au/galah/dr3/updates/) states that DR3.2
 did not change the main-star stellar parameters or abundances, only Gaia
 identifiers/astrometry and radial velocities.  The TAP table therefore carries
 the same [Fe/H] values while its identity join stays DR2; the DR3 identity is

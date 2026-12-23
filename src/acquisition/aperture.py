@@ -18,7 +18,7 @@ from .transport import AcquisitionError
 from trex.runtime.logging import host_logger
 
 # Official SPOC PRF product geometry, from PRF_BASE_URL + start_s0001/00README.txt and
-# start_s0004/00README.txt (STScI, retrieved 2026-10-27).
+# start_s0004/00README.txt (STScI).
 TESS_PRF_PHYSICAL_PIXELS_PER_AXIS = 13
 TESS_PRF_SAMPLES_PER_PIXEL = 9
 TESS_PRF_ARRAY_PIXELS_PER_AXIS = TESS_PRF_PHYSICAL_PIXELS_PER_AXIS * TESS_PRF_SAMPLES_PER_PIXEL
@@ -414,7 +414,7 @@ def _pixel_grid(shape):
 def detector_prf_image(shape, x_pixel, y_pixel, template, oversampling):
     """Sample the already pixel-integrated SPOC PRF without renormalization.
 
-    STScI ``PRF_BASE_URL`` + start_s0001/00README.txt (retrieved 2026-10-27)
+    STScI ``PRF_BASE_URL`` + start_s0001/00README.txt
     defines 9x9 intra-pixel samples of the pixel response, not an optical PSF. Averaging
     neighbouring samples again convolves a second detector pixel into the PRF.
     """

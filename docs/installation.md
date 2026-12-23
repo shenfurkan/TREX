@@ -1,8 +1,8 @@
 # Installation
 
-This page covers installing TREX, the platforms it can run on, and the checks
-that show an installation is intact. The package metadata declares `trex`
-version `1.0.4` and Python `>=3.12,<3.15`.
+For anyone installing TREX: supported platforms, the NVIDIA (default) and
+without-CUDA installs, and checks that show an installation is intact. The
+package metadata declares `trex` version `1.0.4` and Python `>=3.12,<3.15`.
 
 ## Requirements and support status
 
@@ -41,16 +41,24 @@ as results. The synthetic example described below runs offline.
 
 ## Distribution
 
-The distribution and import name are both `trex`. Install TREX from PyPI:
+The distribution and import name are both `trex`. Install it from PyPI:
 
 ```bash
-python3.14 -m venv .venv
-source .venv/bin/activate
-python -m pip install trex
+pip install trex            # NVIDIA GPU (CUDA 12), the default; with no visible GPU the same code runs on the CPU
 ```
 
-The unrelated pre-1.0 releases on PyPI have been yanked. The pin selects
-this exact release.
+Without CUDA, install the same package's non-CUDA requirements from this
+release, then the package without dependencies:
+
+```bash
+pip install -r https://raw.githubusercontent.com/shenfurkan/TREX/v1.0.4/requirements-nocuda.txt
+pip install --no-deps trex
+```
+
+The requirements URL requires the `v1.0.4` tag. Without a visible GPU, trex
+runs the same code on the CPU. `trex[cuda12]` is accepted and equals the
+default `trex` install. The unrelated pre-1.0 releases on PyPI have been
+yanked.
 
 There are no console-script entry points. Run the installed modules with
 `python -m`.
@@ -66,6 +74,10 @@ python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install .
 ```
+
+A clone install builds the default `trex` with NVIDIA GPU dependencies. For a
+no-CUDA install from a clone, install the repository's
+`requirements-nocuda.txt` first, then `python -m pip install --no-deps .`.
 
 ### Editable or developer install
 
@@ -135,44 +147,47 @@ before using it. A full commit hash also works in place of `<tag>`. A missing
 or misspelled reference fails during clone or checkout. If no tag exists,
 install from a clone and record the commit.
 
-### CUDA 12 extra
-
-The default installation uses JAX on the CPU. The only optional extra is
-`cuda12`, declared as `jax[cuda12]>=0.11.2,<0.12`. On Linux with an NVIDIA GPU
-and a compatible driver, install it from PyPI:
+### NVIDIA GPU (default)
 
 ```bash
-python -m pip install "trex[cuda12]"
+pip install trex
 ```
 
-From a clone, use:
+The default `trex` distribution includes NVIDIA GPU support through
+`jax[cuda12]>=0.11.2,<0.12`. System requirement: Linux x86-64 with an NVIDIA GPU
+and a compatible NVIDIA driver visible to JAX. Without a visible GPU, the same
+code runs on the CPU. `trex[cuda12]` is accepted and equals the default install.
+
+### Without CUDA
+
+Install the same `trex` package without CUDA by installing its non-CUDA
+requirements from this release and then the package without dependencies:
 
 ```bash
-python -m pip install '.[cuda12]'
+pip install -r https://raw.githubusercontent.com/shenfurkan/TREX/v1.0.4/requirements-nocuda.txt
+pip install --no-deps trex
 ```
 
-or with uv:
+The requirements URL requires the `v1.0.4` tag. It installs the dependencies
+without CUDA, and `trex` is then installed without re-resolving them. System
+requirement: the supported Python and platform in the table above; no GPU is
+needed. On CPU, 1,000,000 draws per scenario take hours.
 
-```bash
-uv sync --locked --python 3.14 --extra cuda12
-```
-
-From a Git URL, name the extra in the requirement, using an existing tag or
-commit reference as above:
-
-```bash
-python -m pip install "trex[cuda12] @ git+https://github.com/shenfurkan/TREX@<tag>"
-```
-
-Installing the extra is not a GPU test. JAX still needs a compatible NVIDIA
-driver and a device it can see. Check with:
+### Check what JAX sees
 
 ```bash
 python -c "import jax; print(jax.devices())"
 ```
 
-CPU-only output is a supported configuration. The CUDA 12 extra is a
-Linux/NVIDIA path; macOS arm64 uses the default CPU install.
+An NVIDIA install without a visible GPU falls back to CPU devices and runs the
+same code. CPU devices are a supported configuration.
+
+### Switching installs
+
+There is one package, `trex`. To switch between the default NVIDIA install and
+the no-CUDA install, uninstall `trex` first (`python -m pip uninstall trex`),
+then install with the chosen commands above. Use a fresh environment to avoid
+leaving packages from the previous dependency set behind.
 
 ## Dependencies
 
@@ -194,8 +209,8 @@ Transitive packages come from the resolver, or from `uv.lock` when using
 | `jaxoplanet` | `>=0.1.0` | Native JAX transit and limb-darkening models |
 | `equinox` | `>=0.13.8` | JAX model component |
 | `optax` | `>=0.2.8` | JAX optimisation component |
-| `dynesty` | `>=3.0.0` | Default nested-sampling refinement for low-ESS scenarios |
-| `blackjax` | `>=1.7.1` | Experimental opt-in nested-slice estimator |
+| `dynesty` | `>=3.0.0` | Nested-sampling refinement for low-ESS scenarios |
+| `blackjax` | `>=1.7.1` | Nested-slice estimator, tried first on a GPU |
 | `gaiadr3-zeropoint` | `>=0.1.0` | Gaia DR3 parallax zero-point tables |
 | `requests` | `>=2.34.2` | Archive HTTP transport |
 | `urllib3` | `>=2.8.0` | HTTP retry policy |
@@ -204,9 +219,12 @@ Transitive packages come from the resolver, or from `uv.lock` when using
 
 `setuptools>=83` is a build requirement, not a direct runtime dependency.
 
-The optional `cuda12` extra is separate from this table:
-`jax[cuda12]>=0.11.2,<0.12`. It is not installed by `pip install .` or a plain
-`uv sync`.
+The default `trex` distribution carries NVIDIA CUDA 12 support on Linux x86-64
+through `jax[cuda12]>=0.11.2,<0.12`. The no-CUDA route installs the non-CUDA
+requirements from `requirements-nocuda.txt` and then installs `trex` with
+`--no-deps`. `trex[cuda12]` is accepted and equals the default `trex` install.
+The exact dependency sets are recorded in the wheel metadata and in
+`requirements-nocuda.txt`.
 
 The package data declaration includes `_data/*.csv` and `_data/*LICENSE`, so an
 installed wheel carries the bundled limb-darkening and response tables under
@@ -218,25 +236,14 @@ Importing the `trex` namespace performs no device or network work:
 
 ```bash
 python -c "import trex; print(trex.__file__)"
-```
-
-The path should be the environment or checkout you installed, not a different
-Python installation. The operational entry points are modules:
-
-```bash
-python -m trex.doctor --help
 python -c "import jax; print(jax.devices())"
+python -m trex.doctor --help
 python -m trex.example /tmp/trex-demo
 ```
 
-- `python -m trex.doctor --help` lists the input check, the optional MAST probe
-  and the failure-record grouping mode. With an input directory,
-  `python -m trex.doctor INPUT_DIR` runs the engine's pre-draw admission checks
-  with zero evidence draws; it does not run inference or establish convergence.
-  `--mast-tic` performs a real, time-bounded MAST metadata query. The synthetic
-  example's `inputs/` directory is not a prepared-run input directory.
-- `jax.devices()` should report at least one device. CPU devices are a supported
-  configuration.
+- `python -c "import jax; print(jax.devices())"` shows what JAX sees: NVIDIA GPU
+  devices when a compatible GPU and driver are visible, otherwise CPU devices.
+  CPU execution is a supported configuration.
 - `python -m trex.example /tmp/trex-demo` builds an invented target, two
   invented neighbours and an artificial dip, then runs the real engine at 4,096
   draws per scenario with `nsamples=4`. It refuses an existing directory. A
@@ -288,8 +295,8 @@ different dependency sets equivalent.
 | `ModuleNotFoundError: No module named 'trex'` | A different interpreter or an inactive environment | Run `python -c "import sys; print(sys.executable)"`; activate the environment and reinstall with the same `python` |
 | `ERROR: Package 'trex' requires a different Python` | The interpreter is outside 3.12-3.14 | Create the environment with `python3.12` and use its `python -m pip` |
 | `FileExistsError` from the example | The output directory already exists | Choose a new directory. The example will not overwrite an earlier run |
-| JAX reports CPU devices only | The default CPU installation, or no visible GPU | This is supported. Use it as is unless a GPU was intended |
-| The CUDA extra is installed but JAX still reports CPU | The driver or device is not visible, or CUDA setup fell back to the reference path | Check `jax.devices()` and the driver. Look for the warning `JAX setup failed; CPU reference execution selected`; check that the CUDA 12 JAX wheels and `nvidia-nvjitlink-cu12` are in `pip freeze` |
+| JAX reports CPU devices only | The install found no visible GPU, or this is the no-CUDA install | This is supported: TREX runs the same code on the CPU. On CPU, 1,000,000 draws per scenario take hours; use a machine with a visible NVIDIA GPU for production runs |
+| The NVIDIA install is present but JAX still reports CPU | The driver or device is not visible, or CUDA setup fell back to the reference path | Check `jax.devices()` and the driver. Look for the warning `JAX setup failed; CPU reference execution selected`; check that the CUDA 12 JAX wheels and `nvidia-nvjitlink-cu12` are in `pip freeze` |
 | `python -m trex.doctor` with no arguments exits with an argparse error | The command needs one of its documented modes | Run `python -m trex.doctor --help`; no-argument invocation is not an install check |
 | The example runs but `target.from_tic` fails | Archive or network access is unavailable | `from_tic` needs network access; `python -m trex.doctor --mast-tic TIC_ID` is a bounded MAST metadata probe, not a full acquisition test |
 
@@ -306,3 +313,14 @@ fallback rather than fabricating a GPU capability.
 - [Python API](api.md) for the calls used above.
 - [Outputs](outputs.md) for `summary.json`, `scenarios.csv` and failure records.
 - [FAQ and troubleshooting](faq.md) for the message-level answers.
+
+## Experimental: AMD GPUs
+
+With ROCm 7 installed on the system, use the no-CUDA commands above, then
+install the ROCm JAX build:
+
+```bash
+pip install "jax[rocm7-local]>=0.11.2,<0.12"
+```
+
+It is supported by JAX but not tested by TREX.

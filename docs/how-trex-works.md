@@ -1,8 +1,9 @@
 # How TREX works
 
-This page answers the question "what is the program actually computing?" It
-follows one run from the inputs to the reported probabilities, explains why each
-step exists, and states the assumptions each step makes. Read
+For a reader checking the method: this page answers the question "what is the
+program actually computing?" It follows one run from the inputs to the reported
+probabilities, explains why each step exists, and states the assumptions each
+step makes. Read
 [Concepts](concepts.md) first if false-positive probability (FPP), evidence or a
 prior is still unfamiliar.
 
@@ -29,7 +30,7 @@ folded light curve + fixed sigma + stellar scene + measured period, depth, expos
         │
         ├─ if the production-budget Monte Carlo set fails the convergence routing:
         │     stage 1: MC-pilot defensive importance sampling
-        │     stage 2: nested sampling (dynesty default; BlackJAX opt-in)
+        │     stage 2: nested sampling (BlackJAX first on a GPU, else dynesty)
         │
         ├─ add the period factor once to every scenario
         ├─ normalize in log space → P_i
@@ -50,7 +51,7 @@ or resumed run cannot apply that factor twice.
 |---|---|---|---|
 | Monte Carlo | prior draws, forward model, likelihood, occurrence weights | log-mean-exp; Kish ESS | `lnZ_MC`, ESS per scenario |
 | MC-pilot importance | reweight the high-weight region with a kernel proposal | 1,000,000 draws; 10% defensive prior; ESS floor and 0.1-nat bar | refined `lnZ` for accepted scenarios |
-| Nested sampling | integrate the same prior and likelihood with live points | dynesty 400 live, 0.05-nat tolerance; ensemble of three and 0.1-nat bar | substituted `lnZ` and error |
+| Nested sampling | integrate the same prior and likelihood with live points | GPU: BlackJAX 3,200 live, one run within the 0.1-nat bar; otherwise dynesty 400 live, 0.05-nat tolerance, ensemble of three and 0.1-nat bar | substituted `lnZ` and error |
 | Normalization | add the period factor once, normalize in log space | log-sum-exp | `P_i`, `FPP`, `NFPP` |
 | Routing | check the convergence gate; the FPP/NFPP thresholds are display only | ESS floor and 10⁻³ mass allowance | publish, or defer with diagnostics |
 
@@ -79,9 +80,12 @@ al. use 0.63 `M_sun` for their stellar-property relations (Section 2.3), but the
 paper gives no numeric mass boundary for the radius prior itself; adopting that
 threshold is not a published occurrence cutoff.
 
-The 0.60–0.80 `M_sun` bound-companion band uses the Moe & Di Stefano branch
-below its 0.8 `M_sun` calibration limit. That is a documented extrapolation, not
-a calibrated interpolation. Primaries above 40 `M_sun` are refused rather than
+Between 0.60 `M_sun`, where the M-dwarf sample ends, and 0.80 `M_sun`, where the
+Moe & Di Stefano calibration begins, a bound companion comes from either
+population. The weight moves linearly in primary mass from the first to the
+second, so the companion frequency rises smoothly from 0.31 to 0.47 and the
+separation and mass-ratio laws change with it. The linear passage is a modelling
+choice, not a measurement. Primaries above 40 `M_sun` are refused rather than
 extrapolated.
 
 The planet radius prior is applied to every planet scenario, including the
@@ -159,7 +163,10 @@ third source according to the scenario.
 
 `EBx2P` uses a model period of `2P` and evaluates both eclipses at the observed
 times. Physically it represents a pair whose true period is twice the period of
-the observed dips, so only one of the two eclipses appears in the folded signal.
+the observed dips, so its two eclipses alternate as odd and even events. On a
+light curve folded at `2P` the model must therefore match the depth and spacing
+of both; on one folded at `P`, where the two are stacked, TREX compares
+`0.5 [F(t) + F(t + P)]` and unequal or unevenly spaced eclipses can hide.
 The `x2P` label applies to every binary family: `EBx2P`, `PEBx2P`, `SEBx2P`,
 `DEBx2P`, `BEBx2P`, `NEBx2P`.
 
@@ -173,7 +180,7 @@ it uses their Eq. 17 period-dependent power law. The `EB`/`EBx2P` split at
 
 An unresolved bound companion is drawn from a stellar multiplicity model:
 
-- For primaries above 0.60 `M_sun`, the companion period distribution is the
+- For primaries from 0.80 `M_sun`, the companion period distribution is the
   Moe & Di Stefano (2017) Eq. 23 cumulative frequency over
   `0.2 ≤ log10(P/day) ≤ 8.0`, with period-dependent mass-ratio slope and twin
   fraction. The companion frequency is corrected for the drawn mass-ratio
@@ -231,7 +238,7 @@ The expected number of such stars inside the field is the population's surface
 density times the field area:
 
 ```text
-λ_bg = N_stars / (A_sim · 1.296×10⁷ arcsec² deg⁻²) · π r_limit²
+λ_bg = min(1, N_stars / (A_sim · 1.296×10⁷ arcsec² deg⁻²) · π r_limit²)
 ```
 
 with `A_sim` the simulated sky area of the TRILEGAL query in square degrees, the
@@ -327,7 +334,7 @@ normal. TREX selects `u1`, `u2` from the host's effective temperature, surface
 gravity and metallicity:
 
 - Inside the packaged 3500–10000 K, 3.5–5.0 dex reference grid, it uses the
-  nearest 250 K / 0.5 dex node of the vendored TRICERATOPS 1.0.20 TESS table.
+  nearest 250 K / 0.5 dex node of the vendored TRICERATOPS TESS table.
   A request that falls back to the nearest node with a boundary clamp is
   recorded.
 - Outside those bounds, a host inside a complete published four-node cell of
@@ -470,9 +477,10 @@ ln L(θ) = −0.5 Σ_i (F_obs,i − F_model,i(θ))² / σ_i²
 The production `σ` is calibrated once on the native, unfolded cadence:
 `calibrate_trex_noise` measures, per retained sector,
 `max(1, std(z)) × max(1, β)` with `z = (flux − out-of-transit median)/σ` and
-`β` the Pont et al. (2006) binned-RMS factor at `T14/cadence`. The caller
-multiplies the maximum of that per-sector factor over the retained sectors into
-`σ` once, and every scenario uses the result. A sector that cannot support the
+`β` the Pont et al. (2006) binned-RMS factor at `T14/cadence`. `trex.toi`
+multiplies each sector's own factor into that sector's `σ` once, before folding,
+and every scenario uses the result; the record also keeps the largest factor as
+`native_uncertainty_factor`, for information. A sector that cannot support the
 estimate defers; TREX never falls back to `β = 1`.
 The default calibration mask assumes a circular phase-0.5 secondary; declare
 a measured eccentric secondary through `event_windows`.
@@ -523,10 +531,13 @@ EB:      p(P) ∝ P^5.0   for 0.1 ≤ P ≤ 0.3 d
                 P^0.5   for 0.3 < P ≤ 50 d
 ```
 
-TREX evaluates the integral over `[P − 0.1, P + 0.1]`, clamping the centre so
-the window stays inside the 0.1–50 d support and is never silently truncated.
-It does not renormalize the result into a per-bin density. `x2P` scenarios apply
-the prior at `2P`, because that is the model's physical period.
+TREX evaluates the integral over the part of `[P − 0.1, P + 0.1]` that lies in
+the 0.1–50 d support; it does not renormalize the result into a per-bin density.
+`x2P` scenarios apply the prior at `2P`, because that is the model's physical
+period. The authors run observed periods up to 50 d, so for these binaries the
+law continues to 100 d with the same normalization; ending it at 50 d would leave
+every signal longer than 25 d without a result. Above 50.05 d TREX derives no
+FPP or NFPP and reports `prior-unsupported`.
 
 This factor is applied once, when probabilities are formed, and is recorded per
 scenario in `period_log_priors`. It is not folded into the stored evidence and
@@ -635,7 +646,8 @@ changes cost, not the integral.
 ### CPU and accelerator paths
 
 Where a scenario provides a native callback, TREX evaluates the same batched
-float64 JAX kernel on CPU and GPU. Draws in its domain can use the kernel up
+JAX kernel on CPU and GPU: the transit model in `TREX_MC_PRECISION` (`float32`
+unless set to `float64`), likelihood and evidence sums in float64. Draws in its domain can use the kernel up
 to but not including eccentricity `e = 1`. The dispatcher can reduce the
 working set after an allocation failure without reducing the draw budget.
 When Monte Carlo re-evaluates a failed batch on the NumPy reference path,
@@ -739,11 +751,13 @@ Monte Carlo pilot draws: a kernel density concentrated on the high-weight
 region in occultor radius, eccentricity, argument of periastron, the
 transit-conditioned inclination, and the population/host variates. Each kernel
 takes the shape of its nearest neighbours' scatter, so the density follows a
-thin or curved solution (Givens & Raftery 1996). Up to ten tempered passes move
+thin or curved solution (Givens & Raftery 1996). Up to 30 tempered passes move
 it onto the high-weight region before the estimate, which uses only fresh
 draws. Period is not a proposal dimension; it is fixed by the scenario. One
 tenth of the estimation draws come from the prior and the rest from the kernel
-density. The stage evaluates the same scenario model with the scenario's native
+density. The stated error covers the solutions that the proposal reached: when a
+scenario has two well separated solutions, one run can settle on one of them, so
+repeat a decisive result with another `--seed`. The stage evaluates the same scenario model with the scenario's native
 kernel where available (orbits and sums in float64, limb darkening at
 `TREX_MC_PRECISION`), and a float64 scalar CPU integrand otherwise.
 
@@ -751,7 +765,8 @@ A refined estimate is accepted only if its ESS reaches the floor, its standard
 error is at most 0.1 nat, and it agrees with the Monte Carlo estimate within
 three combined standard errors (one-sided: a refined estimate below Monte Carlo
 beyond that tolerance is refused). The agreement check catches a proposal that
-missed a mode, which ESS and its own error estimate cannot see.
+missed a mode the Monte Carlo draws had weighted, which ESS and its own error
+estimate cannot see; a mode that neither stage reached stays unseen.
 
 ### Stage 2: nested sampling
 
@@ -765,9 +780,14 @@ integrand samples the inclination variate only inside the transiting band and
 carries the factor `ln(1 − band_low)` to restore the excluded prior mass; the
 excluded band has zero likelihood, so the integral is unchanged.
 
-The default estimator is **dynesty** (Speagle 2020), a dynamic nested sampler
+The estimator depends on the device. On an admitted GPU, with
+`TREX_NESTED_ESTIMATOR` unset, no explicit live count, no fitted baseline, no
+supplied target population and no joint observations, a scenario is first run once
+with **BlackJAX** nested slice sampling. That result is accepted when the run
+finished and its stated error is at most 0.1 nat; no ensemble checks it.
+Otherwise, and always on a CPU, TREX uses **dynesty** (Speagle 2020), a dynamic nested sampler
 using random slice sampling, with 400 live points and an evidence tolerance of
-0.05 nat. A scenario's nested estimate is not accepted on a single run's
+0.05 nat. A scenario's dynesty estimate is not accepted on a single run's
 reported error. TREX runs an ensemble of three independent nested runs and
 requires the ensemble's standard error to meet 0.1 nat. A scenario whose
 estimated probability is at most one tenth of the unconverged allowance
@@ -790,10 +810,11 @@ Practical limits of this stage:
   smaller budget remains a software check, not production-budget scientific
   evidence.
 
-### The opt-in BlackJAX estimator
+### The BlackJAX estimator
 
-Setting `TREX_NESTED_ESTIMATOR=blackjax` selects the experimental BlackJAX
-nested-slice route instead of dynesty. Its status in this version:
+BlackJAX nested slice sampling is tried first on a GPU, as described above.
+`TREX_NESTED_ESTIMATOR=blackjax` selects it everywhere and
+`TREX_NESTED_ESTIMATOR=dynesty` turns it off. Its status in this version:
 
 - It runs at 3,200 live points, with a logical-call ceiling derived from the live
   count and dimension: 4,000,000 at 3,200 live in four dimensions. A lower
@@ -936,12 +957,14 @@ whether the result applies to a given signal.
 - **Background stars have no retained sky positions.** A simulated background
   star cannot be individually cross-matched against the Gaia neighbours in the
   aperture.
-- **The centroid diagnostic is neutral.** A retained difference-image centroid
-  record is reported for review but does not reweight or delete a resolved
-  neighbour, because no calibrated source-assignment likelihood is implemented.
+- **The difference image is only as good as the target pixels.** It weighs each
+  resolved neighbour against the target when the event's pixels were measured,
+  and is neutral otherwise. A neighbour within about 7 arcsec, a third of a TESS
+  pixel, is often not separated. A centroid record from an older scene
+  (`trex-spatial-prior-v1`) is kept for review and changes nothing.
 - **Noise is a diagonal approximation.** The shared `σ` from
-  `calibrate_trex_noise` is a per-sector `max(1, std) × max(1, β)` envelope, with
-  the maximum over retained sectors applied to every scenario. It assumes
+  `calibrate_trex_noise` is a `max(1, std) × max(1, β)` envelope for each sector.
+  It assumes
   stationary out-of-transit noise and independent transit events. It is not a
   Gaussian process, does not marginalize estimator uncertainty, and does not
   establish calibrated FPP coverage. Eccentric secondary eclipses outside the

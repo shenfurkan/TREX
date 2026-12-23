@@ -177,7 +177,9 @@ def test_native_unit_blocks_reuse_the_measured_executable(monkeypatch, memory_an
     record_property("native_direct_jit_calls", counting.direct_calls)
 
 
-def test_native_unit_memory_ceiling_is_per_device(monkeypatch):
+# A float32 model rounds differently in blocks of another size.
+@pytest.mark.parametrize("model_precision", ["float64", "float32"], indirect=True)
+def test_native_unit_memory_ceiling_is_per_device(monkeypatch, model_precision):
     from trex.accelerators import _jax_models as models
     from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
     from trex.evidence import nested_evidence
@@ -200,4 +202,4 @@ def test_native_unit_memory_ceiling_is_per_device(monkeypatch):
     assert evaluator.provenance()["device_evaluation_blocks"] == {
         str(devices[0]): 4, str(devices[1]): 8,
     }
-    np.testing.assert_allclose(observed[0], observed[1], rtol=0, atol=1e-8)
+    np.testing.assert_allclose(observed[0], observed[1], rtol=0 if model_precision == "float64" else 1e-6, atol=1e-8)

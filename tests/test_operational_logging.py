@@ -171,11 +171,12 @@ def test_cli_unhandled_failure_retains_the_original_raise_site(monkeypatch, capf
     monkeypatch.setattr(sys, "argv", ["trex.run", "--no-log-file"])
     assert trex_logging.standalone_cli("trex.app.run") == 1
     error = capfd.readouterr().err
-    rows = [json.loads(line) for line in error.splitlines()]
+    rows = [json.loads(line) for line in error.splitlines() if line.startswith("{")]
     stopped = next(row for row in rows if row["event"] == "trex.cli.stopped")
     assert stopped["exception"]["type"] == "RuntimeError"
     assert any(frame["file"] == "<external>" and frame["line"] == broken.__code__.co_firstlineno + 1
                for frame in stopped["exception"]["frames"])
+    assert "TREX stopped: RuntimeError" in error
     assert "sample-secret" not in error and "101.2" not in error
 
 
@@ -190,10 +191,11 @@ def test_source_literal_exception_cannot_expose_an_observation(monkeypatch, capf
     monkeypatch.setattr(sys, "argv", ["trex.run", "--no-log-file"])
     assert trex_logging.standalone_cli("trex.app.run") == 1
     captured = capfd.readouterr().err
-    rows = [json.loads(line) for line in captured.splitlines()]
+    rows = [json.loads(line) for line in captured.splitlines() if line.startswith("{")]
     stopped = next(row for row in rows if row["event"] == "trex.cli.stopped")
     assert stopped["exception"]["message_omitted"] is True
     assert "message" not in stopped["exception"] and "12.34" not in captured
+    assert "TREX stopped: RuntimeError" in captured
 
 
 def test_dynamic_exception_keeps_only_the_reviewed_reason(monkeypatch, capfd):
@@ -208,11 +210,12 @@ def test_dynamic_exception_keeps_only_the_reviewed_reason(monkeypatch, capfd):
     monkeypatch.setattr(sys, "argv", ["trex.run", "--no-log-file"])
     assert trex_logging.standalone_cli("trex.app.run") == 1
     error = capfd.readouterr().err
-    rows = [json.loads(line) for line in error.splitlines()]
+    rows = [json.loads(line) for line in error.splitlines() if line.startswith("{")]
     stopped = next(row for row in rows if row["event"] == "trex.cli.stopped")
     assert stopped["exception"]["message"] == "native unit numerical/execution integrity failure; details omitted"
     assert stopped["exception"]["message_omitted"] is False
     assert stopped["exception"]["message_redacted"] is True
+    assert "TREX stopped: native unit numerical/execution integrity failure; details omitted" in error
     assert "sample-secret" not in error and "101.2" not in error
 
 
@@ -230,9 +233,10 @@ def test_exception_notes_keep_reviewed_reason_and_mark_unrecognized_note(monkeyp
     monkeypatch.setattr(sys, "argv", ["trex.run", "--no-log-file"])
     assert trex_logging.standalone_cli("trex.app.run") == 1
     captured = capfd.readouterr().err
-    rows = [json.loads(line) for line in captured.splitlines()]
+    rows = [json.loads(line) for line in captured.splitlines() if line.startswith("{")]
     stopped = next(row for row in rows if row["event"] == "trex.cli.stopped")
     assert stopped["exception"]["notes"] == ["nested wall deadline reached; sampler checkpoint retained", "<note omitted>"]
+    assert "TREX stopped: no importance draw landed on the likelihood support" in captured
     assert "sample-secret" not in captured and "101.2" not in captured
 
 

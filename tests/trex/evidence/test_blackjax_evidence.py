@@ -562,7 +562,7 @@ def test_fixed_isotropic_slice_keeps_functional_counts_under_exhausted_shrinkage
         np.testing.assert_array_equal(actual, original)
 
 
-def test_real_tp_initial_likelihood_float64_gpu_matches_same_native_cpu_at_1e_minus10_gate(device):
+def test_real_tp_initial_likelihood_float64_gpu_matches_same_native_cpu_at_1e_minus10_gate(device, float64_model):
     if device.platform != "gpu":
         pytest.skip("physical GPU parity gate; CPU accounting is tested separately")
     scene = synthetic_trex_tp_integrand_case()

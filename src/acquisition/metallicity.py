@@ -108,8 +108,7 @@ def select_high_rungs(source_ids, *, fetch_apogee, open_galah, fetch_crossmatch,
 
     Each completed rung's record carries ``source_reasons``: why each source it
     examined has no admitted measurement there. A rung that cannot complete is
-    recorded ``unavailable`` and the ladder continues with the next rung (operator
-    concession 2026-12-06: an outage no longer defers the scene); the returned
+    recorded ``unavailable`` and the ladder continues with the next rung; the returned
     failure is the last transport failure, ``None`` when every rung completed. The GALAH rung also carries the
     targeted query's ``transport`` record (budget, attempts, elapsed seconds,
     stopping bound and failure classification) when it resolved through the live service.
@@ -266,8 +265,7 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
         if status == "measured":
             measured[target_id] = {"provenance": lamost["provenance"]}
         elif status != "no-association" and response is None:
-            # A live LAMOST outage or refusal no longer stops SHBoost (operator
-            # concession 2026-12-06); it is named on the result instead.
+            # A live LAMOST outage or refusal does not stop SHBoost; it is named on the result instead.
             lamost_gap.append(f"lamost: {lamost.get('reason') or status}")
             if failure is not None:
                 result["lamost_network_failure"] = failure.to_manifest()
@@ -293,8 +291,7 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
         measured.update(high_rungs)
     result["queries"] = queries
     if failure is not None or any(record.get("status") == "unavailable" for record in queries.values()):
-        # A rung outage is recorded and the lower rungs still run (operator
-        # concession 2026-12-06); compose_metallicity names it on every value.
+        # A rung outage is recorded and the lower rungs still run; compose_metallicity names it on every value.
         if failure is not None:
             result["network_failure"] = failure.to_manifest()
     if target_id is not None and target_id not in measured:
@@ -342,8 +339,8 @@ def compose_metallicity(source_ids, queries, measured, shboost, extra_incomplete
 
     ``shboost`` maps a source id to ``(values, query, response, columns)``. The
     reason names, per rung, why this source was not admitted there. A rung that
-    could not complete no longer blocks a lower rung (operator concession
-    2026-12-06); every result then names the unavailable rungs in
+    could not complete does not block a lower rung; every result then names the
+    unavailable rungs in
     ``ladder_incomplete``, so a lower-rung measurement is never presented as the
     ordered ladder's own choice.
     """

@@ -75,6 +75,7 @@ from scipy.special import logsumexp as logsumexp
 from trex.foundation.physical_constants import FULL_TURN_DEGREES as FULL_TURN_DEGREES, MILLIARCSECONDS_PER_ARCSECOND as MILLIARCSECONDS_PER_ARCSECOND
 from trex.runtime.hardware import resolve_n_jobs as resolve_n_jobs
 from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC as GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC, Rearth as Rearth, Msun as Msun, Rsun as Rsun
+from trex.photometry.binning import stack_half_orbits
 from trex.populations.companion_imaging import ImagingConstraint as ImagingConstraint
 from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT as POGSON_FLUX_EXPONENT
 from trex.stellar.stellar_relations import STELLAR_RELATIONS_MASS_MAX_SOLAR as STELLAR_RELATIONS_MASS_MAX_SOLAR
@@ -439,6 +440,10 @@ def tp_scenario_nested_evidence(
         raise ValueError("joint observations own their exposure; no legacy integration is allowed")
     else:
         exptime = None
+    lnL_offset = 0.0
+    if joint_observations is None and baseline is None:
+        time, flux, sigma, bin_integration_days, lnL_offset = stack_half_orbits(
+            time, flux, sigma, bin_integration_days, period_days)
     bin_days = phase_bin_widths(bin_integration_days, np.asarray(time).size)
     u1_value = _validate_scalar(u1, "u1", positive=False)
     u2_value = _validate_scalar(u2, "u2", positive=False)
@@ -497,11 +502,12 @@ def tp_scenario_nested_evidence(
             # A characterized host changes the per-band atmosphere per draw;
             # no native joint callback represents that yet.
             integrand.jax_unit_integrand = None
-    return _with_occurrence_weight(
+    result = _with_occurrence_weight(
         _integrate(integrand, controls, "TP", n_dimensions, importance_posterior),
         None if host_distribution is not None and isinstance(active_population, _BoundCompanionPopulation)
         else active_population,
     )
+    return result if lnL_offset == 0.0 else result._replace(log_evidence=result.log_evidence + lnL_offset)
 
 
 def eb_scenario_nested_evidence(
@@ -592,6 +598,10 @@ def eb_scenario_nested_evidence(
         raise ValueError("joint observations own their exposure; no legacy integration is allowed")
     else:
         exptime = None
+    lnL_offset = 0.0
+    if not use_2xP and joint_observations is None and baseline is None:
+        time, flux, sigma, bin_integration_days, lnL_offset = stack_half_orbits(
+            time, flux, sigma, bin_integration_days, period_days)
     bin_days = phase_bin_widths(bin_integration_days, np.asarray(time).size)
     u1_value = _validate_scalar(u1, "u1", positive=False)
     u2_value = _validate_scalar(u2, "u2", positive=False)
@@ -653,11 +663,12 @@ def eb_scenario_nested_evidence(
         if joint_observations is not None:
             integrand.jax_unit_integrand = None
     scenario = "EBx2P" if use_2xP else "EB"
-    return _with_occurrence_weight(
+    result = _with_occurrence_weight(
         _integrate(integrand, controls, scenario, n_dimensions, importance_posterior),
         None if host_distribution is not None and isinstance(active_population, _BoundCompanionPopulation)
         else active_population,
     )
+    return result if lnL_offset == 0.0 else result._replace(log_evidence=result.log_evidence + lnL_offset)
 
 
 def native_nested_kernel(integrand, *, n_dimensions, n_live_points, num_delete, num_inner_steps, batched=False,

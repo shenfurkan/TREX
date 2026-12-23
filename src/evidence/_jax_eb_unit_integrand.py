@@ -111,6 +111,12 @@ class FixedHostEclipsingPairUnitIntegrand:
                          else reference.baseline_likelihood.on_device(device))
         self.period_days = float(reference.effective_period)
         self.use_2xP = bool(getattr(reference, "use_2xP", False))
+        # Folded EBx2P light curves average both halves of the true 2P orbit;
+        # joint native observations evaluate true times and carry zero shift.
+        configured_shift = getattr(reference, "fold_shift_days", None)
+        if configured_shift is None:
+            configured_shift = 0.5 * self.period_days if self.use_2xP else 0.0
+        self.fold_shift_days = float(configured_shift)
         self.host_mass = float(reference.host_mass)
         self.host_radius = float(reference.host_radius)
         self.host_teff = float(reference.host_teff)
@@ -305,6 +311,17 @@ class FixedHostEclipsingPairUnitIntegrand:
         host = models.jnp.asarray(self.host_teff)
         return (teff >= low) & (teff <= high) & (host >= low) & (host <= high)
 
+    def _instantaneous_pair(self, times, k, axis, inc, ecc, argp,
+                            primary_u, secondary_u, primary_profile, secondary_profile):
+        separation, front = _jax_orbits._sky_geometry(
+            times, self.period_days, axis, inc, ecc, argp, 0.0,
+            single_precision=(primary_profile is None and secondary_profile is None
+                              and models.MONTE_CARLO_PRECISION == "float32"))
+        primary, secondary = _disc_flux_pair(
+            separation, k, primary_u, secondary_u,
+            primary_profile, secondary_profile, front)
+        return separation, primary, secondary
+
     def evaluate(self, unit_point):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(unit_point, dtype=jnp.float64)
@@ -352,16 +369,23 @@ class FixedHostEclipsingPairUnitIntegrand:
                 # secondary at d/k in companion radii with the host radius 1/k
                 # and the complementary front flag. This is the same pair
                 # geometry as the Monte Carlo paths; it is not a second orbit.
-                separation, front = _jax_orbits._sky_geometry(
-                    self.time, self.period_days, axis, inc, ecc, argp, 0.0)
-                primary_instant, secondary_instant = _disc_flux_pair(
-                    separation, k, primary_u, secondary_u,
-                    primary_profile, secondary_profile, front)
-                primary = jnp.sum(primary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
-                secondary = jnp.sum(secondary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
+                separation, primary_instant, secondary_instant = self._instantaneous_pair(
+                    self.time, k, axis, inc, ecc, argp,
+                    primary_u, secondary_u, primary_profile, secondary_profile)
                 valid_p = jnp.isfinite(separation).all() & jnp.isfinite(primary_instant).all()
                 valid_s = ((k > 0.0) & jnp.isfinite(separation).all()
                            & jnp.isfinite(secondary_instant).all())
+                if self.fold_shift_days > 0.0:
+                    shifted_separation, shifted_primary, shifted_secondary = self._instantaneous_pair(
+                        self.time + self.fold_shift_days, k, axis, inc, ecc, argp,
+                        primary_u, secondary_u, primary_profile, secondary_profile)
+                    primary_instant = 0.5 * (primary_instant + shifted_primary)
+                    secondary_instant = 0.5 * (secondary_instant + shifted_secondary)
+                    valid_geometry = jnp.isfinite(shifted_separation).all()
+                    valid_p = valid_p & valid_geometry & jnp.isfinite(shifted_primary).all()
+                    valid_s = valid_s & valid_geometry & jnp.isfinite(shifted_secondary).all()
+                primary = jnp.sum(primary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
+                secondary = jnp.sum(secondary_instant.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
                 from trex.models.flux_calibration import binary_flux_weights
 
                 weights = binary_flux_weights(ratio, self.companion_fluxratio,
@@ -402,7 +426,8 @@ class FixedHostEclipsingPairUnitIntegrand:
             self._window_meta = culling._observation_window_set(
                 self.observation_time, np.asarray(self.time, dtype=np.float64),
                 np.asarray(self.weights, dtype=np.float64), self.nsamples,
-                self.exptime_days, self.period_days)
+                self.exptime_days, self.period_days,
+                fold_shift_days=self.fold_shift_days)
             if self._window_meta is not None and self.photon_light is None:
                 u1, u2 = (float(value) for value in np.asarray(self.u_coeffs, dtype=np.float64))
                 if not (math.isfinite(u1) and math.isfinite(u2)) or (6.0 - 2.0 * u1 - u2) / 6.0 == 0.0:
@@ -441,11 +466,21 @@ class FixedHostEclipsingPairUnitIntegrand:
         n_obs = self.observation_time.size
         n_nodes = self.weights.shape[-1]
         selected_time = self.time.reshape((n_obs, n_nodes))[row_indices].reshape(-1)
-        separation, front = _jax_orbits._sky_geometry(
-            selected_time, self.period_days, axis, inc, ecc, argp, 0.0)
-        primary_instant, secondary_instant = _disc_flux_pair(
-            separation, k, primary_u, secondary_u,
-            primary_profile, secondary_profile, front)
+        separation, primary_instant, secondary_instant = self._instantaneous_pair(
+            selected_time, k, axis, inc, ecc, argp,
+            primary_u, secondary_u, primary_profile, secondary_profile)
+        valid_p = jnp.isfinite(separation).all() & jnp.isfinite(primary_instant).all()
+        valid_s = ((k > 0.0) & jnp.isfinite(separation).all()
+                   & jnp.isfinite(secondary_instant).all())
+        if self.fold_shift_days > 0.0:
+            shifted_separation, shifted_primary, shifted_secondary = self._instantaneous_pair(
+                selected_time + self.fold_shift_days, k, axis, inc, ecc, argp,
+                primary_u, secondary_u, primary_profile, secondary_profile)
+            primary_instant = 0.5 * (primary_instant + shifted_primary)
+            secondary_instant = 0.5 * (secondary_instant + shifted_secondary)
+            valid_geometry = jnp.isfinite(shifted_separation).all()
+            valid_p = valid_p & valid_geometry & jnp.isfinite(shifted_primary).all()
+            valid_s = valid_s & valid_geometry & jnp.isfinite(shifted_secondary).all()
         selected_weights = self.weights if self.weights.ndim == 1 else self.weights[row_indices]
         primary = jnp.sum(primary_instant.reshape((-1, n_nodes)) * selected_weights, axis=1)
         secondary = jnp.sum(secondary_instant.reshape((-1, n_nodes)) * selected_weights, axis=1)
@@ -455,9 +490,6 @@ class FixedHostEclipsingPairUnitIntegrand:
             jnp.where(row_mask, primary, 0.0))[:n_obs]
         secondary_full = base.at[scatter_index].set(
             jnp.where(row_mask, secondary, 0.0))[:n_obs]
-        valid_p = jnp.isfinite(separation).all() & jnp.isfinite(primary_instant).all()
-        valid_s = ((k > 0.0) & jnp.isfinite(separation).all()
-                   & jnp.isfinite(secondary_instant).all())
         from trex.models.flux_calibration import binary_flux_weights
 
         weights = binary_flux_weights(ratio, self.companion_fluxratio,

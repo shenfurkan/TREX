@@ -44,7 +44,8 @@ def _case():
     return reference, points
 
 
-def test_real_native_draws_scale_pipeline_without_changing_shape_order_or_values(device, monkeypatch):
+@pytest.mark.parametrize("model_precision", ["float64", "float32"], indirect=True)
+def test_real_native_draws_scale_pipeline_without_changing_shape_order_or_values(device, monkeypatch, model_precision):
     reference, points = _case()
     evaluator = NativeUnitCubeBatch(reference, points)
     required = evaluator._compiled_bytes(device, evaluator.block)
@@ -88,8 +89,9 @@ def test_real_native_draws_scale_pipeline_without_changing_shape_order_or_values
     # likelihood magnitude. Use the existing resource-test n*epsilon envelope
     # for this additional scalar diagnostic; the scheduling replay above stays
     # BYTE EXACT. Retain the original absolute-envelope failure receipt.
-    np.testing.assert_allclose(values[:7][finite], independent_scalar[finite],
-                               rtol=np.finfo(float).eps * len(reference.time), atol=1e-10)
+    # A float32 model rounds differently in a block than alone.
+    rtol = np.finfo(float).eps * len(reference.time) if model_precision == "float64" else 1e-6
+    np.testing.assert_allclose(values[:7][finite], independent_scalar[finite], rtol=rtol, atol=1e-10)
 
 
 def test_live_capacity_shrink_clamps_inflight_not_the_numerical_granule(device, monkeypatch):

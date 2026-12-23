@@ -1,10 +1,11 @@
 # Background population
 
-This page answers the question "what are the background stars in the model, and
-where do they come from?" It documents the TRILEGAL query, the population file,
-the recorded fallback provider, the cache rules, and what a change of population
-does and does not let you conclude. It applies to the `DTP`, `DEB`, `DEBx2P`,
-`BTP`, `BEB` and `BEBx2P` scenarios.
+For a user checking the background model: this page answers the question "what
+are the background stars in the model, and where do they come from?" It
+documents the TRILEGAL query, the population file, the recorded fallback
+provider, the cache rules, and what a change of population does and does not
+let you conclude. It applies to the `DTP`, `DEB`, `DEBx2P`, `BTP`, `BEB` and
+`BEBx2P` scenarios.
 
 ## Why TREX needs a background population
 
@@ -253,7 +254,7 @@ number of admissible draws; it does not change the population file.
 The expected number of such stars inside the unresolved field is
 
 ```text
-λ = N_stars / (A_sim · 1.296×10⁷ arcsec² deg⁻²) · π r_limit²
+λ = min(1, N_stars / (A_sim · 1.296×10⁷ arcsec² deg⁻²) · π r_limit²)
 ```
 
 with `N_stars` the retained rows, `A_sim` the scene's `background_area_sq_deg`

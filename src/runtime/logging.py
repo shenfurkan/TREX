@@ -85,6 +85,7 @@ _EVENTS = frozenset({
 _DEVICE_ID = re.compile(r"(?:(?:cpu|gpu|cuda|rocm|tpu)(?::[0-9]{1,10})?|TFRT_CPU_[0-9]{1,10})", re.ASCII)
 _REMOTE_FRAME = re.compile(r'^  File "([^"\r\n]+)", line ([0-9]{1,10}), in ([^\r\n]+)$')
 _INVOCATION_ID = re.compile(r"[0-9a-f]{32}", re.ASCII)
+_TOI_NUMBER = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10})?", re.ASCII)
 # A TREX module identifier is a namespace name, never a filesystem path.
 _TREX_SOURCE_FILE = re.compile(r"trex(?:/[A-Za-z_][A-Za-z0-9_]*)+\.py", re.ASCII)
 # Function names are code identifiers with this documented safe syntax.
@@ -94,7 +95,7 @@ _FUNCTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
 _EXCEPTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}(?:Error|Exception)", re.ASCII)
 _LOGGERS = frozenset({
     "trex", "trex.cli", "trex.worker", "trex.warnings", "trex.engine", "trex.target", "trex.doctor",
-    "trex.run", "trex.hardware", "trex.acquisition.aperture", "trex.acquisition.gspspec", "trex.acquisition.transport",
+    "trex.run", "trex.hardware", "trex.app.toi", "trex.acquisition.aperture", "trex.acquisition.gspspec", "trex.acquisition.transport",
     "trex.populations", "trex.populations.background", "trex.populations.companion_imaging",
     "trex.populations.companion_priors", "trex.populations.mass_ratio_priors",
     "trex.populations.priors", "trex.populations.spatial_prior",
@@ -137,7 +138,7 @@ _TEXT_VALUES = {
     "cpu_timing_condition": frozenset({"previous-scenario-in-flight", "serial"}),
     "accelerator_timing_condition": frozenset({"serial-after-previous-scenario"}),
     "warning_module": frozenset({"astropy", "astroquery"}),
-    "command": frozenset({"run", "doctor"}),
+    "command": frozenset({"run", "doctor", "toi", "example"}),
 }
 # Third-party frames are reviewed library identifiers, not filesystem paths.
 _LIBRARY_FILES = frozenset({
@@ -171,6 +172,10 @@ _DEVICE_REASONS = frozenset({
 # These are audited operational reasons, not strings inferred safe from source
 # constants: even a literal can contain observations or credentials.
 _SAFE_EXCEPTION_REASONS = frozenset({
+    ("output_dir is non-empty without a scene_request.json; it cannot be resumed "
+     "and every retained file must belong to one scene"),
+    ("scene request differs from the retained scene_request.json; "
+     "use a new output_dir for a different request"),
     "host lacks GSP-Phot Teff/log g/radius and a complete TIC v8 Teff/radius/mass",
     "Gaia DR3 host has no permitted mass source (FLAME, g R^2/G, TIC v8)",
     "stellar upper bounds must match masses and be finite positive numbers",
@@ -471,7 +476,7 @@ _SAFE_EXCEPTION_REASONS = frozenset({
     "hierarchical stability requires a finite positive observed period, 0 <= outer eccentricity < 1 and 0 <= mutual inclination <= pi",
     "hierarchical stability requires finite periods and positive masses",
     "Winters et al. (2019) projected separation requires a primary mass of at least 0.075 and at most 0.60 solar masses",
-    "Winters et al. (2019) M-dwarf prior requires 0.075 <= primary mass <= 0.60 solar masses",
+    "Winters et al. (2019) M-dwarf prior requires 0.075 <= primary mass <= 0.80 solar masses",
     "Winters et al. (2019) M-dwarf prior requires a primary mass of at least 0.075 solar masses",
     "Winters projected-separation variance must exceed the orbital projection variance",
     "Moe & Di Stefano companion frequency is calibrated for primaries up to 40 solar masses; the TREX Moe branch requires mass above 0.60 solar masses",
@@ -679,6 +684,29 @@ def _metric(value: Any) -> Any:
     return "<omitted>"
 
 
+def _finite_real(value: Any) -> bool:
+    if not isinstance(value, numbers.Real) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _toi_value(value: Any) -> Optional[str]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, numbers.Integral) and value > 0:
+        text = str(int(value))
+        return text if _TOI_NUMBER.fullmatch(text) else None
+    if _finite_real(value) and float(value) > 0:
+        text = str(float(value))
+        return text if _TOI_NUMBER.fullmatch(text) else None
+    if isinstance(value, str) and _TOI_NUMBER.fullmatch(value):
+        return value
+    return None
+
+
 def _allowed(value: Any, choices: Any) -> Any:
     if value is None:
         return None
@@ -807,6 +835,155 @@ def _pilot_metric(key: str, value: Any) -> Any:
     return _metric(value) if isinstance(value, numbers.Real) and not isinstance(value, bool) else "<omitted>"
 
 
+_TOI_ACTIONS = frozenset({
+    "pass the star's TIC number as the first argument",
+    "check network access and rerun",
+    "retry the query or check the archive status",
+    "move it aside and rerun to fetch it again",
+    "move it aside and rerun",
+    "check directory permissions and free space and rerun",
+    "restore the previous result from the backup path manually",
+    "check the TIC number or choose a star with a TOI",
+    "choose a target with a published period or supply one",
+    "check --toi or omit it to run every TOI with a published period",
+    "choose a TOI with a published ephemeris or supply one",
+    "choose a TOI with a published period or supply one",
+    "choose a TOI with a published depth or supply one",
+    "check the TIC number or choose a star with SPOC 2-minute data",
+    "retry the query or report incomplete archive metadata",
+    "retry the MAST query or report incomplete archive metadata",
+    "retry the query or report missing archive products",
+    "inspect the MAST search results for duplicate products",
+    "rerun the download",
+    "rerun to download it again",
+    "remove it manually and rerun",
+})
+_TOI_ACTION_PATTERNS = (
+    re.compile(r"choose a new output directory for TIC [0-9]{1,10}", re.ASCII),
+)
+
+
+def _reviewed_action(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value in _TEXT_VALUES["next_action"] or value in _TOI_ACTIONS:
+            return value
+        if any(pattern.fullmatch(value) for pattern in _TOI_ACTION_PATTERNS):
+            return value
+    return "<omitted>"
+
+
+def _toi_cause(text: str) -> Optional[str]:
+    if re.fullmatch(r"tic_id must be a positive integer", text):
+        return text
+    if re.fullmatch(r"the NASA Exoplanet Archive TOI table did not answer: .+", text, re.DOTALL):
+        return "the NASA Exoplanet Archive TOI table did not answer; details omitted"
+    if re.fullmatch(r"the NASA Exoplanet Archive TOI table returned an unexpected response", text):
+        return text
+    if re.fullmatch(r"the retained TOI table is unreadable or incomplete", text):
+        return text
+    if re.fullmatch(r".+ holds the TOI table of another star", text, re.DOTALL):
+        return "output directory holds the TOI table of another star; path omitted"
+    if re.fullmatch(r"TIC [0-9]{1,10} has no TOI in the NASA Exoplanet Archive TOI table", text):
+        return text
+    if re.fullmatch(
+        r"TIC [0-9]{1,10} has no TOI with a published period in the NASA Exoplanet Archive TOI table", text,
+    ):
+        return text
+    match = re.fullmatch(r"TIC ([0-9]{1,10}) has no TOI to run among \[(.*)\]", text, re.DOTALL)
+    if match:
+        listed = match[2]
+        if not listed or all(_TOI_NUMBER.fullmatch(item) for item in listed.split(", ")):
+            return text
+        return "TIC %s has no TOI to run; TOI list omitted" % match[1]
+    if re.fullmatch(
+        r"TOI [0-9]{1,10}(?:\.[0-9]{1,10})? has no published epoch or duration"
+        r"(?: in the NASA Exoplanet Archive TOI table)?", text,
+    ):
+        return text
+    if re.fullmatch(
+        r"TOI [0-9]{1,10}(?:\.[0-9]{1,10})? has no published period"
+        r"(?: in the NASA Exoplanet Archive TOI table)?(?:; the folded route needs one)?", text,
+    ):
+        return text
+    if re.fullmatch(
+        r"TOI [0-9]{1,10}(?:\.[0-9]{1,10})? has no published depth"
+        r"(?: in the NASA Exoplanet Archive TOI table)?", text,
+    ):
+        return text
+    match = re.fullmatch(r"the MAST SPOC 2-minute light-curve query for TIC ([0-9]{1,10}) failed: .+", text, re.DOTALL)
+    if match:
+        return "the MAST SPOC 2-minute light-curve query for TIC %s failed; details omitted" % match[1]
+    if re.fullmatch(r"TIC [0-9]{1,10} has no SPOC 2-minute light curve at MAST", text):
+        return text
+    if re.fullmatch(r"MAST SPOC search result lacks the product identity columns", text):
+        return text
+    if re.fullmatch(r"downloading the SPOC 2-minute light curves from MAST failed: .+", text, re.DOTALL):
+        return "downloading the SPOC 2-minute light curves from MAST failed; details omitted"
+    if re.fullmatch(r"MAST returned no SPOC 2-minute light curves", text):
+        return text
+    if re.fullmatch(r"sector [0-9]{1,10} has more than one SPOC 2-minute light curve", text):
+        return text
+    if re.fullmatch(r"MAST SPOC light-curve product .+ has no paired TPF identity", text, re.DOTALL):
+        return "MAST SPOC light-curve product has no paired TPF identity; product name omitted"
+    if re.fullmatch(r"MAST TPF download of .+ failed: .+", text, re.DOTALL):
+        return "MAST TPF download failed; details omitted"
+    if re.fullmatch(r"MAST TPF download of .+ left no local file", text, re.DOTALL):
+        return "MAST TPF download left no local file; product name omitted"
+    if re.fullmatch(r"MAST TPF download of .+ left an incomplete file", text, re.DOTALL):
+        return "MAST TPF download left an incomplete file; product name omitted"
+    if re.fullmatch(r"MAST SPOC product .+ has an invalid sector", text, re.DOTALL):
+        return "MAST SPOC product has an invalid sector; product name omitted"
+    if re.fullmatch(r"MAST SPOC TPF sector [0-9]{1,10} is invalid or duplicated", text):
+        return text
+    if re.fullmatch(
+        r"cached MAST file .+ is incomplete or corrupt and could not be moved aside: .+", text, re.DOTALL,
+    ):
+        return "cached MAST file is incomplete or corrupt and could not be moved aside; path and details omitted"
+    if re.fullmatch(r"output path must not be a symlink: .+", text, re.DOTALL):
+        return "output path must not be a symlink; path omitted"
+    if re.fullmatch(
+        r"could not move the previous result aside at .+; the previous result was left in place: .+",
+        text, re.DOTALL,
+    ):
+        return "could not move the previous result aside; the previous result was left in place; details omitted"
+    if re.fullmatch(
+        r"could not place the new result at .+; the previous result was restored: .+", text, re.DOTALL,
+    ):
+        return "could not place the new result; the previous result was restored; details omitted"
+    if re.fullmatch(
+        r"could not place the new result at .+ and could not restore the previous result from .+: .+",
+        text, re.DOTALL,
+    ):
+        return "could not place the new result and could not restore the previous result from its backup; details omitted"
+    return None
+
+
+def _toi_exception(text: Any) -> Optional[Tuple[str, Optional[str]]]:
+    if not isinstance(text, str):
+        return None
+    action = None
+    cause_text = text
+    for candidate in _TOI_ACTIONS:
+        suffix = "; " + candidate
+        if text.endswith(suffix):
+            action = candidate
+            cause_text = text[:-len(suffix)]
+            break
+    else:
+        for pattern in _TOI_ACTION_PATTERNS:
+            match = re.search(r"; (" + pattern.pattern + r")$", text, re.ASCII)
+            if match:
+                action = match[1]
+                cause_text = text[:match.start()]
+                break
+    cause = _toi_cause(cause_text)
+    if cause is None:
+        return None
+    return cause, action
+
+
 def _exception_reason(text: Any) -> Optional[str]:
     """Match the same reviewed reasons in local and pickled worker exceptions."""
     if not isinstance(text, str):
@@ -851,6 +1028,10 @@ def _exception_reason(text: Any) -> Optional[str]:
         return "nested likelihood budget exhausted; partial history is unresolved and must defer"
     if re.fullmatch(r".+: \d+ supported likelihood evaluations failed", text):
         return "supported likelihood evaluations failed"
+    toi = _toi_exception(text)
+    if toi is not None:
+        cause, action = toi
+        return cause + ("; " + action if action is not None else "")
     return None
 
 
@@ -895,6 +1076,8 @@ def _field(key: str, value: Any) -> Any:
         return _exception_type(value)
     if key == "device":
         return _device(value)
+    if key == "next_action":
+        return _reviewed_action(value)
     if key in _TEXT_VALUES:
         return _allowed(value, _TEXT_VALUES[key])
     if key == "reason":
@@ -932,12 +1115,54 @@ def _field(key: str, value: Any) -> Any:
     return _metric(value)
 
 
+def _exception_next_action(error: BaseException) -> Optional[str]:
+    candidates = []
+    diagnosis = getattr(error, "trex_diagnosis", None)
+    if isinstance(diagnosis, dict):
+        candidates.append(diagnosis.get("next_action"))
+    candidates.append(getattr(error, "next_action", None))
+    for value in candidates:
+        action = _reviewed_action(value)
+        if action not in (None, "<omitted>"):
+            return action
+    args = getattr(error, "args", ())
+    if isinstance(args, tuple) and len(args) == 1:
+        toi = _toi_exception(args[0])
+        if toi is not None and toi[1] is not None:
+            return toi[1]
+    return None
+
+
 def _message(record: logging.LogRecord) -> str:
     """Describe known templates without interpolating untrusted arguments."""
     if not isinstance(record.msg, str):
         return "Unstructured message omitted"
     if not record.args:
         return record.msg if record.msg in _SAFE_MESSAGES else "Unstructured message omitted"
+    if record.msg == "trex.toi step %s took %.1f s":
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 2:
+            step, seconds = args
+            if isinstance(step, str) and step in _TEXT_VALUES["phase"] and _finite_real(seconds):
+                return "TOI preparation step %s finished in %.1f s" % (step, float(seconds))
+        return "TOI preparation step finished"
+    if record.msg == "TOI %s has no published period and is not run":
+        args = record.args
+        toi = _toi_value(args[0]) if isinstance(args, tuple) and len(args) == 1 else None
+        return ("TOI %s has no published period and is not run" % toi if toi is not None
+                else "A TOI has no published period and is not run")
+    if record.msg == ("TOI %s: catalogue mid-transit uncertainty at the farthest sector is %s d "
+                      "against T14 %.4f d; the fold may smear ingress and egress"):
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 3:
+            toi = _toi_value(args[0])
+            timing, duration = args[1], args[2]
+            if toi is not None and (timing is None or _finite_real(timing)) and _finite_real(duration):
+                timing_text = "unknown" if timing is None else str(timing)
+                return ("TOI %s: catalogue mid-transit uncertainty at the farthest sector is %s d "
+                        "against T14 %.4f d; the fold may smear ingress and egress"
+                        % (toi, timing_text, float(duration)))
+        return "TOI fold may smear ingress and egress; catalogue timing uncertainty exceeds the threshold"
     return _SAFE_FORMATS.get(record.msg, "Unstructured message omitted")
 
 
@@ -1259,6 +1484,34 @@ def _initialize_standalone_worker(invocation_id: str, directory: Optional[str]) 
     _prime_warning_hook()
 
 
+def _user_facing_error(error: BaseException) -> Tuple[List[str], Optional[str]]:
+    """Plain-English failure lines for the user's own terminal.
+
+    A reason raised in TREX's own code is shown in full; text from other libraries is
+    named by type only, because it can carry anything.
+    """
+    summary = _exception_frames(error)
+    message = summary.get("message")
+    action = _exception_next_action(error)
+    if message is None:
+        label = summary.get("type")
+        if label in (None, "<omitted>"):
+            label = "unexpected error"
+        message = label
+        reason = summary.get("reason")
+        frames = summary["frames"]
+        if frames and frames[-1]["file"].startswith("trex/"):
+            message += ": %s" % error
+        elif reason:
+            message += " (%s)" % reason
+    if action is not None and message.endswith("; " + action):
+        message = message[:-len("; " + action)]
+    lines = ["TREX stopped: %s" % message]
+    if action is not None:
+        lines.append("Next action: %s" % action)
+    return lines, action
+
+
 def standalone_cli(module: str) -> int:
     """Run an entry point with a private invocation directory and stderr diagnostics."""
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
@@ -1266,6 +1519,7 @@ def standalone_cli(module: str) -> int:
     options.add_argument("--log-dir", type=Path)
     options.add_argument("--no-log-file", action="store_true")
     controls, arguments = parser.parse_known_args()
+    help_requested = any(arg in ("-h", "--help") for arg in arguments)
     invocation_id = uuid4().hex
     directory = None
     if not controls.no_log_file:
@@ -1295,16 +1549,17 @@ def standalone_cli(module: str) -> int:
     started = time.monotonic()
     command = module.rsplit(".", 1)[-1]
     exit_code = 1
-    log.info("TREX CLI started", extra={"event": "trex.cli.start", "command": command})
+    if not help_requested:
+        log.info("TREX CLI started", extra={"event": "trex.cli.start", "command": command})
     try:
-        if not any(arg in ("-h", "--help") for arg in arguments):
+        if not help_requested:
             _prime_warning_hook()
         exit_code = importlib.import_module(module).main(arguments)
         exit_code = 0 if exit_code is None else exit_code
         return exit_code
     except SystemExit as exc:
         exit_code = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
-        if exit_code == 0 and any(arg in ("-h", "--help") for arg in arguments):
+        if exit_code == 0 and help_requested:
             print("\nLogging options:\n  --log-dir DIR  write per-process logs under DIR\n"
                   "  --no-log-file  use stderr only, including workers")
         raise
@@ -1314,14 +1569,20 @@ def standalone_cli(module: str) -> int:
                     extra={"event": "trex.cli.stopped", "command": command, "category": "interrupted"})
         raise
     except Exception as exc:
-        log.error("TREX CLI stopped", exc_info=True,
-                  extra={"event": "trex.cli.stopped", "command": command, "error_type": type(exc).__name__})
+        lines, action = _user_facing_error(exc)
+        fields = {"event": "trex.cli.stopped", "command": command, "error_type": type(exc).__name__}
+        if action is not None:
+            fields["next_action"] = action
+        log.error("TREX CLI stopped", exc_info=True, extra=fields)
+        for line in lines:
+            print(line, file=sys.stderr, flush=True)
         return 1
     finally:
         status = {0: "finished", 2: "refused", 3: "deferred", 75: "paused"}.get(exit_code, "failed")
-        log.info("TREX CLI finished", extra={"event": "trex.cli.finish", "command": command,
-                                             "exit_code": exit_code, "status": status,
-                                             "wall_seconds": time.monotonic() - started})
+        if not help_requested:
+            log.info("TREX CLI finished", extra={"event": "trex.cli.finish", "command": command,
+                                                 "exit_code": exit_code, "status": status,
+                                                 "wall_seconds": time.monotonic() - started})
         _shutdown_standalone()
 
 

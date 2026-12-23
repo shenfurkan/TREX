@@ -19,16 +19,17 @@ from trex.models.flux_calibration import renorm_flux_to_host
 # Fixed-draw float64 receipt. The EB entries use the detached eccentricity prior
 # of Moe & Di Stefano (2017), DOI 10.3847/1538-4365/aa6fb6, Eq. 3. The
 # eclipsing-pair slots were re-recorded when the batch moved to the verified
-# Mandel-Agol kernel shared with this scalar reference. The planet slots were
-# re-recorded when the radius prior gained its tail from 20 to 30 R_earth,
-# which moves every inverse-CDF radius draw.
+# Mandel-Agol kernel shared with this scalar reference. Folded x2P entries
+# include both orbital aliases, matching the scalar folded model. The planet
+# slots were re-recorded when the radius prior gained its tail from 20 to 30
+# R_earth, which moves every inverse-CDF radius draw.
 _MC_REFERENCE = (
-    -5.01961361, -14.94319936766983, -15.595464998996206,
-    -6.66030482, -15.674492222255942, -15.552258370778517,
-    -8.84402077, -11.767951806116937, -12.17004515932015,
-    -16.87251807, -25.279550445348754, -25.0758976003406,
-    -19.16866769, -23.472869564162252, -24.76465013584354,
-    -7.44675900, -12.256866335607489, -12.69370978831342,
+    -5.01961361, -14.94319936766983, -11.19080823,
+    -6.66030482, -15.674492222255942, -14.7452272,
+    -8.84402077, -11.767951806116937, -11.27037835,
+    -16.87251807, -25.279550445348754, -23.70386277,
+    -19.16866769, -23.472869564162252, -23.49336546,
+    -7.44675900, -12.256866335607489, -11.76955235,
 )
 
 

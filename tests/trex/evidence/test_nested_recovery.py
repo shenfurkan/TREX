@@ -318,7 +318,8 @@ def test_wrong_or_corrupt_state_is_refused_before_the_native_pickle_reader(tmp_p
     from trex.evidence.nested_checkpoint import SamplerCheckpoint
 
     recovery = SamplerCheckpoint(tmp_path / "state.dynesty", "input-a", 100.0)
-    fake_sampler = SimpleNamespace(save=lambda path: Path(path).write_bytes(b"trusted state fixture"))
+    fake_sampler = SimpleNamespace(
+        queue_size=1, save=lambda path: Path(path).write_bytes(b"trusted state fixture"))
     recovery.save(fake_sampler, 42)
     if change == "inputs":
         recovery.identity = "input-b"

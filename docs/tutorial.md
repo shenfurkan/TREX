@@ -1,5 +1,8 @@
 # TREX tutorial
 
+For a new user after installation: an offline synthetic run, a known TESS TOI
+in one call from its TIC number, and then every step for a measured signal.
+
 After [installing TREX](installation.md), try one offline run with invented data:
 
 ```bash
@@ -15,10 +18,12 @@ number, with the TOI catalogue ephemeris and depth and every SPOC 2-minute
 sector, and writes one `TOI-<number>/` directory per TOI of the star:
 
 ```bash
-python -m trex.toi 76923707 toi-181      # or trex.toi.run_toi(76923707, "toi-181")
+python -m trex.toi 188876052 toi-5960      # or trex.toi.run_toi(188876052, "toi-5960")
 ```
 
-The sections below show the same steps one at a time, for a signal of your own.
+The example star is TOI-5960 (TIC 188876052), the known planet HAT-P-8 b, with
+SPOC 2-minute data in sectors 56 and 83. The sections below show the same steps one at a
+time, for a signal of your own.
 
 ## 1. What the calculation is
 
@@ -150,25 +155,26 @@ taken from a catalogue. The remaining preparation is yours:
 | Photometry and quality filtering | Native cadence, sector, quality mask, normalisation | None |
 | Noise calibration | One fixed flux uncertainty per point | `calibrate_trex_noise` on native cadence |
 | Phase folding | Times in days from the transit midpoint | None |
-| Source localisation | Centroid or difference-image evidence, if you have it | No calibrated likelihood; resolved neighbours keep neutral spatial weights |
+| Which star dims | Pass `event` (period, epoch, duration) to `from_tic` | The difference image of the target pixels weighs every neighbour |
 | High-resolution imaging | Optional measured contrast curve | No imaging is acquired |
 
 The worked example for the rest of this page uses the NASA Exoplanet Archive
-TOI catalogue values for TOI-181.01: TIC 76923707, sector 2, period 4.5320502 d,
-epoch BTJD 1358.1182630, duration 2.4927338 h and depth 7809.0577339 ppm.
-See section 6 for run budgets and how to read the saved outputs.
+TOI catalogue values for TOI-5960.01: TIC 188876052, sector 56 (one of the
+star's two SPOC sectors), period 3.0763290 d, epoch BTJD 2827.4299450, duration
+3.9016058 h and depth 9490.8396842 ppm. See section 6 for run budgets and how
+to read the saved outputs.
 
 The constants used below are:
 
 ```python
-TIC_ID = 76923707
-SECTORS = [2]
-PERIOD_DAYS = 4.5320502
-EPOCH_BTJD = 2458358.1182630 - 2457000.0   # BJD_TDB -> BTJD_TDB
-DURATION_DAYS = 2.4927338 / 24.0
-DEPTH_PPM = 7809.0577339
+TIC_ID = 188876052
+SECTORS = [56]
+PERIOD_DAYS = 3.0763290
+EPOCH_BTJD = 2459827.4299450 - 2457000.0   # BJD_TDB -> BTJD_TDB
+DURATION_DAYS = 3.9016058 / 24.0
+DEPTH_PPM = 9490.8396842
 
-cadence_days = {2: 120.0 / 86400.0}        # each sector's FITS-header exposure
+cadence_days = {56: 120.0 / 86400.0}        # each sector's FITS-header exposure
 ```
 
 The download and concatenation loop fills the native `time_btjd`, `flux`,
@@ -215,16 +221,17 @@ which rule was used; all points still enter the likelihood.
 ```python
 from trex.photometry.binning import weighted_phase_bins
 
-phase = ((time_btjd - EPOCH_BTJD + 0.5 * PERIOD_DAYS) % PERIOD_DAYS) - 0.5 * PERIOD_DAYS
+phase = ((time_btjd - EPOCH_BTJD + 0.5 * PERIOD_DAYS) % (2 * PERIOD_DAYS)) - 0.5 * PERIOD_DAYS
 norm = np.median(flux)
 exptime_days = min(cadence_days.values())
 transit_bins = max(2, int(np.ceil(DURATION_DAYS / exptime_days)))
 baseline_bins = max(1, int(np.ceil((0.5 * PERIOD_DAYS - 0.5 * DURATION_DAYS) / DURATION_DAYS)))
-edges = np.unique(np.concatenate((
-    np.linspace(-0.5 * PERIOD_DAYS, -0.5 * DURATION_DAYS, baseline_bins + 1),
+orbit = np.concatenate((
+    np.linspace(-0.5 * PERIOD_DAYS, -0.5 * DURATION_DAYS, baseline_bins + 1)[:-1],
     np.linspace(-0.5 * DURATION_DAYS, 0.5 * DURATION_DAYS, transit_bins + 1),
-    np.linspace(0.5 * DURATION_DAYS, 0.5 * PERIOD_DAYS, baseline_bins + 1),
-)))
+    np.linspace(0.5 * DURATION_DAYS, 0.5 * PERIOD_DAYS, baseline_bins + 1)[1:-1],
+))
+edges = np.concatenate((orbit, orbit + PERIOD_DAYS, [1.5 * PERIOD_DAYS]))
 binned = weighted_phase_bins(phase, flux / norm, sigma / norm, edges)
 time, flux, sigma = binned["time_days"], binned["flux"], binned["flux_err"]
 bin_integration_days = binned["widths_days"]
@@ -233,7 +240,9 @@ time, flux, sigma = time[order], flux[order], sigma[order]
 bin_integration_days = bin_integration_days[order]
 ```
 
-Keep the **whole orbit**: EB and EBx2P scenarios can have eccentric secondaries
+Folding on **twice the period** keeps odd and even transits apart: two similar
+stars with twice the period make them differ in depth or spacing, a planet does
+not. Keep the **whole orbit**: EB and EBx2P scenarios can have eccentric secondaries
 away from phase 0.5. Empty bins are omitted, never filled with zero flux.
 Pass the actual per-bin `bin_integration_days` together with `exptime_days`;
 TREX convolves both boxes instead of treating broad bins as single cadences.
@@ -271,22 +280,22 @@ entry points.
 
 ## 4. Acquire the scene from a TIC ID
 
-For the public TOI-181 example:
+For the TOI-5960 example:
 
 ```python
 from pathlib import Path
 from trex.target import target
 
-work = Path("trex-toi-181")
+work = Path("trex-toi-5960")
 star = target.from_tic(
     TIC_ID, SECTORS,
     output_dir=work / "scene",
     depth_ppm=DEPTH_PPM,
     cache_dir=work / "cache",
-    sector_weights={2: weights[2]},
-    exptime_days=cadence_days[2],
+    sector_weights={56: weights[56]},
+    exptime_days=cadence_days[56],
     bin_integration_days=bin_integration_days,
-    random_seed=181,
+    random_seed=5960,
 )
 ```
 
@@ -333,7 +342,7 @@ close-pair limit of 2.2 arcsec.
 ```python
 star.calc_probs(
     time, flux, sigma, PERIOD_DAYS,
-    exptime=cadence_days[2],
+    exptime=cadence_days[56],
     N=1_000_000,
     escalation_checkpoint_directory=str(work / "escalation"),
 )
@@ -366,8 +375,8 @@ the synthetic example.
 
 A prepared run can pause during nested refinement. Keep the checkpoint
 directory and the exact inputs; rerunning the same command with the same inputs
-and budget continues it. The default dynesty route and the experimental BlackJAX
-route both retain native checkpoint state; a resume is bound to the same inputs,
+and budget continues it. The dynesty and BlackJAX routes
+both retain native checkpoint state; a resume is bound to the same inputs,
 controls and estimator, and BlackJAX restore parity away from the writing host
 has not been established.
 

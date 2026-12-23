@@ -91,8 +91,8 @@ def test_mixture_matches_an_independent_explicit_state_normalization():
 
 def test_delta_at_a_period_that_unsupports_2p_scenarios_stays_prior_unsupported():
     lnZ = _evidences()
-    fixed = compute_fpp_nfpp(lnZ, period_days=30.0)
-    marginal = compute_fpp_nfpp_period_marginal(lnZ[None, :], [30.0], [0.0])
+    fixed = compute_fpp_nfpp(lnZ, period_days=50.07)
+    marginal = compute_fpp_nfpp_period_marginal(lnZ[None, :], [50.07], [0.0])
     assert fixed[3] == "prior-unsupported"
     assert marginal[3] == "prior-unsupported"
     assert math.isnan(marginal[0]) and math.isnan(marginal[1])

@@ -81,10 +81,10 @@ def angular_moment(mu, intensity):
 
 
 # Real spherical PHOENIX nodes of the PLATO domain emit ~3e-4 of their photons
-# beyond the r-method edge (measured on the retained 2026-11-16 crosscheck
-# records); a profile whose "steepest drop" leaves more than this bound of the
-# light outside has no resolved limb at all (smooth plane-parallel-like laws,
-# e.g. a power of mu, peak mid-disc) and is refused rather than re-anchored.
+# beyond the r-method edge (measured on the retained crosscheck records); a
+# profile whose "steepest drop" leaves more than this bound of the light
+# outside has no resolved limb at all (smooth plane-parallel-like laws, e.g. a
+# power of mu, peak mid-disc) and is refused rather than re-anchored.
 R_METHOD_MAX_BEYOND_EDGE_PHOTON_FRACTION = 0.02
 
 

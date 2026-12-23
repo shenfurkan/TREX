@@ -246,7 +246,7 @@ def test_scene_resume_rejects_different_request(tmp_path, monkeypatch):
     with pytest.raises(TrilegalUnavailableError):
         acquire_target_scene(TIC_ID, [1], output, depth_ppm=10000.0)
     with pytest.raises(ValueError, match="scene request differs"):
-        acquire_target_scene(TIC_ID, [1], output, depth_ppm=5000.0)
+        acquire_target_scene(TIC_ID, [2], output, depth_ppm=10000.0)
 
 
 def test_gaia_cone_widens_to_reach_every_star_that_can_light_the_aperture(tmp_path, monkeypatch):

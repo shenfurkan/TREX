@@ -34,7 +34,7 @@ from trex.evidence._jax_unit_integrand import FixedHostPlanetUnitIntegrand, Unit
 from trex.evidence._jax_eb_unit_integrand import FixedHostEclipsingPairUnitIntegrand, _stellar_splines_on_device, _stellar_geometry_from_splines
 from trex.foundation.physical_constants import MILLIARCSECONDS_PER_ARCSECOND
 from trex.foundation.constants import Msun, Rsun
-from trex.populations.companion_priors import _m_dwarf_mass_ratio_inverse
+from trex.populations.companion_priors import _companion_frequency_by_law, _m_dwarf_mass_ratio_inverse, companion_law_quantile
 from trex.populations.companion_priors import _companion_log_period_from_log_separation as _companion_log_period_from_log_separation, winters_log_semimajor_axis_parameters as winters_log_semimajor_axis_parameters, companion_hierarchical_stability_supported as companion_hierarchical_stability_supported
 
 
@@ -149,7 +149,9 @@ class BoundPopulationUnitIntegrand:
             self.photon_light = NativeStellarLight(reference.stellar_light, device)
             self.host_metallicity = reference.target_feh
         self.period_table = None
-        if population.host_mass > priors.WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR:
+        self.m_dwarf_law, self.solar_type_law = (
+            rate > 0.0 for rate in _companion_frequency_by_law(population.host_mass))
+        if self.solar_type_law:
             grid, cumulative = priors._moe2017_period_inverse_cdf(population.host_mass)
             self.period_table = tuple(models.jax.device_put(value, device) for value in (grid, cumulative))
         # The default companion light is the same TESS-band-integrated Planck
@@ -167,32 +169,43 @@ class BoundPopulationUnitIntegrand:
             self.curve = tuple(models.jax.device_put(value, device) for value in (
                 curve.separations, curve.contrasts))
 
-    def _period(self, quantile):
+    def _by_law(self, solar_type, solar_value, m_dwarf_value):
+        """The value of the draw's companion population; one law compiles only its own."""
+        if not self.m_dwarf_law:
+            return solar_value()
+        if not self.solar_type_law:
+            return m_dwarf_value()
+        return models.jnp.where(solar_type, solar_value(), m_dwarf_value())
+
+    def _solar_period(self, quantile):
+        grid, cumulative = self.period_table
+        return models.jnp.interp(quantile, cumulative, grid)
+
+    @staticmethod
+    def _m_dwarf_separation(quantile):
         from jax.scipy.special import ndtri
-        jnp = models.jnp
-        if self.period_table is not None:
-            grid, cumulative = self.period_table
-            return jnp.interp(quantile, cumulative, grid)
         mean, sigma = winters_log_semimajor_axis_parameters()
         return mean + sigma * ndtri(quantile)
 
     def _resolve(self, point):
         jax, jnp = models.jax, models.jnp
         population = self.population
-        m_dwarf = population.host_mass <= priors.WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR
-        period_or_separation = self._period(point[4])
+        solar_type, quantile = companion_law_quantile(point[4], population.host_mass, array_module=jnp)
+        period_or_separation = self._by_law(
+            solar_type, lambda: self._solar_period(quantile), lambda: self._m_dwarf_separation(quantile))
         period_supported = (period_or_separation >= priors.MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS) & (period_or_separation <= priors.MOE2017_LOGPERIOD_MAX_DAYS)
-        period_supported = period_supported | m_dwarf
+        period_supported = period_supported | ~solar_type
         fallback = (jnp.asarray(population.host_mass), jnp.asarray(population.host_radius),
                      jnp.asarray(population.host_teff), jnp.asarray(0.0), jnp.asarray(False), jnp.asarray(jnp.nan),
                      jnp.asarray(jnp.nan), jnp.asarray(jnp.nan))
 
         def in_period(_unused):
-            if population.host_mass <= priors.WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR:
-                q = _m_dwarf_mass_ratio_inverse(
+            def m_dwarf_q():
+                return _m_dwarf_mass_ratio_inverse(
                     point[5], priors._stellar_mass_ratio_floor(population.host_mass), jnp
                 )
-            else:
+
+            def solar_q():
                 slope = priors.MOE2017_Q_SLOPE_HIGH + priors.MOE2017_Q_SLOPE_HIGH_PERIOD_GRADIENT_PER_DEX * jnp.maximum(
                     period_or_separation - priors.MOE2017_Q_SLOPE_HIGH_PERIOD_BREAK_LOGDAYS, 0.0)
                 short_twin = priors.MOE2017_TWIN_FRACTION + priors.MOE2017_TWIN_FRACTION_MASS_COEFFICIENT * math.log10(population.host_mass)
@@ -201,20 +214,22 @@ class BoundPopulationUnitIntegrand:
                 span = cutoff - priors.MOE2017_TWIN_PLATEAU_LOGPERIOD_DAYS
                 twin = jnp.where(period_or_separation < priors.MOE2017_TWIN_PLATEAU_LOGPERIOD_DAYS, short_twin,
                     jnp.where(period_or_separation < cutoff, short_twin * (1.0 - (period_or_separation - priors.MOE2017_TWIN_PLATEAU_LOGPERIOD_DAYS) / span), 0.0)) if span > 0.0 else jnp.where(period_or_separation < priors.MOE2017_TWIN_PLATEAU_LOGPERIOD_DAYS, short_twin, 0.0)
-                q = _mass_ratio(point[5], _ratio_coefficients(population.host_mass, slope, twin))
-            mass = q * population.host_mass
+                return _mass_ratio(point[5], _ratio_coefficients(population.host_mass, slope, twin))
+            mass = self._by_law(solar_type, solar_q, m_dwarf_q) * population.host_mass
             # Circular, isotropic companion orbit: independent line-of-sight cosine.
             projection = jnp.sqrt((1.0 - point[6]) * (1.0 + point[6]))
-            if m_dwarf:
-                log_period = _companion_log_period_from_log_separation(
-                    population.host_mass + mass, period_or_separation, array_module=jnp
-                )
-                separation = 10.0 ** period_or_separation * projection * population.parallax_mas / MILLIARCSECONDS_PER_ARCSECOND
-            else:
-                log_period = period_or_separation
+
+            def solar_log_axis():
                 # Kepler's law uses both masses [Msun]; axis is computed in cm.
-                axis = jnp.cbrt(priors.G * (population.host_mass + mass) * Msun * (10.0 ** log_period * priors.SECONDS_PER_DAY) ** 2 / (4.0 * math.pi ** 2))
-                separation = 10.0 ** jnp.log10(axis / priors.au) * projection * population.parallax_mas / MILLIARCSECONDS_PER_ARCSECOND
+                axis = jnp.cbrt(priors.G * (population.host_mass + mass) * Msun * (10.0 ** period_or_separation * priors.SECONDS_PER_DAY) ** 2 / (4.0 * math.pi ** 2))
+                return jnp.log10(axis / priors.au)
+
+            log_period = self._by_law(
+                solar_type, lambda: period_or_separation,
+                lambda: _companion_log_period_from_log_separation(
+                    population.host_mass + mass, period_or_separation, array_module=jnp))
+            log_axis = self._by_law(solar_type, solar_log_axis, lambda: period_or_separation)
+            separation = 10.0 ** log_axis * projection * population.parallax_mas / MILLIARCSECONDS_PER_ARCSECOND
             # A unit-cube edge gives an infinite M-dwarf separation: no support, as on the scalar path.
             in_domain = ((mass >= stellar.STELLAR_RELATIONS_MASS_MIN_SOLAR) & (mass <= stellar.STELLAR_RELATIONS_MASS_MAX_SOLAR)
                          & jnp.isfinite(log_period) & (separation <= population.outer_arcsec))

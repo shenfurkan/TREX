@@ -28,6 +28,7 @@ from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC
 
 from .aperture import (_catalog_aperture_reach, acquire_catalog_aperture, colourless_aperture_upper_fraction,
                        load_catalog_aperture_geometry)
+from .difference_image import locate_event
 from .tpf import acquire_tpf_products
 from .field import FIELD_CONTEXT_FILE, TIC_NEIGHBORS_QUERY_FILE, acquire_field_context
 from .gaia_sources import GAIA_CONE_QUERY_FILE
@@ -284,7 +285,7 @@ def _separations_from_target(target, neighbors):
 def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=None, policy=None,
                          search_radius_arcsec=DEFAULT_SEARCH_RADIUS_ARCSEC, trilegal_population=None,
                          contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None,
-                         aperture_tpfs=None, target_coordinates=None):
+                         aperture_tpfs=None, target_coordinates=None, event=None):
     """Acquire every scene input for ``tic_id`` and return the validated ``TargetScene``.
 
     ``depth_ppm`` is the measured transit depth that decides which faint
@@ -318,6 +319,8 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     ``target_coordinates`` is an optional (ICRS RA deg, Dec deg, Julian year)
     cone centre and Gaia target match at the caller's stated epoch. The caller
     binds the position to the supplied TIC and observations.
+    ``event`` holds ``locate_event``'s ``period_days``, ``epoch_btjd``, ``duration_days``
+    and optional ``keep``; the target pixels then weigh every neighbour.
     """
     if (isinstance(depth_ppm, bool) or not isinstance(depth_ppm, (int, float)) or not math.isfinite(depth_ppm)
             or not 0 < depth_ppm < 1e6):
@@ -375,10 +378,10 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             raise ValueError(
                 "output_dir is non-empty without a scene_request.json; it cannot be resumed "
                 "and every retained file must belong to one scene")
-        if existing != request:
-            raise ValueError(
-                "scene request differs from the retained scene_request.json; "
-                "use a new output_dir for a different request")
+        if {**existing, "depth_ppm": request["depth_ppm"]} != request:
+            raise ValueError("scene request differs from the retained scene_request.json; use a new output_dir")
+        # The depth only selects which retained neighbours are characterized further.
+        write_json(request_path, request)
     else:
         output.mkdir(parents=True, exist_ok=True)
         write_json(request_path, request)
@@ -556,6 +559,9 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
                 "stellar_relations_calibration_status") if key in properties},
             **composition,
         })
+    located = None if event is None else locate_event(
+        {product["sector"]: output / "aperture" / product["path"] for product in products},
+        tic_id, target, neighbors, output / "difference-image", transport, **event)
     scene = TargetScene(
         tic_id=int(tic["ID"]), ra_deg=target["ra_deg"], dec_deg=target["dec_deg"],
         M_s_Msun=physics["mass_solar"], R_s_Rsun=physics["radius_solar"], Teff_K=physics["teff_k"],
@@ -567,6 +573,7 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         metallicity_provenance=provenance,
         unresolved_resolution_limit_arcsec=GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC,
         neighbor_parameter_evaluations=evaluations,
+        localization_evidence=located,
     )
     unresolved_limitation = ("No high-resolution contrast curve; unresolved companions are bounded by the "
                              "Gaia DR2 close-pair limit.")
@@ -586,7 +593,7 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             aperture["limitation"],
             unresolved_limitation,
             "Only Gaia DR3 sources are modelled; a TIC v8 source without a Gaia DR3 row has no aperture share.",
-            "No difference-image localization evidence is bound.",
+            *([] if located and located["status"] == "available" else ["No difference image weighs the neighbours."]),
         ],
         "scene": scene.to_dict(),
     })

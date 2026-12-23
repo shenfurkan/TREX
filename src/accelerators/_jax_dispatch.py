@@ -130,7 +130,7 @@ def _pilot_parity(reference: np.ndarray, values: np.ndarray) -> dict:
     )
     finite = np.isfinite(reference) & np.isfinite(values)
     if finite.any():
-        relevant = finite & (reference >= reference[finite].max() - _models()._FLOAT64_LOG_UNDERFLOW)
+        relevant = finite & (reference >= reference[finite].max() - _models()._FLOAT64_LOG_ROUNDOFF)
         max_abs = float(np.max(np.abs(values[relevant] - reference[relevant])))
     else:
         max_abs = 0.0

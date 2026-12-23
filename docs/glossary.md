@@ -1,6 +1,6 @@
 # Glossary
 
-Every term used in these pages, with the meaning TREX gives it.
+For any reader: every term used in these pages, with the meaning TREX gives it.
 
 **Aperture**: the set of pixels summed to produce a light curve. In TESS, the
 pipeline defines it; its shape varies by sector.
@@ -43,9 +43,6 @@ paused refinement. For `python -m trex.run` it holds `monte-carlo.json` plus the
 nested-sampler state files. See
 [Outputs](outputs.md#4-checkpoints-and-resume).
 
-**Claim eligibility**: TREX's field stating whether a result may be used as a
-planet claim. It is always `false` by design.
-
 **Contrast curve**: a measured detection limit versus angular separation, given
 as separation in arcsec and limiting Δmag in mag. TREX accepts TESS-band curves
 only.
@@ -67,8 +64,8 @@ from elsewhere, the fractional dip is reduced by that fraction.
 TREX mixes draws from the prior with draws from defensive proposals and weights
 them accordingly; a draw is not a posterior sample.
 
-**dynesty**: the default nested-sampling library TREX uses to refine low-ESS
-scenarios (Speagle 2020). It runs at 400 live points with an evidence tolerance
+**dynesty**: the nested-sampling library TREX uses to refine low-ESS
+scenarios on a CPU, and on a GPU when BlackJAX does not settle (Speagle 2020). It runs at 400 live points with an evidence tolerance
 of 0.05 nats by default.
 
 **EB**: eclipsing binary, two stars passing in front of each other. `EBx2P`
@@ -96,6 +93,11 @@ has another cause.
 **Flux**: the measured brightness of the target, normalized so that the
 out-of-transit level is about 1. TREX works in relative flux.
 
+**Folded route**: the path that takes one phase-folded light curve (phase-relative
+days from the transit midpoint) with one fixed calibrated `sigma` per point or
+scalar, the native exposure, bin widths and per-sector inverse-variance weights.
+It is TESS-only. Contrast it with the joint-observation route.
+
 **FPP**: false-positive probability. The sum of the normalized probabilities of
 every modelled scenario except a planet on the target (`TP`, `PTP`, `DTP`). See
 [Concepts](concepts.md#4-from-evidence-to-fpp-and-nfpp).
@@ -103,6 +105,11 @@ every modelled scenario except a planet on the target (`TP`, `PTP`, `DTP`). See
 **Gaussian likelihood**: the likelihood form TREX uses,
 `lnL = −0.5 Σ (F_obs − F_model)²/σ²`. It assumes independent Gaussian errors
 with the supplied scalar or per-point `σ`.
+
+**Host-excluded**: a resolved neighbour whose aperture share cannot produce the
+observed depth (or is zero). Its three neighbour slots stay at `-inf` evidence
+with zero probability, and the run can still publish. This is a computed
+physical exclusion, not an unavailable input.
 
 **Impact parameter (`b`)**: the projected separation of the transiting body and
 the stellar centre at conjunction, in units of the stellar radius. A central
@@ -115,6 +122,12 @@ sky, in degrees. Transits require `i ≈ 90°`.
 distribution `q` instead of the prior `p` and weighting each draw by `p/q`.
 TREX uses defensive mixtures for the occultor radius and inclination. See
 [How TREX works](how-trex-works.md#7-estimating-the-evidence).
+
+**Joint observation (joint route)**: native-time measurements from one or more
+passbands, each with its own band response, exposure quadrature, aperture,
+per-source shares and fixed fractional uncertainty, sharing one TDB reference
+and one epoch. TREX does not fold these data; other passbands require a matching
+physical `StellarLight` model.
 
 **Light curve**: a time series of brightness measurements.
 
@@ -157,6 +170,10 @@ draws are not posterior summaries.
 
 **ppm**: parts per million, `10⁻⁶` of the out-of-transit flux.
 
+**Prepare mode (`--prepare`)**: a run that downloads and builds the TOI inputs
+and scene, then stops before computing probabilities. A later run into the same
+directory computes them. Also available as `prepare_only=True` in `run_toi`.
+
 **Prior**: an assumption about a parameter or scenario weight before the data.
 TREX has population priors (inside the evidence) and a period prior (applied at
 normalization).
@@ -186,11 +203,19 @@ different sectors has different cadence, aperture and noise.
 **Sector weight**: the sum of inverse variances of a sector's native cadences.
 TREX uses it to combine per-sector aperture fractions.
 
+**Stellar light (`StellarLight`)**: a physical light model for a passband,
+built from that band's response table and a stellar atmosphere. The joint route
+binds one per band; the folded route is TESS-only.
+
 **TESS**: Transiting Exoplanet Survey Satellite.
 
 **TIC**: TESS Input Catalog. A TIC ID identifies a star.
 
 **TOI**: TESS Object of Interest, a TESS signal flagged for further review.
+
+**TOI route (one-call route)**: `python -m trex.toi TIC DIRECTORY` or
+`trex.toi.run_toi`: prepares a known TESS TOI from its TIC number using the TOI
+catalogue values and SPOC 2-minute data, then computes its probabilities.
 
 **Transit**: the dip in a star's light when a body passes in front of it.
 

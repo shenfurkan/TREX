@@ -32,8 +32,7 @@ _ZERO_POINT_TABLES_LOADED = False
 # Gaia (E)DR3 G-band extinction-law coefficients for k_G = A_G/A_0 with
 # X = Teff/5040 K.  The rows are "TeffNorm", "kG" from the DPAC
 # Fitz19_EDR3_MainSequence.csv and Fitz19_EDR3_HRDTop.csv tables
-# (https://www.cosmos.esa.int/web/gaia/edr3-extinction-law, retrieved
-# 2026-11-14; Danielski et al. 2018, A&A 614, A19, DOI
+# (https://www.cosmos.esa.int/web/gaia/edr3-extinction-law; Danielski et al. 2018, A&A 614, A19, DOI
 # 10.1051/0004-6361/201732327; Riello et al. 2021, A&A 649, A3 passbands).
 # Order is the published formula
 #   a1 + a2 X + a3 X^2 + a4 X^3 + a5 A0 + a6 A0^2 + a7 A0^3

@@ -10,7 +10,7 @@ import numpy as np
 from trex.foundation.constants import Msun, Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.foundation.physical_constants import FULL_TURN_DEGREES
-from trex.models.likelihoods import lnL_EB, lnL_TP, prepare_observations
+from trex.models.likelihoods import alias_fold_shift_days, lnL_EB, lnL_TP, prepare_observations
 from trex.models.orbital_mechanics import semi_major_axis_cgs
 from trex.populations._parameters import MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
 from trex.populations.mass_ratio_priors import eb_mass_ratio_support
@@ -402,6 +402,12 @@ class _EclipsingPairIntegrand:
         self.effective_period = effective_period
         self.eccentricity_limit, _ = binary_eccentricity_transform_parameters(effective_period)
         self.use_2xP = bool(use_2xP)
+        # A curve folded at P averages both half-orbit aliases; one folded at 2P
+        # and joint native observations evaluate their own times.
+        self.fold_shift_days = (
+            alias_fold_shift_days(time, 0.5 * effective_period)
+            if self.use_2xP and joint_observations is None else 0.0
+        )
         self.host_mass = host_mass
         self.host_radius = host_radius
         self.u1 = u1
@@ -414,7 +420,8 @@ class _EclipsingPairIntegrand:
         # data in ``evaluate``; the single-light-curve grid exists only without them.
         self.prepared = None if joint_observations is not None else prepare_observations(
             time, flux, sigma, exptime_days, nsamples=nsamples,
-            bin_integration_days=bin_integration_days)
+            bin_integration_days=bin_integration_days,
+            fold_shift_days=self.fold_shift_days)
         if self.prepared is not None:
             self.time, self.flux, self.sigma = self.prepared.time, self.prepared.flux, self.prepared.sigma
         self.population = population
@@ -676,6 +683,7 @@ class _EclipsingPairIntegrand:
             nsamples=self.nsamples,
             bin_integration_days=self.bin_integration_days,
             prepared=self.prepared,
+            fold_shift_days=self.fold_shift_days,
             **({"baseline_likelihood": self.baseline_likelihood} if self.baseline_likelihood is not None else {}),
             u1_EB=float(eb_u1[0]), u2_EB=float(eb_u2[0]),
             secondary_to_host_flux_ratio=flux_ratio,

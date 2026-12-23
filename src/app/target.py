@@ -287,8 +287,8 @@ class target:
         delta magnitude [mag]; the TRICERATOPS/ExoFOP layout) or a
         ``(separations, delta_magnitudes)`` pair; ``contrast_band`` is then
         required and names the band the curve was measured in. TREX evaluates
-        companion contrasts in the TESS band, so a non-TESS band is refused
-        rather than converted.
+        companion contrasts in the TESS band: a curve in a retained native band
+        is converted to a conservative TESS limit, any other band is refused.
         """
         if not isinstance(scene, TargetScene):
             raise TypeError("scene must be a validated TargetScene")
@@ -309,7 +309,7 @@ class target:
     def from_tic(cls, ID, sectors, *, output_dir, depth_ppm, cache_dir=None, policy=None,
                  search_radius_arcsec=60.0, trilegal_population=None,
                  contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None,
-                 aperture_tpfs=None, target_coordinates=None, **binding):
+                 aperture_tpfs=None, target_coordinates=None, event=None, **binding):
         """Acquire the scene for TIC ``ID`` from public archives, then bind it.
 
         Every archive response is retained under the new ``output_dir`` (see
@@ -327,6 +327,8 @@ class target:
         otherwise TREX acquires it, optionally replaying ``lamost_response``.
         An embedding caller can bind the original SPOC aperture FITS per sector
         and its ICRS target position (degrees, declared Julian year).
+        ``event`` (``period_days``, ``epoch_btjd``, ``duration_days``) lets the
+        target pixels say which star dims; see ``acquire_target_scene``.
         """
         from trex.acquisition.scene import acquire_target_scene
 
@@ -335,7 +337,8 @@ class target:
                                      trilegal_population=trilegal_population,
                                      contrast_curve=contrast_curve, contrast_band=contrast_band,
                                      target_metallicity=target_metallicity, lamost_response=lamost_response,
-                                     aperture_tpfs=aperture_tpfs, target_coordinates=target_coordinates)
+                                     aperture_tpfs=aperture_tpfs, target_coordinates=target_coordinates,
+                                     event=event)
         # The acquired scene already carries the curve, and scene_acquisition.json states it.
         return cls.from_scene(scene, depth_ppm=depth_ppm, **binding)
 

@@ -1,9 +1,10 @@
 # Module and function reference
 
-This page maps the code that carries a run from inputs to outputs: which module
-owns which responsibility, and what that module must not be used for. Exact
-signatures and defaults are in the [Python API](api.md) and [Inputs](inputs.md);
-the mathematics is in [How TREX works](how-trex-works.md).
+For a contributor or advanced user: this page maps the code that carries a run
+from inputs to outputs, which module owns which responsibility, and what that
+module must not be used for. Exact signatures and defaults are in the
+[Python API](api.md) and [Inputs](inputs.md); the mathematics is in
+[How TREX works](how-trex-works.md).
 
 Names starting with `_` are private helpers with no compatibility promise, and
 the `_jax_*`, `_blackjax_*` and other underscore-prefixed modules are
@@ -15,9 +16,9 @@ unless [Python API](api.md) documents a stable contract for them, they are not
 part of the compatibility promise.
 
 The short compatibility modules `trex.target`, `trex.scene`, `trex.engine`,
-`trex.run` and `trex.example` replace themselves with their `trex.app` owner;
-`trex.doctor` re-exports its supported names. Their only extra code is the
-`__main__` command dispatch. See
+`trex.run`, `trex.example` and `trex.toi` replace themselves with their
+`trex.app` owner; `trex.doctor` re-exports its supported names. Their only extra
+code is the `__main__` command dispatch. See
 [Import paths](api.md#import-paths-and-compatibility-identities).
 
 ## How the package is layered
@@ -103,8 +104,9 @@ portable prepared run.
 | `companion_delta_mags()` | Return the brightness difference of every resolved neighbour |
 | `n_neighbors`, `has_contrast_data` | Count neighbours; report whether a measured contrast curve is stored |
 
-Do not use `localization_evidence` as a source-location likelihood: it is a
-retained diagnostic and the neighbour spatial log priors are neutral. Do not
+`localization_evidence` holds the difference-image record that weighs the
+neighbours. A legacy centroid record there is only a diagnostic and leaves them
+neutral. Do not
 treat `to_dict()` as a copy of the background file; the path and digest are
 recorded and the file must travel separately.
 
@@ -122,6 +124,7 @@ recorded and the file must travel separately.
 | `load_input(directory)` | `trex.app.run` | Rebuild a prepared run's scene, arrays and binding |
 | `main(arguments=None)` | `trex.app.run` | The `python -m trex.run` command |
 | `synthetic_inputs(directory)` | `trex.app.example` | Build the invented scene used by the offline demonstration |
+| `run_toi(tic_id, output_dir, ...)` | `trex.app.toi` | Read the TOI catalogue rows, acquire and prepare the star's TESS light curves and scene, and compute probabilities per TOI (or prepare only) |
 | `read_aij_observation(...)` | `trex.app.aij_loader` | Read AstroImageJ differential photometry into a joint-observation input without detrending |
 | `run_observation_vetting(...)` | `trex.app.observation_vetting` | Run the scenario engine on native-time joint photometry |
 | `export_observation_input(...)` | `trex.app.observation_io` | Write a portable joint observation directory with its compiled light assets |
@@ -184,7 +187,7 @@ scenario that was not evaluated, and its status is not a validation claim.
 | `run_nested_escalation(...)` | `trex.evidence.evidence_escalation` | Nested-sampling refinement of scenarios that still fail the gate |
 | `tp_scenario_nested_evidence(...)` | `trex.evidence.nested_evidence` | Nested evidence for a transiting-planet scenario |
 | `eb_scenario_nested_evidence(...)` | `trex.evidence.nested_evidence` | Nested evidence for an eclipsing-binary scenario |
-| `native_nested_kernel(...)` | `trex.evidence.nested_evidence` | Build the experimental nested-slice sampling kernel; default runs use dynesty |
+| `native_nested_kernel(...)` | `trex.evidence.nested_evidence` | Build the nested-slice sampling kernel that a GPU run tries before dynesty |
 | `bound_companion_population(...)`, `background_star_population(...)` | `trex.evidence.nested_population` | Nested-sampling population blocks for bound and background hosts |
 | `NestedEvidenceUnavailableError` | `trex.evidence.evidence_escalation` | The nested estimator could not be used for this scenario |
 
@@ -315,10 +318,11 @@ the companion and mass-ratio samplers. Kernels live in
 | `ContrastCurve`, `ImagingConstraint` | `trex.populations.companion_imaging` | A validated curve; a sampled source with its measured contrast limit |
 | `localization_spatial_evidence(...)` | `trex.populations.spatial_prior` | Read retained difference-image (centroid) evidence |
 | `spatial_evidence_from_localization_payload(...)` | `trex.populations.spatial_prior` | Validate that evidence, or state why it is unavailable |
-| `neighbor_log_priors(...)` | `trex.populations.spatial_prior` | Zero log spatial weight per resolved neighbour (no spatial preference) |
+| `neighbor_log_priors(...)` | `trex.populations.spatial_prior` | Each neighbour's difference-image log likelihood relative to the target; zero without that record |
 
-The retained centroid diagnostic does not implement a calibrated scenario
-likelihood. Do not use it to reweight, add or delete a neighbour.
+`trex.acquisition.difference_image.locate_event(...)` measures that likelihood
+from the target pixel files. A centroid offset is not one: do not use it to
+reweight, add or delete a neighbour.
 
 ## `trex.photometry`: arrays and baselines
 
@@ -377,6 +381,7 @@ Supporting modules, each responsible for one archive or one scene rule:
 | `apogee_dr17` | APOGEE DR17 iron abundances and associations |
 | `background_population` | TRILEGAL/fallback record selection and provenance |
 | `dust_map` | SFD98 field extinction for the TRILEGAL request |
+| `evolved_host` | Gaia DR3 GSP-Spec / Gaia DR4 FLAME-Spec target-host characterization with selection and calibration |
 | `field` | TIC and Gaia field context |
 | `gaia_crossmatch` | Gaia DR3-to-DR2 counterparts |
 | `gaia_sources` | Gaia cone query and epoch propagation |
@@ -491,6 +496,7 @@ fallback in the result.
 | `emit_progress(...)` | `trex.runtime.progress` | Deliver one progress update to a callback |
 | `get_logger(...)`, `host_logger(...)`, `set_host_namespace(...)` | `trex.runtime.logging` | Named loggers and host namespace selection |
 | `standalone_cli(...)` | `trex.runtime.logging` | Wrap a module command's logging lifecycle |
+| `configure_host_allocator()`, `release_host_memory(...)`, `limit_host_batch_memory(...)` | `trex.runtime.memory` | Bound glibc draw-buffer retention, return freed pages to the OS and default the accelerator working-set budget through `TREX_JAX_BATCH_MEMORY_BYTES` |
 
 `accelerator_execution_scope` publishes one admission record per scope. Its
 `devices` entries carry the driver profile and `device_kind`; `device_execution`

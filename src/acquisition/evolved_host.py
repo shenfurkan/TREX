@@ -1,7 +1,7 @@
 """Acquire the target-only Gaia DR3 GSP-Spec / DR4 FLAME-Spec host rung.
 
 The Gaia DR3 GSP-Spec row must pass the Recio-Blanco et al. (2023) selection;
-the Gaia DR4 FLAME-Spec radius is admitted only through the unique,
+the Gaia DR4 FLAME-Spec mass and radius, one solution, are admitted only through the unique,
 epoch-consistent ``gaiadr4.dr3_neighbourhood`` counterpart and a finite
 ``logposterior_flame_spec`` above the conservative -10000 cut of Creevey et al.
 (2026, arXiv:2612.04802, "Known issues with the results").  Every response is
@@ -10,7 +10,6 @@ retained with its query, URL and retrieval date.
 
 from __future__ import annotations
 
-import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +18,7 @@ from uuid import uuid4
 
 from .gaia_release import gaia_table
 from .gspspec import calibrate_gspspec_teff_logg, fetch_gspspec
+from .host_physics import _finite_positive, _finite_value
 from .identity import gaia_identifier
 from .storage import write_bytes, write_json
 from .transport import catalog_attempt
@@ -29,24 +29,13 @@ DR4_AP_RVS_TABLE = gaia_table("ap_rvs", release="dr4")
 DR4_COLUMNS = (
     "source_id", "dr3_source_id", "angular_distance", "magnitude_difference",
     "proper_motion_propagation", "probable_match", "radius_flame_spec",
-    "radius_flame_spec_lower", "radius_flame_spec_upper", "flags_flame_spec",
+    "radius_flame_spec_lower", "radius_flame_spec_upper", "mass_flame_spec",
+    "mass_flame_spec_lower", "mass_flame_spec_upper", "flags_flame_spec",
     "logposterior_flame_spec",
 )
 # Creevey et al. (2026), arXiv:2612.04802, "Known issues with the results":
 # filter FLAME results in ap_rvs with the conservative -10000 cut.
 DR4_MIN_LOGPOSTERIOR_FLAME_SPEC = -10000.0
-
-
-def _finite(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
-
-
-def _positive(value: Any) -> float | None:
-    number = _finite(value)
-    return number if number is not None and number > 0.0 else None
 
 
 def _flag(value: Any) -> bool | None:
@@ -67,7 +56,8 @@ def _query(source_id: str) -> str:
     return (
         "SELECT n.source_id, n.dr3_source_id, n.angular_distance, n.magnitude_difference, "
         "n.proper_motion_propagation, n.probable_match, a.radius_flame_spec, "
-        "a.radius_flame_spec_lower, a.radius_flame_spec_upper, a.flags_flame_spec, "
+        "a.radius_flame_spec_lower, a.radius_flame_spec_upper, a.mass_flame_spec, "
+        "a.mass_flame_spec_lower, a.mass_flame_spec_upper, a.flags_flame_spec, "
         "a.logposterior_flame_spec FROM {0} AS n LEFT OUTER JOIN {1} AS a "
         "ON n.source_id=a.source_id WHERE n.dr3_source_id={2}"
     ).format(DR4_NEIGHBOURHOOD_TABLE, DR4_AP_RVS_TABLE, source_id)
@@ -91,11 +81,11 @@ def parse_flame_spec_table(body: bytes, source_id: str) -> list[dict[str, Any]]:
             raise ValueError(f"Gaia DR4 association has a malformed source identity: {exc}") from exc
         if row["dr3_source_id"] != source_id:
             raise ValueError("Gaia DR4 association returned a source outside the requested DR3 identity")
-        distance = _finite(row.get("angular_distance"))
+        distance = _finite_value(row.get("angular_distance"))
         if distance is None or distance < 0.0:
             raise ValueError("Gaia DR4 association angular_distance must be finite nonnegative mas")
         magnitude = row.get("magnitude_difference")
-        if magnitude is not None and _finite(magnitude) is None:
+        if magnitude is not None and _finite_value(magnitude) is None:
             raise ValueError("Gaia DR4 association magnitude_difference must be finite mag or null")
         row["proper_motion_propagation"] = _flag(row.get("proper_motion_propagation"))
         row["probable_match"] = _flag(row.get("probable_match"))
@@ -106,7 +96,7 @@ def parse_flame_spec_table(body: bytes, source_id: str) -> list[dict[str, Any]]:
     return rows
 
 
-def select_flame_spec_radius(rows: list[dict[str, Any]], source_id: str):
+def select_flame_spec(rows: list[dict[str, Any]], source_id: str):
     """Return ``(row, reason, fields, association)`` for the unique DR4 counterpart."""
     association = {"dr3_source_id": source_id, "dr4_neighbours": len(rows)}
     eligible = [row for row in rows if row.get("proper_motion_propagation") is True]
@@ -126,12 +116,12 @@ def select_flame_spec_radius(rows: list[dict[str, Any]], source_id: str):
     association.update({
         "dr4_source_id": selected["source_id"],
         "match_rule": rule,
-        "angular_distance_mas": _finite(selected.get("angular_distance")),
-        "magnitude_difference_mag": _finite(selected.get("magnitude_difference")),
+        "angular_distance_mas": _finite_value(selected.get("angular_distance")),
+        "magnitude_difference_mag": _finite_value(selected.get("magnitude_difference")),
         "probable_match": selected.get("probable_match"),
         "proper_motion_propagation": selected.get("proper_motion_propagation"),
     })
-    logposterior = _finite(selected.get("logposterior_flame_spec"))
+    logposterior = _finite_value(selected.get("logposterior_flame_spec"))
     association["logposterior_flame_spec"] = logposterior
     if logposterior is None or logposterior <= DR4_MIN_LOGPOSTERIOR_FLAME_SPEC:
         reason = "selected DR4 FLAME-Spec solution lacks finite logposterior_flame_spec above {0:g}".format(
@@ -141,24 +131,30 @@ def select_flame_spec_radius(rows: list[dict[str, Any]], source_id: str):
     flags_text = flags.strip() if isinstance(flags, str) else None
     association["flags_flame_spec"] = flags_text
     # Gaia DR4 documentation 1.0, Sect. 16.3.5.7: flags A-D are advisory, and D
-    # values 5-6 mark that the radius was removed.  Keep the radius-bearing
-    # digits (A 0-3, B 0-1, C 0-3, D 0-4) without rejecting other warnings.
+    # values 3-6 mark that the mass or the radius was removed.  Keep the digits
+    # that carry both (A 0-3, B 0-1, C 0-3, D 0-2) without rejecting other warnings.
     if (flags_text is None or len(flags_text) != 4 or not flags_text.isascii()
             or not flags_text.isdecimal() or flags_text[0] not in "0123"
             or flags_text[1] not in "01" or flags_text[2] not in "0123"
-            or flags_text[3] not in "01234"):
-        return None, "selected DR4 FLAME-Spec row lacks an admitted flags_flame_spec for a retained radius", None, association
-    radius = _positive(selected.get("radius_flame_spec"))
+            or flags_text[3] not in "012"):
+        return None, "selected DR4 FLAME-Spec row lacks an admitted flags_flame_spec for a retained mass and radius", None, association
+    radius = _finite_positive(selected.get("radius_flame_spec"))
     if radius is None:
         return None, "selected DR4 FLAME-Spec row lacks a finite positive radius_flame_spec", None, association
-    lower = _positive(selected.get("radius_flame_spec_lower"))
-    upper = _positive(selected.get("radius_flame_spec_upper"))
+    mass = _finite_positive(selected.get("mass_flame_spec"))
+    if mass is None:
+        return None, "selected DR4 FLAME-Spec row lacks a finite positive mass_flame_spec", None, association
+    lower = _finite_positive(selected.get("radius_flame_spec_lower"))
+    upper = _finite_positive(selected.get("radius_flame_spec_upper"))
     if lower is not None and upper is not None and upper < lower:
         return None, "selected DR4 FLAME-Spec row has an inverted radius interval", None, association
     fields = {
         "radius_solar": radius,
         "radius_lower_solar": lower,
         "radius_upper_solar": upper,
+        "mass_solar": mass,
+        "mass_lower_solar": _finite_positive(selected.get("mass_flame_spec_lower")),
+        "mass_upper_solar": _finite_positive(selected.get("mass_flame_spec_upper")),
         "flags_flame_spec": flags_text,
         "logposterior_flame_spec": logposterior,
     }
@@ -175,7 +171,7 @@ def _dr4_backends(service):
 
 
 def acquire_evolved_host_parameters(output_dir, service, source_id, *, cone=None) -> dict[str, Any]:
-    """Acquire and retain calibrated GSP-Spec Teff/log g and the FLAME-Spec radius."""
+    """Acquire and retain calibrated GSP-Spec Teff/log g and the FLAME-Spec mass and radius."""
     source_id = gaia_identifier(source_id)
     output = Path(output_dir)
     retrieval_id = uuid4().hex
@@ -208,7 +204,7 @@ def acquire_evolved_host_parameters(output_dir, service, source_id, *, cone=None
     backends = _dr4_backends(service)
     if not backends:
         flame.update(status="unavailable", reason="no Gaia DR4 TAP endpoint is configured")
-        result.update(status="unavailable", reason="Gaia DR4 FLAME-Spec radius unavailable: no Gaia DR4 TAP endpoint is configured")
+        result.update(status="unavailable", reason="Gaia DR4 FLAME-Spec mass and radius unavailable: no Gaia DR4 TAP endpoint is configured")
         write_json(output / record_name, result)
         return result
     failure = None
@@ -232,7 +228,7 @@ def acquire_evolved_host_parameters(output_dir, service, source_id, *, cone=None
             flame["backend_failures"].append({**attempt, "status": "unavailable", "reason": reason})
             continue
         response["status"] = "available"
-        selected, reason, fields, association = select_flame_spec_radius(dr4_rows, source_id)
+        selected, reason, fields, association = select_flame_spec(dr4_rows, source_id)
         flame["association"] = association
         flame["backend"] = backend
         flame["source_queries"] = {
@@ -240,7 +236,7 @@ def acquire_evolved_host_parameters(output_dir, service, source_id, *, cone=None
         }
         if selected is None:
             flame.update(status="unavailable", reason=reason)
-            result.update(status="unavailable", reason="Gaia DR4 FLAME-Spec radius unavailable: " + reason)
+            result.update(status="unavailable", reason="Gaia DR4 FLAME-Spec mass and radius unavailable: " + reason)
             write_json(output / record_name, result)
             return result
         flame.update(status="available", fields=fields)
@@ -252,7 +248,7 @@ def acquire_evolved_host_parameters(output_dir, service, source_id, *, cone=None
         for item in flame["backend_failures"]
     ) or "no backend returned a complete response"
     flame.update(status="unavailable", reason=detail)
-    result.update(status="unavailable", reason="Gaia DR4 FLAME-Spec radius query unavailable: " + detail)
+    result.update(status="unavailable", reason="Gaia DR4 FLAME-Spec query unavailable: " + detail)
     if failure is not None:
         result["network_failure"] = failure.to_manifest()
     write_json(output / record_name, result)

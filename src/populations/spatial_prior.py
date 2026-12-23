@@ -1,4 +1,8 @@
-"""Retained centroid diagnostics, not a resolved-neighbour scenario likelihood.
+"""Where the event happens: the weight each resolved neighbour carries as its source.
+
+The ``trex-difference-image-v1`` record (``trex.acquisition.difference_image``) holds each
+neighbour's log likelihood, relative to the target, as the star that dims in the target
+pixels; it is that neighbour's log weight. Without that record every neighbour is neutral.
 
 The legacy ``trex-spatial-prior-v1`` record keeps candidate-owned offsets and
 uncertainties in arcseconds, and dimensionless source-competition ratios.
@@ -8,12 +12,10 @@ Sec. 3.4.1 Eq. 13 describes offset significance, not a Bayesian spatial prior.
 A null-tail probability is not a source-assignment likelihood. In particular,
 ``|separation - offset_distance|`` discards the direction of both vectors and
 the full covariance, and a significance threshold supplies no principled
-likelihood floor. No calibrated source-location likelihood is implemented by
+likelihood floor. No source-location likelihood is implemented by
 this contract. Its former Rayleigh-tail reweighting is therefore disabled:
 every neighbour receives an exactly neutral log weight, including when payload
-flags assert calibration. Retained records remain available for review. A future
-likelihood needs vector geometry, noise/selection model and calibration evidence; an
-effective sigma reverse-engineered from a p-value does not provide these.
+flags assert calibration. Retained records remain available for review.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 # The derived trex-spatial-prior-v1 record is a different contract, not an input schema.
 LOCALIZATION_RESULT_RELATIVE_PATH = Path("outputs") / "prf_localization_results.json"
 SPATIAL_PRIOR_CONTRACT = "trex-spatial-prior-v1"
+DIFFERENCE_IMAGE_CONTRACT = "trex-difference-image-v1"
 SPATIAL_PRIOR_REFERENCE = (
     "Bryson et al. (2013), PASP 125, 889, Sec. 3.4.1 Eq. 13 "
     "(DOI 10.1086/671767)"
@@ -141,22 +144,31 @@ def localization_spatial_evidence(workspace: Any) -> Dict[str, Any]:
 
 
 def neighbor_log_priors(
-    separations_arcsec: Sequence[float], evidence: Optional[Mapping[str, Any]]
+    separations_arcsec: Sequence[float], evidence: Optional[Mapping[str, Any]],
+    source_ids: Optional[Sequence[str]] = None,
 ) -> List[float]:
-    """Return neutral dimensionless log weights for every resolved neighbour.
+    """Return every resolved neighbour's dimensionless log weight relative to the target.
 
-    Separations are in arcseconds. ``evidence`` is retained for interface
-    compatibility, but the legacy centroid-tail contract supplies no valid
-    scenario likelihood, regardless of its flags. See the module's statistical
-    boundary. This does not alter measured aperture dilution or drop neighbours.
+    Separations are in arcseconds. A difference-image record gives each of
+    ``source_ids`` its measured log likelihood ratio, positive when the pixels
+    favour the neighbour. The legacy centroid-tail record supplies no valid
+    scenario likelihood, regardless of its flags, and leaves the weights neutral.
+    This does not alter measured aperture dilution or drop neighbours.
     """
     separations = list(separations_arcsec)
     if any(_finite_float(value) is None or value < 0 for value in separations):
         raise ValueError("neighbor separations must be finite nonnegative real arcseconds")
-    return [0.0] * len(separations)
+    if evidence is None or evidence.get("schema") != DIFFERENCE_IMAGE_CONTRACT or evidence.get("status") != "available":
+        return [0.0] * len(separations)
+    measured = evidence["neighbor_log_likelihoods"]
+    weights = [_finite_float(measured.get(str(source_id))) for source_id in source_ids or ()]
+    if len(weights) != len(separations) or None in weights:
+        raise ValueError("the difference-image record must cover every resolved neighbour")
+    return weights
 
 
 __all__ = [
+    "DIFFERENCE_IMAGE_CONTRACT",
     "LOCALIZATION_RESULT_RELATIVE_PATH",
     "SPATIAL_PRIOR_CONTRACT",
     "SPATIAL_PRIOR_REFERENCE",

@@ -1,8 +1,9 @@
 # Outputs
 
-This page explains what a run writes and what each field means. It covers the
-files produced by `write_outputs`, the command's period-marginalization file, the
-columns of the scenario table, the failure record, checkpoints, plots and logs.
+For a reader of result files: this page explains what a run writes and what
+each field means. It covers the files produced by `write_outputs`, the command's
+period-marginalization file, the columns of the scenario table, the failure
+record, checkpoints, plots and logs.
 
 A successful `python -m trex.run` run writes two files, plus a third for a
 period-marginalized run:
@@ -55,6 +56,7 @@ numbers are written as strings (`"-inf"`, `"inf"`, `"nan"`) rather than `NaN` or
 stays visible instead of becoming zero. A JSON `null` means the value was not
 computed or not available.
 
+A run with the JAX profiler on adds `jax_profile`.
 The top-level keys are exactly:
 
 | Field | Type | Meaning |
@@ -163,7 +165,7 @@ first-stage value is retained even when a later stage replaced it.
 | `scenario` | Scenario key (`TP`, `N15`, ...) |
 | `scenario_label` | Physical label (`TP`, `NTP`, ...) |
 | `scenario_index` | Position in the evidence vector |
-| `mc_ln_evidence` | First-stage log evidence in nats (natural-log units; 1 nat is a likelihood ratio of `e`), including the resolved neighbour's spatial log-prior where applicable; `"-inf"` if no finite sampled weight |
+| `mc_ln_evidence` | First-stage log evidence in nats (natural-log units; 1 nat is a likelihood ratio of `e`), including the resolved neighbour's difference-image log likelihood where measured; `"-inf"` if no finite sampled weight |
 | `mc_ln_evidence_error` | `1/√ESS` in nats, or null when no finite ESS |
 | `mc_effective_sample_size` | First-stage ESS, or null |
 | `n_draws` | Draws used, or null when the record does not carry an integer count |
@@ -174,7 +176,7 @@ first-stage value is retained even when a later stage replaced it.
 | `numerical_failure_examples` | Optional list of example failures |
 | `metallicity_provenance`, `metallicity_unavailable_reason`, `host_metallicity_dex`, `metallicity_treatment` | Optional composition record for neighbour and background hosts |
 | `transiting_draws` | Optional; sampled draws on transiting geometry |
-| `finite_likelihood_draws` | Optional; draws with a finite likelihood |
+| `finite_likelihood_draws` | Optional; draws evaluated on every data point with a finite likelihood; draws a partial fit already ruled out are not counted |
 | `proposal_support` | Optional; the occultor-radius proposal's support state (`usable`, `below-support`, ...), its own classification record |
 | `phase_seconds` | Optional; measured `draw`/`wait`/`evaluate` wall split for this scenario |
 
@@ -632,11 +634,12 @@ atmosphere table digests and their integration controls. A changed input or
 control is refused rather than silently reused. Do not delete the checkpoint of
 a paused run unless you intend to restart refinement from the beginning.
 
-The default estimator is dynesty. `TREX_NESTED_ESTIMATOR=blackjax` selects the
-experimental BlackJAX nested-slice route, which has its own native checkpoint
+With `TREX_NESTED_ESTIMATOR` unset, an eligible scenario on a GPU is tried first
+with the BlackJAX nested-slice route and falls back to dynesty; a CPU run uses
+dynesty. The BlackJAX route has its own native checkpoint
 (`.blackjax.npz`); it can continue from a retained boundary under the same
-identity rules. BlackJAX remains experimental and requires its own supported
-configuration. A non-default BlackJAX policy (`TREX_BLACKJAX_PRECOND`,
+identity rules. BlackJAX is calibrated only on synthetic controls and requires its
+own supported configuration. A non-default BlackJAX policy (`TREX_BLACKJAX_PRECOND`,
 `TREX_BLACKJAX_BATCH_INIT` or `TREX_BLACKJAX_W_MARCH`) is part of the native
 checkpoint identity, so it cannot resume a default-policy checkpoint. A
 non-default `TREX_IMPORTANCE_PROPOSAL` is part of the command handoff and result

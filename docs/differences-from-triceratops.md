@@ -1,15 +1,15 @@
 # How TREX differs from TRICERATOPS
 
-TREX uses the scenario framework of TRICERATOPS 1.0.20 (Giacalone et al. 2021,
+TREX uses the scenario framework of TRICERATOPS (Giacalone et al. 2021,
 AJ 161, 24, DOI 10.3847/1538-3881/abc6af, hereafter G21): Bayesian evidences for
 a fixed inventory of astrophysical scenarios that could produce a transit-like
 signal, normalized into a false-positive probability (FPP) and a nearby
 false-positive probability (NFPP). This page lists where TREX computes it
 differently, why, and whether a matched-input comparison can remove the
 difference. Each entry describes the current code.
-The differences listed before the TRICERATOPS+ section concern the original
-TRICERATOPS 1.0.20; the TRICERATOPS+ section describes the later fork and
-TREX's coverage of it.
+The differences listed before the TRICERATOPS+ section were checked against the
+source of TRICERATOPS 1.1.0; where 1.0.20 differed, the entry says so. The
+TRICERATOPS+ section describes that fork and TREX's coverage of it.
 
 Both probabilities are conditional on the inputs, assumptions and modelled
 scenarios. TREX does not validate or confirm planets. For an introduction to
@@ -36,7 +36,8 @@ exposure, stellar parameters, neighbours and background population.
   Giménez (2010), A&ARv 18, 67, DOI 10.1007/s00159-009-0025-1.
 - **Limb-darkening lookup** inside the TRICERATOPS grid bounds: the same packaged
   Claret (2017, A&A 600, A30, DOI 10.1051/0004-6361/201629705) table, the same
-  nearest metallicity plane and the same nearest-node rule. The TRICERATOPS data
+  nearest metallicity plane and the nearest node; only a host exactly halfway
+  between two nodes can get a different one of the two. The TRICERATOPS data
   file is vendored with its MIT licence notice; the Claret table carries its CDS
   attribution notice. The 49 metal-poor nodes absent from that table take
   coefficients from the Kostogryz et al. (2022, A&A 666, A60,
@@ -48,12 +49,13 @@ exposure, stellar parameters, neighbours and background population.
 | | TRICERATOPS | TREX |
 |---|---|---|
 | Monte Carlo draws | prior draws; non-transiting draws contribute zero weight | prior draws plus defensive importance proposals conditioned on the observed depth and duration, with importance weights (Hesterberg 1995, Technometrics 37, 185, DOI 10.1080/00401706.1995.10484303). The target integral is unchanged; the realized variance depends on the proposal. |
-| Convergence check | none | the effective sample size (ESS) of evaluated scenarios' weights is reported. TREX may attempt refinement of eligible scenarios with ESS below 100, using nested sampling (Skilling 2006, Bayesian Analysis 1, 833, DOI 10.1214/06-BA127; dynesty, Speagle 2020, MNRAS 493, 3132, DOI 10.1093/mnras/staa278) or defensive importance sampling. The latter uses the scenario's native float64 JAX kernel on an admitted accelerator or on the CPU, and a float64 scalar CPU integrand when no native callback exists. Attempted refinement need not succeed. |
+| Convergence check | none | the effective sample size (ESS) of evaluated scenarios' weights is reported. TREX may attempt refinement of eligible scenarios with ESS below 100, using nested sampling (Skilling 2006, Bayesian Analysis 1, 833, DOI 10.1214/06-BA127; dynesty, Speagle 2020, MNRAS 493, 3132, DOI 10.1093/mnras/staa278) or defensive importance sampling. The latter uses the scenario's native JAX kernel on an admitted accelerator or on the CPU, and a float64 scalar CPU integrand when no native callback exists. Attempted refinement need not succeed. |
 | Unconverged result | no equivalent ESS-based routing | if scenarios below the ESS floor still hold more than 10⁻³ of the normalized probability, TREX does not report an FPP. A sampled scenario with no finite weight can also force deferral. The realized residual is a routing heuristic, not a bound on FPP error. |
 | Draw budget | user-chosen | 1,000,000 draws per scenario in production; smaller budgets are for software tests and do not start nested refinement. |
 
-Opt-in experimental estimator: setting `TREX_NESTED_ESTIMATOR=blackjax`
-selects the BlackJAX nested-slice route; dynesty remains the default. The
+On an admitted GPU an eligible scenario is tried first with the BlackJAX
+nested-slice route and falls back to dynesty; a CPU run uses dynesty.
+`TREX_NESTED_ESTIMATOR` selects one of them explicitly. The
 escalation route runs BlackJAX at 3,200 live points, with a logical-call
 ceiling derived from the run's live count and dimension (4,000,000 at 3,200
 live in four dimensions). The preregistered 4-D Gaussian known-Z control met
@@ -107,13 +109,12 @@ diagnostics only.
 ## Numerics
 
 - Evidences and probabilities are computed in log space (log-mean-exp,
-  log-sum-exp). The released TRICERATOPS 1.0.20 code exponentiates its stored
-  log-evidences and normalizes them in linear space; a very small evidence can
-  underflow to zero. TREX reports NaN or +∞ as a numerical failure instead of
-  turning it into a finite weight.
+  log-sum-exp), as TRICERATOPS does since 1.1.0; 1.0.20 normalized in linear
+  space, where a very small evidence can underflow to zero. TREX reports NaN or
+  +∞ as a numerical failure instead of turning it into a finite weight.
 - FPP is the direct sum of the false-positive probabilities, not
   `1 − (P_TP + P_PTP + P_DTP)`, reducing cancellation for a very small FPP.
-  TRICERATOPS 1.0.20 uses the subtraction form.
+  TRICERATOPS uses the subtraction form.
 - Each scenario has its own random stream. Record the seed, inputs, software and
   hardware for reproducibility; the same seed does not promise bitwise identity
   across backends. The streams do not reproduce TRICERATOPS draws for that seed.
@@ -129,6 +130,17 @@ streams also change a finite-draw estimate even without arithmetic failure.
   depth (G21 Sect. 2.4) instead of evaluating the secondary at the observed
   times. Consequence: if the secondary phase was never observed, TREX does not
   penalize the EB, so its FPP can be higher than TRICERATOPS' for the same data.
+- **Odd and even transits in the x2P scenarios.** An `x2P` scenario is a binary
+  with orbital period `2P`, whose two eclipses alternate as the odd and even
+  transits. `trex.toi` folds the light curve at `2P`, so both eclipses must
+  match the depth and time of their own transits. On a curve folded at `P`,
+  where a point at phase `t` stacks `t` and `t + P`, TREX averages the full
+  binary model over both; native joint observations keep true times.
+  TRICERATOPS takes a curve folded at `P` and evaluates its near-twin
+  `x2P` branch at `t` only: `lnL_EB_twin` computes the depth of the other
+  eclipse and does not use it. Consequence: a twin binary whose other eclipse
+  is deep, or shifted in time, is not penalized there, and `x2P` evidences
+  differ.
 - **Per-body limb darkening.** The eclipsed secondary star uses its own
   atmosphere coefficients, not the primary's.
 - **Uncertainties.** TREX accepts a scalar or one uncertainty per point. The
@@ -138,24 +150,28 @@ streams also change a finite-draw estimate even without arithmetic failure.
   scalar σ. Matched comparison: give both engines the same scalar σ.
 - **Integration time.** TREX integrates the model over the native exposure and,
   for phase-folded binned data, over each bin's own width. TRICERATOPS integrates
-  the exposure only. Matched comparison: unbinned data with
+  the transit over the exposure only, and estimates the secondary depth without it. Matched comparison: unbinned data with
   `bin_integration_days = 0`.
 - **Forward model.** TREX uses NumPy for the scalar CPU reference flux
   (Mandel & Agol 2002, ApJ 580, L171, DOI 10.1086/345520) and batched JAX
-  kernels where available. Both use Keplerian geometry for bound orbits
-  with eccentricity `e < 1`. The NumPy path can re-evaluate draws from a
+  kernels where available, with exact Keplerian geometry for bound orbits
+  (`e < 1`). TRICERATOPS uses PyTransit and passes it 90° minus the argument of
+  periastron it drew, while its impact parameter uses the drawn angle; an
+  eccentric orbit with the same label can therefore give a different curve in the
+  two codes. Circular orbits agree. The NumPy path can re-evaluate draws from a
   failed Monte Carlo batch; TREX no longer uses `batman` at runtime.
 
 ## Populations and priors
 
 - **Orbital-period prior.** G21 Sect. 2.4.1 defines a period prior for each
   scenario. TREX applies it once, at normalization, and does not fold it into
-  the stored evidences. The `x2P` scenarios evaluate the same prior at `2P`.
-  Upstream implementation differences require a separate source-level
-  comparison; this page does not claim an upstream defect.
+  the stored evidences. The `x2P` scenarios evaluate the same prior at `2P`,
+  with the binary law continued to 100 d so that observed periods up to 50 d
+  have a result. TRICERATOPS defines these priors and does not apply them.
 - **Binary eccentricity.** Moe & Di Stefano (2017, ApJS 230, 15,
   DOI 10.3847/1538-4365/aa6fb6) Eq. 17 for P > 10 d instead of a fixed
-  exponent; `e^-0.8` for P <= 10 d.
+  exponent; `e^-0.8` for P <= 10 d; circular at P <= 2 d, and at most
+  `1 − (P / 2 d)^(-2/3)` above it (their Eq. 3).
 - **EB mass ratio.** The q < 0.95 (EB) and q ≥ 0.95 (EBx2P) partition of G21 is
   kept; q support follows the mass of each drawn host, not the target's.
 - **Bound companions, solar-type and heavier primaries.** Moe & Di Stefano (2017)
@@ -165,9 +181,12 @@ streams also change a finite-draw estimate even without arithmetic failure.
   extrapolated.
 - **Bound companions of M dwarfs.** A log-normal semi-major axis moment-matched
   to Winters et al. (2019, AJ 157, 216, DOI 10.3847/1538-3881/ab05dc), 0.324
-  companions per primary, the field-binary q^0.25 law of Reggiani & Meyer (2013,
+  companions per primary before the part whose companion would be too light to be
+  a star is removed, the field-binary q^0.25 law of Reggiani & Meyer (2013,
   A&A 553, A124, DOI 10.1051/0004-6361/201321631), and an isotropic projection
-  of circular orbits for the imaging constraint.
+  of circular orbits for the imaging constraint. Between 0.60 and 0.80 M☉ this
+  population passes linearly in primary mass into the solar-type one, whose
+  calibration begins at 0.80 M☉.
 - **Hierarchical stability.** Bound-companion draws are masked with the Mardling
   & Aarseth (2001, MNRAS 321, 398, DOI 10.1046/j.1365-8711.2001.03974.x) Eq. 90
   criterion instead of fixed period cuts.
@@ -176,21 +195,24 @@ streams also change a finite-draw estimate even without arithmetic failure.
   G21 gives for its stellar relations. Above the G21 range's 20 R⊕ TREX
   continues the upper segment to 30 R⊕ with an exponential taper (scale 0.5407
   R⊕), whose high-mass tail mass is the 22/4,832 (0.455%) confirmed transiting
-  planets above 20 R⊕ in NASA Exoplanet Archive PSCompPars (2026-12-21), rather
+  planets above 20 R⊕ in NASA Exoplanet Archive PSCompPars, rather
   than truncating at 20 R⊕; this extension is a TREX modeling choice beyond the
   G21 fit.
 - **Background stars.** The background prior is the natural log of the expected
-  number of stars, density × πr² for the retained query radius. TRICERATOPS
-  1.0.20 works from a fixed 0.1 deg² TRILEGAL field (G21 Sect. 2.4); TREX uses
+  number of stars, density × πr² for the retained query radius, at most one as in
+  G21 Sect. 2.4.3. TRICERATOPS uses density × r², without the π, with the same
+  limit. TRICERATOPS works from a fixed 0.1 deg² TRILEGAL field (G21 Sect. 2.4); TREX uses
   the retained query's own simulated area, so a query with a different area
   does not silently change the prior. Every retained TRILEGAL star (Girardi et
   al. 2005, A&A 436, 895, DOI 10.1051/0004-6361:20042352) can be drawn, and
   each star's own [M/H] sets its limb darkening.
 - **Background field position and extinction (corrected upstream defects).**
-  The released TRICERATOPS 1.0.20 source passes the target right ascension in
+  TRICERATOPS 1.1.0 takes its background stars from Gaia unless
+  `background_population_source="trilegal"` is chosen; 1.0.20 has only the
+  TRILEGAL route. On that route it passes the target right ascension in
   degrees to the TRILEGAL 1.6 form's `eq_alpha` field, which TRILEGAL reads in
   hours (modulo 24). The simulated field can therefore sit away from the
-  target: RA' = (RA mod 24) × 15°. TRICERATOPS 1.0.20 also leaves TRILEGAL's
+  target: RA' = (RA mod 24) × 15°. It also leaves TRILEGAL's
   `extinction_infty` at the server's 0.0378 mag default for every field. TREX
   submits the target field in Galactic longitude and latitude in degrees and
   sets `extinction_infty` from the SFD98 map (Schlegel, Finkbeiner & Davis
@@ -205,7 +227,8 @@ matched-input comparison reports joint differences rather than a single cause.
 
 ## Stellar light
 
-- **Companion and background flux.** By default TREX uses radius² times the
+- **Companion flux.** A background star's flux comes from its catalogue TESS
+  magnitude. For a companion TREX by default uses radius² times the
   blackbody surface brightness integrated over the TESS photon response,
   instead of TRICERATOPS' empirical mass-to-flux spline. This is a blackbody
   surrogate, not a stellar atmosphere. A caller can explicitly bind a
@@ -229,7 +252,7 @@ matched-input comparison reports joint differences rather than a single cause.
   aperture with a Gaussian PSF. Matched comparison: supply both engines the same
   flux fractions.
 - **Acquisition from a TIC ID.** Both engines start from a TIC ID and a list of
-  sectors. TRICERATOPS 1.0.20 `target()` queries the TIC within `search_radius`
+  sectors. TRICERATOPS `target()` queries the TIC within `search_radius`
   pixels (10 pixels, 202.5 arcsec, by default), takes Tmag, mass, radius, Teff and
   parallax from the TIC, projects TIC J2000 positions through each sector's
   TESScut FFI WCS, and in `calc_depths` places a 0.75-pixel Gaussian on each star
@@ -248,6 +271,20 @@ matched-input comparison reports joint differences rather than a single cause.
   metallicity where available from APOGEE DR17, GALAH DR3, calibrated GSP-Spec
   or SHBoost. Every archive response is retained. Matched comparison: build the
   TREX scene, then supply the same flux fractions to TRICERATOPS.
+- **Which star dims.** With `trex.toi`, or when `from_tic` is given the transit,
+  TREX subtracts the in-transit from the out-of-transit target-pixel image and
+  fits the TESS pixel response at each Gaia position (Bryson et al. 2013, PASP
+  125, 889, DOI 10.1086/671767). A neighbour's scenarios carry the log-likelihood
+  difference between its position and the target's. A star's place in the image is
+  taken to be known to 0.07 pixel (1.5 arcsec) per axis, the scatter found about 14
+  confirmed planet hosts beyond the pixel noise, so a neighbour within a few
+  arcseconds is weighed cautiously. TRICERATOPS 1.1.0 has no such
+  term: it weighs neighbours by their flux share and the light curve. Turning
+  the position of the lost light into a probability for each star is not new:
+  Bryson & Morton (2017, KSCI-19108) did it for Kepler difference images and
+  Hadjigeorghiou & Armstrong (2024, MNRAS 527, 4018, DOI 10.1093/mnras/stad3286)
+  for TESS photometric centroids. TREX puts it into the same evidence as the
+  light curve.
 - **Missing data and approximations.** A missing target metallicity, parallax
   or background population is not replaced by a solar default. An unavailable
   TRILEGAL query inside the LSST-simulation footprint can use that recorded
@@ -293,10 +330,10 @@ matched-input comparison reports joint differences rather than a single cause.
   once at acquisition or scene binding to a conservative TESS-effective limit
   using the retained photon response and measured host Teff/R; any other band
   is refused.
-  Scene token and curve validation are in `src/app/scene.py:1506-1565`, with
-  retained bands in `src/stellar_light/contrast_bands.py:44-140` and conversion
-  in `src/populations/companion_imaging.py:145`. `calc_probs` does not read a
-  contrast-curve file (`src/app/target.py:650-654`).
+  Scene token and curve validation are in `src/app/scene.py`, with
+  retained bands in `src/stellar_light/contrast_bands.py` and conversion
+  in `src/populations/companion_imaging.py`. `calc_probs` does not read a
+  contrast-curve file (`src/app/target.py`).
 - **Metallicity provenance.** A target metallicity must come with its source,
   uncertainty and retrieval record. Values asserted by a caller are accepted
   only with a citation.
@@ -310,19 +347,18 @@ to the TESS likelihood (`tess_palomar.tex:327-333`; fork `triceratops.py:624-632
 `marginal_likelihoods.py:177-230`) and uses high-resolution imaging contrast
 curves that were already part of TRICERATOPS (Giacalone et al. 2021,
 Section 2.4.3). No side-by-side TRICERATOPS+ benchmark has been run; the
-comparison in the research note (`../paper/rnaas/main.pdf`) is against
-TRICERATOPS 1.1.0, not TRICERATOPS+.
+comparison in the research note is against TRICERATOPS 1.1.0, not TRICERATOPS+.
 
 | TRICERATOPS+ feature | TRICERATOPS+ source | TREX coverage | TREX owner (file:line) or not covered |
 |---|---|---|---|
-| Multi-band ground transit log-likelihood summed with the TESS log-likelihood | `tess_palomar.tex:327-333`; `triceratops.py:624-632`; `marginal_likelihoods.py:177-230` | Covered through the joint-observation route, with one likelihood per observation. | `src/app/observation_vetting.py:7-36`; `src/models/joint_likelihood.py:51-145`; `docs/prepared-runs.md:410-453` |
-| Fixed band labels g, r, i, z, J, H, K (up to 7 external files) | `readme.md:37-57`; `marginal_likelihoods.py:182-194` | Not a fixed label list; TREX requires an instrument-qualified response ID (a bare filter letter is refused) and a compiled `StellarLight` grid for each band. Packaged readers cover canonical TESS, Roman/WFI effective area and PLATO transmission; a local SVO VOTable reader is also available. | `src/photometry/observations.py:55-57,96-97`; `src/acquisition/passbands.py:201,291,392,510`; `src/stellar_light/preparation.py:102`; `src/app/observation_vetting.py:16` |
-| Band-specific limb darkening and flux ratios | `tess_palomar.tex:329-331`; `marginal_likelihoods.py:48-104,185-206` | Covered per band by that band's `StellarLight` atmosphere grid (photon flux, limb darkening/angular profile, pair flux ratio) using each body's own T, M, R, [M/H], A_V. Only canonical TESS has a packaged quadratic limb-darkening coefficient table; other bands use prepared PHOENIX angular profiles. | `src/stellar_light/components.py:14-75,157-180`; `src/evidence/joint_observations.py:140-166`; `src/stellar_light/host_limb_darkening.py:731-772`; `src/stellar_light/preparation.py:102` |
-| Per-band aperture dilution of resolved/background stars | `tess_palomar.tex:335`; `triceratops.py:707-732` | Covered per dataset: each `Observation` has its own `aperture_id` and per-source `source_shares`; scene datasets must match. The model predicts `1 + share * (intrinsic - 1)` per dataset. The background population can declare a band column and target magnitude. | `src/models/joint_likelihood.py:117-143`; `src/evidence/joint_observations.py:88-127`; `src/populations/background.py:600-659`; `src/app/scene.py:904-944` |
-| Folded 3-column external tables (time from mid-transit days, flux, error); scalar mean sigma; exposure = minimum time spacing | `readme.md:37-43`; `marginal_likelihoods.py:209-213` | Covered by a different input model: the TREX joint route keeps native TDB times relative to one shared split-JD reference and one shared epoch, an explicit `ExposureResponse` per observation, scalar or per-point sigma, exposure lineage, and an optional Gaussian baseline; it does not fold. | `src/photometry/observations.py:52-108,192-219`; `src/models/joint_likelihood.py:28-47,128-132`; `src/app/aij_loader.py:19-96` |
-| AstroImageJ table importer | `marginal_likelihoods.py:209` (three-column `np.loadtxt` only) | Covered as a TREX loader; not covered by TRICERATOPS+. | `src/app/aij_loader.py:19-96` |
-| One contrast-curve file with `filt` TESS, Vis, J, H, K | `triceratops.py:645-649,1220` | Covered for one measured curve at scene binding: TESS direct; retained native bands converted conservatively to a TESS-equivalent curve with measured host Teff/R; other bands refused; the scene must state a catalog resolution limit without a curve. A Vis-band curve is not covered (no retained response). | `src/app/target.py:282-297,313-338,650-654`; `src/app/scene.py:1506-1565`; `src/stellar_light/contrast_bands.py:44-140`; `src/populations/companion_imaging.py:145` |
-| Automatic SDSS target magnitude estimation from TIC B, V, J when missing | `tess_palomar.tex:333` | Not covered; joint scene datasets declare their own band target magnitude and population column. | `src/app/scene.py:1404-1420`; `src/populations/background.py:600-659` |
+| Multi-band ground transit log-likelihood summed with the TESS log-likelihood | `tess_palomar.tex:327-333`; `triceratops.py:624-632`; `marginal_likelihoods.py:177-230` | Covered through the joint-observation route, with one likelihood per observation. | `src/app/observation_vetting.py`; `src/models/joint_likelihood.py`; `docs/prepared-runs.md` |
+| Fixed band labels g, r, i, z, J, H, K (up to 7 external files) | `readme.md:37-57`; `marginal_likelihoods.py:182-194` | Not a fixed label list; TREX requires an instrument-qualified response ID (a bare filter letter is refused) and a compiled `StellarLight` grid for each band. Packaged readers cover canonical TESS, Roman/WFI effective area and PLATO transmission; a local SVO VOTable reader is also available. | `src/photometry/observations.py`; `src/acquisition/passbands.py`; `src/stellar_light/preparation.py`; `src/app/observation_vetting.py` |
+| Band-specific limb darkening and flux ratios | `tess_palomar.tex:329-331`; `marginal_likelihoods.py:48-104,185-206` | Covered per band by that band's `StellarLight` atmosphere grid (photon flux, limb darkening/angular profile, pair flux ratio) using each body's own T, M, R, [M/H], A_V. Only canonical TESS has a packaged quadratic limb-darkening coefficient table; other bands use prepared PHOENIX angular profiles. | `src/stellar_light/components.py`; `src/evidence/joint_observations.py`; `src/stellar_light/host_limb_darkening.py`; `src/stellar_light/preparation.py` |
+| Per-band aperture dilution of resolved/background stars | `tess_palomar.tex:335`; `triceratops.py:707-732` | Covered per dataset: each `Observation` has its own `aperture_id` and per-source `source_shares`; scene datasets must match. The model predicts `1 + share * (intrinsic - 1)` per dataset. The background population can declare a band column and target magnitude. | `src/models/joint_likelihood.py`; `src/evidence/joint_observations.py`; `src/populations/background.py`; `src/app/scene.py` |
+| Folded 3-column external tables (time from mid-transit days, flux, error); scalar mean sigma; exposure = minimum time spacing | `readme.md:37-43`; `marginal_likelihoods.py:209-213` | Covered by a different input model: the TREX joint route keeps native TDB times relative to one shared split-JD reference and one shared epoch, an explicit `ExposureResponse` per observation, scalar or per-point sigma, exposure lineage, and an optional Gaussian baseline; it does not fold. | `src/photometry/observations.py`; `src/models/joint_likelihood.py`; `src/app/aij_loader.py` |
+| AstroImageJ table importer | `marginal_likelihoods.py:209` (three-column `np.loadtxt` only) | Covered as a TREX loader; not covered by TRICERATOPS+. | `src/app/aij_loader.py` |
+| One contrast-curve file with `filt` TESS, Vis, J, H, K | `triceratops.py:645-649,1220` | Covered for one measured curve at scene binding: TESS direct; retained native bands converted conservatively to a TESS-equivalent curve with measured host Teff/R; other bands refused; the scene must state a catalog resolution limit without a curve. A Vis-band curve is not covered (no retained response). | `src/app/target.py`; `src/app/scene.py`; `src/stellar_light/contrast_bands.py`; `src/populations/companion_imaging.py` |
+| Automatic SDSS target magnitude estimation from TIC B, V, J when missing | `tess_palomar.tex:333` | Not covered; joint scene datasets declare their own band target magnitude and population column. | `src/app/scene.py`; `src/populations/background.py` |
 
 TRICERATOPS+ sums external band log-likelihoods into the TESS log-likelihood
 using folded external curves, fixed per-filter limb-darkening tables, band
@@ -349,15 +385,15 @@ once with all scenarios equal; measured on TOI-682.01 with a ppm input, FPP was
 
 TREX takes `depth_ppm` in ppm. `target.from_tic` requires a finite depth in
 `(0, 1e6)` and raises `ValueError("depth_ppm must be finite in (0, 1e6)")`
-(`src/acquisition/scene.py:306-308`; `docs/inputs.md:826`). `bind_scene`
+(`src/acquisition/scene.py`; `docs/inputs.md`). `bind_scene`
 requires `0 < depth_ppm < 1e6` and otherwise raises
 `ValueError("positive depth/exposure, non-negative scalar bin width and positive per-bin widths are required")`
-(`src/app/target.py:397-399`). Pre-draw engine admission checks that `depth_ppm`
+(`src/app/target.py`). Pre-draw engine admission checks that `depth_ppm`
 is finite and positive and otherwise raises
-`ValueError("depth_ppm must be finite and positive")` (`src/app/engine.py:278-286`;
-`src/evidence/mc_target.py:489-495`). Out-of-domain values are refused.
+`ValueError("depth_ppm must be finite and positive")` (`src/app/engine.py`;
+`src/evidence/mc_target.py`). Out-of-domain values are refused.
 `depth_ppm` only positions proposals and selects depth-capable neighbours, not
-the likelihood (`docs/inputs.md:103-117`).
+the likelihood (`docs/inputs.md`).
 
 ## Execution
 
@@ -367,7 +403,7 @@ the likelihood (`docs/inputs.md:103-117`).
   not a general backend-equality or accuracy claim.
 - Checkpoints and resume: the prepared-input command can resume a run paused
   during refinement (exit code 75) with the same checkpoint, inputs and
-  controls. dynesty and the opt-in BlackJAX route keep separate native
+  controls. dynesty and the BlackJAX route keep separate native
   checkpoints; the estimator is part of the resume binding.
 - `python -m trex.run` distinguishes lifecycle exits: `0` completed with FPP
   and NFPP; `1` execution failure (including numerical or required-record

@@ -2,7 +2,8 @@
 
 Batched device forms of the CPU batman reference in ``trex.models.likelihoods``.
 Times are days, angles degrees, radii and separations in units of the
-occulted body's radius, fluxes normalized to unity; all arithmetic is float64.
+occulted body's radius, fluxes normalized to unity. Arithmetic is float64, except the
+per-node solution of ``_geometry_near_conjunction``.
 
 Sources:
 
@@ -21,7 +22,7 @@ from trex.accelerators._analytic_limb_dark import quadratic_disc_flux
 from trex.accelerators._limb_dark_quadrature import (
     quadratic_limb_dark_coefficients,
     quadratic_limb_dark_curve,
-    quadratic_limb_dark_deficit_precise_from_coefficients,
+    quadratic_limb_dark_deficit_from_coefficients,
 )
 from trex.accelerators._jax_runtime import jax, jnp, core_limb_dark
 from trex.accelerators._kepler_culling import _mean_anomaly, contact_windows, in_contact_window
@@ -82,14 +83,16 @@ def _mean_anomaly_at(time, period_days, ecc, argp_deg, t0_days=0.0):
             + (2.0 * jnp.pi / period_days) * (time - t0_days))
 
 
-def _sky_geometry(time, period_days, a_rs, inc_deg, ecc, argp_deg, t0_days):
+def _sky_geometry(time, period_days, a_rs, inc_deg, ecc, argp_deg, t0_days, *, single_precision=False):
     """Sky separation in host radii and whether the orbiting body is in front.
 
     ``t0_days`` is mid-transit (inferior conjunction), where the argument of
     latitude theta = omega + f is pi/2. Batman's convention, Winn (2010) Eq. 5.
+    ``single_precision`` selects :func:`_geometry_near_conjunction`.
     """
     M = _mean_anomaly_at(time, period_days, ecc, argp_deg, t0_days)
-    return _geometry_from_mean_anomaly(M, a_rs, inc_deg, ecc, argp_deg)
+    solve = _geometry_near_conjunction if single_precision else _geometry_from_mean_anomaly
+    return solve(M, a_rs, inc_deg, ecc, argp_deg)
 
 
 def _geometry_from_mean_anomaly(M, a_rs, inc_deg, ecc, argp_deg):
@@ -105,7 +108,68 @@ def _geometry_from_mean_anomaly(M, a_rs, inc_deg, ecc, argp_deg):
     return d, r * sin_theta * jnp.sin(inc_rad) > 0.0
 
 
-def _contact_geometry(time, period, a_rs, inc_deg, ecc, argp_deg, t0, ratio, *, secondary):
+def _conjunction_state(sign, a_rs, ecc, argp):
+    """Orbit at theta = sign * pi/2: M, sin E, cos E, 1 - e cos E and the sky expansion.
+
+    With x = E - E0 and h = 1 - cos x, the along-track coordinate is
+    A sin x + B h and the line-of-sight one W0 + G sin x + D h, in host radii.
+    """
+    sin_w, cos_w, eta = jnp.sin(argp), jnp.cos(argp), jnp.sqrt((1.0 - ecc) * (1.0 + ecc))
+    denominator = 1.0 + ecc * sign * sin_w
+    sin_e, cos_e = eta * sign * cos_w / denominator, (ecc + sign * sin_w) / denominator
+    return (_mean_anomaly(sign * 0.5 * jnp.pi - argp, ecc), sin_e, cos_e, 1.0 - ecc * cos_e,
+            -a_rs * (cos_w * sin_e + eta * sin_w * cos_e), a_rs * (eta * sin_w * sin_e - cos_w * cos_e),
+            a_rs * (eta * cos_w * cos_e - sin_w * sin_e), -a_rs * (sin_w * cos_e + eta * cos_w * sin_e),
+            sign * a_rs * jnp.square(eta) / denominator)
+
+
+def _geometry_near_conjunction(M, a_rs, inc_deg, ecc, argp_deg):
+    """The geometry of :func:`_geometry_from_mean_anomaly` with float32 work per node.
+
+    A float32 separation loses a_rs * 6e-8 to cancellation, up to 1e-2 host radii at
+    high eccentricity. The two conjunctions are therefore solved once per draw in
+    float64, and each node solves Kepler's equation for its difference x = E - E0
+    from the nearer one, which float32 carries with full relative precision: near a
+    transit the separation is within 1e-6 host radii of float64 for e < 0.9. A GPU's
+    float64 rate is 1/32 of its float32 rate or less.
+    """
+    single = jnp.float32
+    argp = jnp.radians(argp_deg)
+    near, far = (_conjunction_state(sign, a_rs, ecc, argp) for sign in (1.0, -1.0))
+
+    def wrap(angle):
+        return angle - 2.0 * jnp.pi * jnp.round(angle / (2.0 * jnp.pi))
+
+    e = jnp.asarray(ecc, dtype=single)
+    sin_f, cos_f = _kepler_true_anomaly(jnp.asarray(wrap(M), dtype=single), e)
+    front = (jnp.asarray(jnp.sin(argp), dtype=single) * cos_f
+             + jnp.asarray(jnp.cos(argp), dtype=single) * sin_f) > 0.0
+    delta = jnp.asarray(wrap(M - jnp.where(front, near[0], far[0])), dtype=single)
+    sin_e, cos_e, slope, A, B, G, D, W0 = (
+        jnp.where(front, jnp.asarray(n, dtype=single), jnp.asarray(f, dtype=single))
+        for n, f in zip(near[1:], far[1:]))
+    # The direct float32 solution only starts the iteration.
+    eta = jnp.asarray(jnp.sqrt((1.0 - ecc) * (1.0 + ecc)), dtype=single)
+    x = jnp.arctan2(eta * sin_f * cos_e - (e + cos_f) * sin_e, (e + cos_f) * cos_e + eta * sin_f * sin_e)
+    # |x - delta| <= 2e < pi on the turn delta was wrapped to.
+    x = x + single(2.0 * jnp.pi) * jnp.round((delta - x) / single(2.0 * jnp.pi))
+    for _ in range(2):  # Halley steps of x - e (sin E - sin E0) = delta
+        sin_x, versine, square = jnp.sin(x), 2.0 * jnp.square(jnp.sin(0.5 * x)), jnp.square(x)
+        lag = jnp.where(square < 0.25,  # x - sin x without cancellation
+                        x * square / 6.0 * (1.0 - square / 20.0 * (1.0 - square / 42.0 * (1.0 - square / 72.0))),
+                        x - sin_x)
+        residual = slope * x + e * (cos_e * lag + sin_e * versine) - delta
+        first = slope + e * (cos_e * versine + sin_e * sin_x)
+        second = e * (sin_e * (1.0 - versine) + cos_e * sin_x)
+        x = x - residual * first / (jnp.square(first) - 0.5 * residual * second)
+    sin_x, versine = jnp.sin(x), 2.0 * jnp.square(jnp.sin(0.5 * x))
+    along = A * sin_x + B * versine
+    across = (W0 + G * sin_x + D * versine) * jnp.asarray(jnp.cos(jnp.radians(inc_deg)), dtype=single)
+    d = jnp.asarray(jnp.sqrt(jnp.square(along) + jnp.square(across)), dtype=jnp.float64)
+    return d, front & (jnp.sin(jnp.radians(inc_deg)) > 0.0)
+
+
+def _contact_geometry(time, period, a_rs, inc_deg, ecc, argp_deg, t0, ratio, *, secondary, single_precision):
     """Solve only necessary geometry on the actual quadrature nodes, not bin centres."""
     M = _mean_anomaly_at(time, period, ecc, argp_deg, t0)
     p0, pw, s0, sw = contact_windows(ecc, argp_deg, a_rs, ratio, period, 0.0)
@@ -121,7 +185,8 @@ def _contact_geometry(time, period, a_rs, inc_deg, ecc, argp_deg, t0, ratio, *, 
     valid = physical & jnp.isfinite(M)
 
     def solve(_):
-        return _geometry_from_mean_anomaly(jnp.where(active, M, 0.0), a_rs, inc_deg, ecc, argp_deg)
+        geometry = _geometry_near_conjunction if single_precision else _geometry_from_mean_anomaly
+        return geometry(jnp.where(active, M, 0.0), a_rs, inc_deg, ecc, argp_deg)
 
     d, front = jax.lax.cond(jnp.any(active & valid), solve,
                             lambda _: (jnp.zeros_like(M), jnp.zeros_like(M, dtype=bool)), None)
@@ -216,7 +281,7 @@ def _jax_transit(
         jnp.asarray(ecc, dtype=geometry_dtype),
         jnp.asarray(argp_deg, dtype=geometry_dtype),
         jnp.asarray(t0_days, dtype=geometry_dtype),
-        radius, secondary=False,
+        radius, secondary=False, single_precision=single_precision,
     )
     if single_precision:
         delta = quadratic_limb_dark_curve(
@@ -338,7 +403,7 @@ def _simulate_eb_jax(
     d, eb_in_front, valid = _contact_geometry(
         t_grid, cast_geometry(P_orb), a_rs, cast_geometry(inc_deg),
         cast_geometry(ecc), cast_geometry(argp_deg), cast_geometry(0.0), k,
-        secondary=True,
+        secondary=True, single_precision=single_precision,
     )
     if single_precision:
         g_primary = quadratic_limb_dark_coefficients(
@@ -348,8 +413,8 @@ def _simulate_eb_jax(
         distance = jnp.where(eb_in_front, d, d / k)
         ratio = jnp.where(eb_in_front, k, 1.0 / k)
         g_nodes = jnp.where(eb_in_front[..., None], g_primary, g_secondary)
-        selected_delta = quadratic_limb_dark_deficit_precise_from_coefficients(
-            g_nodes, distance, ratio, dtype=dtype)
+        selected_delta = quadratic_limb_dark_deficit_from_coefficients(
+            g_nodes, distance, ratio, dtype=dtype, order=20)
         primary_delta = jnp.where(eb_in_front, selected_delta, 0.0)
         secondary_delta = jnp.where(eb_in_front, 0.0, selected_delta)
     else:

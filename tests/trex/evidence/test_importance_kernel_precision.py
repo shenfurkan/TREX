@@ -37,9 +37,9 @@ def scenario_populations():
     }
 
 
-# The float32 kernel's limb-darkening quadrature differs from the analytic
-# float64 flux by about 1e-8; at these contact points that is at most 1.5e-5 nat.
-@pytest.mark.parametrize("precision, tolerance", [("float64", 1e-10), ("float32", 2e-5)])
+# The float32 orbit and limb-darkening quadrature differ from the float64 flux by about
+# 1e-7 of the eclipse depth; at these contact points that is at most 1.7e-4 nat per draw.
+@pytest.mark.parametrize("precision, tolerance", [("float64", 1e-10), ("float32", 2e-4)])
 @pytest.mark.parametrize("scenario", _CONTACT_POINTS)
 def test_cpu_native_occultation_matches_the_scalar_integrand_at_the_same_unit_points(
         scenario, precision, tolerance, scenario_populations, monkeypatch):

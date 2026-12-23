@@ -74,7 +74,7 @@ def tempering_exponent(log_weights, target_ess):
 def make_centres(logw, occultor, eccentricity, argument, inclination, band_low,
                  population_variates, background_population, *, seed, scenario, host_quantile=None,
                  target_tess_mag=None, datasets=()):
-    """Resample complete MC evidence terms into the nested unit-cube coordinates."""
+    """Resample the draws with finite ``logw`` into the nested unit-cube coordinates."""
     logw = np.asarray(logw, dtype=float)
     finite = np.flatnonzero(np.isfinite(logw))
     if finite.size == 0:

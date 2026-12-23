@@ -85,6 +85,9 @@ _TREX_DEFAULT_U2: float = 0.2   # Claret 2017 TESS solar u2
 # ``MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE``) stays an independent check: a
 # scene that is still unconverged at this N defers rather than publishing a
 # seed-dependent FPP, and the remedy is a larger budget, never a smaller one.
+TESS_PIXEL_ARCSEC: float = 21.0
+# The NFPP limit of Giacalone et al. (2021), Sec. 4.1, 1e-3, as a likelihood ratio.
+_IMAGE_DECISION_NATS: float = math.log(1000.0)
 _TREX_DEFAULT_N_DRAWS: int = 1_000_000
 TREX_PRODUCTION_N_DRAWS: int = _TREX_DEFAULT_N_DRAWS  # Public name for callers outside TREX.
 _TREX_DEFAULT_NSAMPLES: int = 20    # sub-exposure midpoint nodes per exposure
@@ -342,7 +345,7 @@ def prepare_vetting_inputs(
             neighbor["aperture_flux_fraction"] = joint_observations.proposal_fraction(neighbor["source_id"])
         target_aperture_flux_fraction = joint_observations.proposal_fraction(scene.target_source_id)
     # Missing capable hosts must refuse before any target-family draws or replay.
-    preflight_ldc = []
+    preflight_ldc, hosts = [], []
     if ldc_provenance is not None:
         ldc_provenance[:] = [event for event in ldc_provenance if event.get("stage") != "scene-preflight"]
     try:
@@ -353,6 +356,7 @@ def prepare_vetting_inputs(
                 **({"stellar_light": stellar_light} if stellar_light is not None else {}),
                 **({"joint_observations": joint_observations} if joint_observations is not None else {}),
             )
+            hosts.append(host)
             if (scene.feh_dex is None and host is None
                     and FRACTION_PER_PART_PER_MILLION * depth_ppm <= neighbor["aperture_flux_fraction"]):
                 raise TrexEvidenceUnavailableError(
@@ -361,6 +365,7 @@ def prepare_vetting_inputs(
     finally:
         if ldc_provenance is not None:
             ldc_provenance.extend({**event, "stage": "scene-preflight"} for event in preflight_ldc)
+    _require_hosted_image_position(scene, nearby_stars, hosts)
     population = scene.background_population()
     if stellar_light is not None:
         from trex.stellar_light.inputs import background_extinction
@@ -381,6 +386,27 @@ def prepare_vetting_inputs(
                 "selection whose scenarios keep the scalar joint likelihood")
     return (time, flux, sigma, bin_integration_days, u1, u2,
             nearby_stars, target_aperture_flux_fraction, population)
+
+
+def _require_hosted_image_position(scene, nearby_stars, hosts) -> None:
+    """Refuse when the difference image places the event on a star that was excluded as its host.
+
+    The image weights enter through the hosts, so an excluded star would take the measured position with it
+    and leave the target as if nothing had been measured. Within one pixel the image is too uncertain to refuse.
+    """
+    weights = {str(neighbor["source_id"]): neighbor.get("log_prior", 0.0) for neighbor in nearby_stars}
+    hosted = {str(neighbor["source_id"]) for neighbor, host in zip(nearby_stars, hosts) if host is not None}
+    separations = {str(neighbor["source_id"]): neighbor["separation_arcsec"] for neighbor in scene.resolved_neighbors}
+    best = max(weights, key=weights.get, default=None)
+    if (best is None or best in hosted or separations[best] <= TESS_PIXEL_ARCSEC
+            or weights[best] - max([0.0, *(weights[source] for source in hosted)]) <= _IMAGE_DECISION_NATS):
+        return
+    raise TrexEvidenceUnavailableError(
+        f"the difference image places the event on source {best}, {separations[best]:.1f} arcsec from the target, "
+        f"{weights[best]:.1f} nats above the target, but that star's aperture share is below the observed depth; "
+        "check the depth and the scene's aperture fractions",
+        diagnostics={"image_position": {"source_id": best, "separation_arcsec": float(separations[best]),
+                                        "log_likelihood_over_target": float(weights[best])}})
 
 
 def _excluded_scene_scenario_records(scene, nearby_stars) -> list:
@@ -986,6 +1012,9 @@ def run_trex_vetting(
                     checkpoint_directory=checkpoint_directory,
                     wall_time_seconds=wall_seconds,
                     deadline_monotonic=deadline,
+                    unresolved_refinements={
+                        attempt["index"]: attempt["log_evidence"] for attempt in importance["attempts"].values()
+                        if attempt["status"] == "unresolved" and attempt.get("log_evidence") is not None},
                     **evidence_inputs,
                 )
             except NestedCheckpointPaused as exc:

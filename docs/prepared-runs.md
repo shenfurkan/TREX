@@ -1,10 +1,11 @@
 # Prepared runs: `python -m trex.run`
 
-This page answers the question "how do I run a target from the command line,
-without writing a Python script around TREX?" It documents the input files,
-output and checkpoint rules, resume behaviour and exit codes. It covers the
-folded single-curve format (version 1), the joint-observation format (version 2)
-and the period-measure format (version 3).
+For a user running from prepared files: this page answers the question "how do
+I run a target from the command line, without writing a Python script around
+TREX?" It documents the input files, output and checkpoint rules, resume
+behaviour and exit codes. It covers the folded single-curve format (version 1),
+the joint-observation format (version 2) and the period-measure format
+(version 3).
 
 These paths are for a scene and light curve that have already been prepared and
 validated. They do not acquire anything from a TIC ID and do not calibrate the
@@ -37,8 +38,8 @@ The engine also reads these environment variables:
 
 | Variable | Effect |
 |---|---|
-| `TREX_NESTED_ESTIMATOR` | `dynesty` (default) or the experimental `blackjax`; an unknown value is refused |
-| `TREX_BLACKJAX_PRECOND` | Experimental blackjax directions: `eye` (default), `pilot` or `split` |
+| `TREX_NESTED_ESTIMATOR` | `dynesty` or `blackjax`; unset tries BlackJAX first on a GPU and uses dynesty on a CPU; an unknown value is refused |
+| `TREX_BLACKJAX_PRECOND` | Experimental BlackJAX directions: `eye` (default), `pilot` or `split` |
 | `TREX_BLACKJAX_BATCH_INIT` | `1` enables padded, sequential-equivalent initialization; `0` (default) keeps the sequential loop |
 | `TREX_BLACKJAX_W_MARCH` | `4` or `8` enable speculative batched stepping-out probes; `0` (default) disables them |
 | `TREX_IMPORTANCE_PROPOSAL` | `kernel-mixture` (default) or experimental `probit-gaussian` |
@@ -184,7 +185,7 @@ A NumPy archive with four required arrays:
 
 | Key | Shape | Unit | Meaning |
 |---|---|---|---|
-| `time` | `(n,)`, `n >= 2` | days from transit midpoint | phase-folded times; finite real values |
+| `time` | `(n,)`, `n >= 2` | days from transit midpoint | phase-folded times, preferably on `2P` ([why](inputs.md#time)); finite real values |
 | `flux` | same shape as `time` | normalized flux | finite real values; out of transit approximately 1 |
 | `sigma` | scalar or `(n,)` | normalized flux | finite and positive; one calibrated value or one per point |
 | `bin_integration_days` | scalar or `(n,)` | days | scalar `0` for exposure-only supersampling; per-point widths must be positive |
@@ -292,14 +293,14 @@ refuses rather than guessing what the files are. If the handoff is malformed or
 its binding is not a mapping, the command refuses and leaves the damaged file
 in place for inspection.
 
-The default estimator is dynesty. `TREX_NESTED_ESTIMATOR=blackjax` selects the
-experimental BlackJAX route. Both retain resumable state: dynesty in its native
+With `TREX_NESTED_ESTIMATOR` unset, a GPU run tries BlackJAX first and falls back
+to dynesty; a CPU run uses dynesty. Both retain resumable state: dynesty in its native
 `.dynesty` and `.npz` files, BlackJAX in `.blackjax.npz`. The estimator name is
 part of the handoff binding, so a checkpoint made by one estimator is refused
 by the other. The nested sampler additionally binds the TREX source bytes, the
 atmosphere tables and its integration controls; a mismatch is refused rather
 than reused. There is no promise that a checkpoint resumes across TREX versions,
-tables, devices or changed controls. BlackJAX remains experimental.
+tables, devices or changed controls.
 
 When refinement pauses, the command writes no output; it prints the checkpoint
 path and exits with status **75**. Rerun the same command with the same inputs

@@ -1,5 +1,8 @@
 # Synthetic quick-start: CPU pause, 2026-11-09
 
+For a reader checking measured run records: the retained execution record of one
+synthetic input, not a result for any star.
+
 > **Superseded for the full-budget CPU result.** A later snapshot completed the
 > same budget on four Kaggle CPUs in 18,312 s; see
 > [quickstart-cpu-2026-11-10.md](quickstart-cpu-2026-11-10.md). This record

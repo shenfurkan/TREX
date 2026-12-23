@@ -12,6 +12,10 @@ from trex.populations._validation import boolean, real_scalar
 PERIOD_PRIOR_MIN_DAYS = 0.1
 PERIOD_PRIOR_MAX_DAYS = 50.0
 PERIOD_PRIOR_HALF_WIDTH_DAYS = 0.1
+# The authors run observed periods up to 50 d (their Sect. 6), whose x2P binaries
+# reach 100 d. Binaries do not end at 50 d, so their law continues to there with
+# its 0.1-50 d normalization, which leaves every shorter model period unchanged.
+TWIN_PERIOD_PRIOR_MAX_DAYS = 2.0 * PERIOD_PRIOR_MAX_DAYS
 PLANET_PERIOD_PRIOR_BREAK_DAYS = 10.0
 PLANET_PERIOD_PRIOR_LOW_EXPONENT = 1.5
 PLANET_PERIOD_PRIOR_HIGH_EXPONENT = 0.0
@@ -38,18 +42,20 @@ def _period_prior_normalization(break_days, low_exponent, high_exponent):
 
 
 def _period_prior_interval(
-    period_days: float, break_days: float, low_exponent: float, high_exponent: float
+    period_days: float, break_days: float, low_exponent: float, high_exponent: float,
+    max_days: float = PERIOD_PRIOR_MAX_DAYS,
 ) -> float:
     """Normalized integral of one broken power law over ``P +/- 0.1 d``.
 
-    The density vanishes outside 0.1–50 d; only the bin's overlap contributes.
+    The density, normalized over 0.1–50 d, vanishes below 0.1 d and above
+    ``max_days``; only the bin's overlap contributes.
     """
     period = real_scalar(period_days, "scenario period", positive=True)
     half = PERIOD_PRIOR_HALF_WIDTH_DAYS
     # G21 §2.4.1 (DOI 10.3847/1538-3881/abc6af), Eq. Porb_jnt: translating
     # edge bins inward would assign positive mass arbitrarily far from the fit.
     low = max(period - half, PERIOD_PRIOR_MIN_DAYS)
-    high = min(period + half, PERIOD_PRIOR_MAX_DAYS)
+    high = min(period + half, max_days)
     if low >= high:
         return 0.0
     continuity, normalization = _period_prior_normalization(break_days, low_exponent, high_exponent)
@@ -79,30 +85,33 @@ def planet_period_prior(period_days: float) -> float:
     )
 
 
-def eb_period_prior(period_days: float) -> float:
-    """G21 eclipsing-binary ``+/-0.1 d`` period prior, normalized over 0.1-50 d."""
+def eb_period_prior(period_days: float, *, max_days: float = PERIOD_PRIOR_MAX_DAYS) -> float:
+    """G21 eclipsing-binary ``+/-0.1 d`` period prior, normalized over 0.1-50 d, zero above ``max_days``."""
     return _period_prior_interval(
         period_days,
         EB_PERIOD_PRIOR_BREAK_DAYS,
         EB_PERIOD_PRIOR_LOW_EXPONENT,
         EB_PERIOD_PRIOR_HIGH_EXPONENT,
+        max_days,
     )
 
 
 def scenario_period_prior(period_days: float, planet: bool, use_2xP: bool = False) -> float:
     """Period prior for one scenario's applied model period.
 
-    ``use_2xP`` scenarios use the bin at ``2 P_orb``. The two normalized
+    ``use_2xP`` scenarios, all binaries, use the bin at ``2 P_orb`` of the
+    law continued to ``TWIN_PERIOD_PRIOR_MAX_DAYS``. The two normalized
     period laws give neither the total astrophysical odds nor the FPP.
     """
     planet = boolean(planet, "planet")
     use_2xP = boolean(use_2xP, "use_2xP")
     period = real_scalar(period_days, "scenario period", positive=True)
     # Reject an out-of-support twin before doubling can overflow a finite input.
-    if use_2xP and period >= (PERIOD_PRIOR_MAX_DAYS + PERIOD_PRIOR_HALF_WIDTH_DAYS) / 2.0:
+    maximum = TWIN_PERIOD_PRIOR_MAX_DAYS if use_2xP and not planet else PERIOD_PRIOR_MAX_DAYS
+    if use_2xP and period >= (maximum + PERIOD_PRIOR_HALF_WIDTH_DAYS) / 2.0:
         return 0.0
     effective = period * (2.0 if use_2xP else 1.0)
-    return planet_period_prior(effective) if planet else eb_period_prior(effective)
+    return planet_period_prior(effective) if planet else eb_period_prior(effective, max_days=maximum)
 
 
 def scenario_period_log_prior(

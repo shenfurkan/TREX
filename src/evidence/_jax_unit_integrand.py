@@ -21,7 +21,8 @@ Earth/solar radii as named, angles are degrees, semimajor axis is in stellar
 radii, flux/errors are fractional, and log integrands are in nats. The input
 photometry is already renormalized by the scenario caller. A numerical failure
 returns NaN with an explicit validity flag, never physical zero support.
-All evaluations are float64 JAX, without host callbacks or an eccentricity cutoff.
+Evaluations use no host callbacks and no eccentricity cutoff; reductions are float64 and the
+per-node orbit and quadratic disc follow ``TREX_MC_PRECISION``.
 """
 
 import math
@@ -85,15 +86,14 @@ def _quadratic_flux_delta(u_coeffs, separation, radius_ratio):
 def _float32_flux_delta(g, separation, radius_ratio):
     """F−1 from Greens-basis coefficients ``g`` under float32 model precision.
 
-    The Monte Carlo's float32 kernel: float64 geometry with a float32
-    limb-darkening quadrature. On a GPU it costs an eighth of the float64
-    analytic kernel per node and differs from it by 2e-9 at the median and
-    2e-8 at the 99th percentile. Invalid inputs give NaN, as the analytic one does.
+    The Monte Carlo's float32 kernel. It differs from the float64 analytic one by
+    1e-8 at the 99th percentile for planets and by 3e-7 of the eclipse depth for
+    binaries. Invalid inputs give NaN, as the analytic one does.
     """
-    from trex.accelerators._limb_dark_quadrature import quadratic_limb_dark_deficit_precise_from_coefficients
+    from trex.accelerators._limb_dark_quadrature import quadratic_limb_dark_deficit_from_coefficients
 
     jnp = models.jnp
-    delta = quadratic_limb_dark_deficit_precise_from_coefficients(g, separation, radius_ratio, dtype=jnp.float32)
+    delta = quadratic_limb_dark_deficit_from_coefficients(g, separation, radius_ratio, dtype=jnp.float32, order=20)
     return jnp.where(jnp.isfinite(separation) & jnp.isfinite(radius_ratio) & (radius_ratio > 0.0), delta, jnp.nan)
 
 
@@ -206,7 +206,9 @@ def _quadratic_disc_flux(time, period_days, radius_ratio, a_rs, ecc, argp, inc, 
     from trex.accelerators import _jax_orbits
 
     jnp = models.jnp
-    separation, front = _jax_orbits._sky_geometry(time, period_days, a_rs, inc, ecc, argp, t0_days)
+    separation, front = _jax_orbits._sky_geometry(
+        time, period_days, a_rs, inc, ecc, argp, t0_days,
+        single_precision=angular_profile is None and models.MONTE_CARLO_PRECISION == "float32")
     flux = _disc_flux(separation, radius_ratio, u_coeffs, front, angular_profile=angular_profile)
     # A finite separation implies finite sin/cos(f) and sky coordinates here:
     # the separation is built from them, so this retains the former checks.

@@ -1,5 +1,7 @@
 # From a TIC ID
 
+For a user acquiring a stellar scene from a TIC ID: what `target.from_tic`
+queries, in what order, what it retains and what it approximates.
 `target.from_tic` acquires the stellar scene for a TESS target from public
 archives and binds it. It is the shortest path from a TIC ID to a scene that
 `calc_probs` can use, but it is not a transit search. It does not find the
@@ -369,13 +371,13 @@ refused ([Inputs](inputs.md)).
 
 ### 7. Diffuse priors that are not acquired
 
-The scene does not contain a source-localisation likelihood, a centroid
-posterior, a pixel-level difference image, or a measured aperture correction.
-`from_tic` binds no `localization_evidence`. A supplied `TargetScene` may carry
-one as a retained diagnostic, but the implemented spatial prior gives every
-resolved neighbour an exactly neutral weight: it does not reweight or delete a
-neighbour from a centroid offset. Read `scene_acquisition.json` limitations and
-do not describe the run as a source-localisation measurement.
+The scene does not contain a measured aperture correction. It says which star
+dims only when `from_tic` is given `event`, a mapping of `period_days`,
+`epoch_btjd` and `duration_days` (`python -m trex.toi` always gives it). The
+target pixels then weigh every neighbour, and
+`difference-image/difference_image.json` lists each sector used, or why it could
+not tell. Without `event` every neighbour is weighed by its light alone, and
+`scene_acquisition.json` says so.
 
 ## Output directory
 
@@ -435,9 +437,9 @@ example call, `scene_request.json` is:
 
 ```json
 {
-  "tic_id": 76923707,
-  "sectors": [2],
-  "depth_ppm": 7809.0577339,
+  "tic_id": 188876052,
+  "sectors": [56],
+  "depth_ppm": 9490.8396842,
   "radius": 60.0,
   "trilegal_population": null
 }

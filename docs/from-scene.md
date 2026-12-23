@@ -1,10 +1,10 @@
 # From a scene
 
-This page answers the question "how do I run TREX on a scene I prepared
-myself?" It covers the offline path, the scene contract, the contrast curve,
-the provenance rules that make a scene valid, and what this path cannot do.
-Field-level definitions are in [Inputs](inputs.md); the file-based runner for
-the same scene is in [Prepared runs](prepared-runs.md).
+For a user supplying a calibrated scene: this page answers the question "how do
+I run TREX on a scene I prepared myself?" It covers the offline path, the scene
+contract, the contrast curve, the provenance rules that make a scene valid, and
+what this path cannot do. Field-level definitions are in [Inputs](inputs.md);
+the file-based runner for the same scene is in [Prepared runs](prepared-runs.md).
 
 Use this path when:
 
@@ -242,7 +242,7 @@ and the evidence record states that fallback; with `stellar_light`, its
 | `background_sha256` | 64-character hexadecimal digest string | no | if supplied, it must equal the file's SHA-256; when omitted, the digest is computed and recorded |
 | `background_area_sq_deg` | float, square degrees | yes | finite and positive; there is no default |
 | `background_population_provenance` | mapping | no | only the TRILEGAL LSST-simulation fallback projection; its `population_sha256` must equal `background_sha256`; when omitted, a `trilegal_query.json` beside the file may supply it |
-| `localization_evidence` | mapping | no | copied as a retained centroid diagnostic; current evidence weights are neutral and the record does not reweight neighbours |
+| `localization_evidence` | mapping | no | `trex-difference-image-v1` record: each neighbour's log likelihood, relative to the target, as the star that dims; a legacy centroid record is only retained and leaves the weights neutral |
 | `neighbor_parameter_evaluations` | mapping | no | keys must be resolved-neighbour `source_id` values; each value is a list of records with non-empty `source`, `status` and `reason`; appended to an unavailable-parameter reason |
 
 The background file is a TRILEGAL-format CSV with the columns `TESS`, `Mact`,

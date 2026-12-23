@@ -16,7 +16,7 @@ observed (not de-reddened).
 
 When Gaia G is missing but G_RP is measured, the same Eq. (1) TESS magnitude
 minus Gaia G_RP was measured on 40,000 random Gaia DR3 stars with G_RP < 17.5
-(ESA Gaia archive, https://gea.esac.esa.int/archive/, retrieved 2026-12-21):
+(ESA Gaia archive, https://gea.esac.esa.int/archive/):
 the offset is 0.069 mag and 95% of the difference lies in 0.042-0.171 mag.
 The empirical offset is not a published Stassun et al. coefficient and its 95%
 range is not a Gaussian sigma.
@@ -42,7 +42,7 @@ STASSUN_BP_RP_MIN, STASSUN_BP_RP_MAX = STASSUN_2019_EQ1_TIC_EXTRAPOLATED_BP_RP
 STASSUN_2019_EQ2_G_MINUS_T = 0.430
 # Empirical TESS-minus-G_RP offset: Stassun et al. (2019) Eq. (1) T minus Gaia
 # G_RP on 40,000 random Gaia DR3 stars with G_RP < 17.5 (ESA Gaia archive,
-# https://gea.esac.esa.int/archive/, retrieved 2026-12-21). The 95% interval
+# https://gea.esac.esa.int/archive/). The 95% interval
 # is an empirical coverage range, not a Gaussian sigma.
 GAIA_RP_TESS_OFFSET_MAG = 0.069
 GAIA_RP_TESS_OFFSET_95_PERCENT = (0.042, 0.171)

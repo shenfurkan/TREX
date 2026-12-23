@@ -1,5 +1,8 @@
 # Synthetic quick-start: CPU completion, 2026-11-10
 
+For a reader checking measured run records: the retained execution record of one
+synthetic input, not a result for any star.
+
 This record is a public-safe excerpt of a retained test record. The input was
 a synthetic TESS light curve, not an observation. The run used a frozen
 TREX snapshot from 2026-11-09; later source may differ. The attempted budget
