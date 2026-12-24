@@ -70,7 +70,6 @@ from trex.evidence.diagnostics import residual_could_change_decision as residual
 from trex.evidence.evidence_escalation_calls import (
     NestedEvidenceUnavailableError as NestedEvidenceUnavailableError,
     _BLACKJAX_SAMPLER_NAME as _BLACKJAX_SAMPLER_NAME,
-    _BOUND_ACCEPTANCE_FRACTION as _BOUND_ACCEPTANCE_FRACTION,
     _DEFAULT_ESCALATION_WALL_SECONDS as _DEFAULT_ESCALATION_WALL_SECONDS,
     _ENSEMBLE_RUNS as _ENSEMBLE_RUNS,
     _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN as _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN,

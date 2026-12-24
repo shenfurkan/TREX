@@ -301,9 +301,11 @@ _TESS_RESPONSE_SOURCE = (
     "https://heasarc.gsfc.nasa.gov/docs/tess/data/tess-response-function-v2.0.csv, "
     "retrieved 2026-10-29"
 )
-TESS_BAND_TEMPERATURE_MIN_K = 2000.0
-# Core table edge. Above it the table continues with the same log step, so every
+# Simulated and measured companions reach below 2000 K, where a body is faint in the band but not dark.
+TESS_BAND_TEMPERATURE_MIN_K = 500.0
+# Core table edges. Beyond them the table continues with the same log step, so every
 # interpolation inside [2000, 50000] K reads the same two nodes as before.
+_TESS_BAND_TABLE_CORE_MIN_K = 2000.0
 _TESS_BAND_TABLE_CORE_MAX_K = 50000.0
 # TRILEGAL background populations contain hot white dwarfs and post-AGB stars
 # (retained populations reach 1.15e5 K); 1e6 K covers its hottest tracks.
@@ -357,13 +359,15 @@ def _blackbody_band_log_flux(passband):
 
     band = passband
     core = np.linspace(
-        math.log(TESS_BAND_TEMPERATURE_MIN_K),
+        math.log(_TESS_BAND_TABLE_CORE_MIN_K),
         math.log(_TESS_BAND_TABLE_CORE_MAX_K),
         _TESS_BAND_TABLE_POINTS,
     )
     step = core[1] - core[0]
     extra = math.ceil((math.log(TESS_BAND_TEMPERATURE_MAX_K) - core[-1]) / step)
-    temperatures = np.exp(np.concatenate((core, core[-1] + step * np.arange(1, extra + 1))))
+    below = math.ceil((core[0] - math.log(TESS_BAND_TEMPERATURE_MIN_K)) / step)
+    temperatures = np.exp(np.concatenate((
+        core[0] - step * np.arange(below, 0, -1), core, core[-1] + step * np.arange(1, extra + 1))))
     wavelength_m = band.wavelength_cm * 1.0e-2
     photon_flux = np.empty(temperatures.size, dtype=float)
     for index, teff in enumerate(temperatures):
@@ -422,7 +426,7 @@ def band_surface_brightness_ratio(
     """Band-integrated blackbody photon surface-brightness ratio.
 
     Both temperatures [K] must lie inside the shared Planck reference table
-    [2000, 1e6] K. The returned ratio is dimensionless and is the same
+    [500, 1e6] K. The returned ratio is dimensionless and is the same
     construction as :func:`tess_surface_brightness_ratio`, evaluated through
     the supplied band's own photon response and extinction column. It is a
     blackbody color model, not a physical atmosphere.

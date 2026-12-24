@@ -19,8 +19,7 @@ from trex.foundation._numerics import _log_mean_exp, _log_weight_ess
 from trex.foundation.constants import Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
 from trex.models.likelihoods import alias_fold_shift_days, lnL_EB, lnL_TP
-from trex.models.orbital_mechanics import semi_major_axis_cgs
-from trex.photometry.binning import stack_half_orbits
+from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_limit
 from trex.populations.companion_priors import companion_hierarchical_stability_supported
 from trex.populations.priors import sample_ecc, sample_inc, sample_w
 from trex.stellar.stellar_relations import stellar_relations
@@ -259,24 +258,11 @@ def _record_jax_batch_fallback(
 def _geometric_transit_mask(
     b: np.ndarray, rp_rs: np.ndarray, ecc: np.ndarray, argp: np.ndarray, a_rs: np.ndarray,
 ) -> np.ndarray:
-    """Boolean mask for draws that geometrically transit.
+    """Boolean mask for draws whose occultor passes in front of the disc.
 
-    ``b`` is the circular-orbit impact parameter ``a_rs * |cos i|``. The
-    eccentricity correction belongs on the impact parameter itself, because it
-    scales the star-planet separation at conjunction:
-
-    .. math::
-
-        b_{\\mathrm{tra}} = \\frac{a \\cos i}{R_\\star}
-                            \\frac{1 - e^2}{1 + e \\sin \\omega}
-
-    Winn (2010), *Exoplanets*, pp. 55–77, *Transits and Occultations*,
-    preprint DOI ``10.48550/arXiv.1001.2010``, eq. 7. Upstream TRICERATOPS applies it the same way
-    (``marginal_likelihoods.lnZ_TTP``: ``r = a(1-e**2)/(1+e sin w)`` then
-    ``b = r cos i / R_s``, with the reciprocal appearing in its ``e_corr``
-    transit probability). Applying it to the ``1 + rp_rs`` threshold instead
-    inverts the correction: the two agree only at ``e = 0`` and diverge with
-    eccentricity in a direction set by the argument of periastron.
+    ``b`` is the circular-orbit impact parameter ``a_rs * |cos i|``; the bound on
+    it is :func:`transit_cosine_limit`, which holds the closest approach of an
+    eccentric orbit rather than its separation at conjunction.
 
     A draw whose periastron separation ``a (1 - e)`` is below the summed
     host and occultor radii describes overlapping bodies, not a physical
@@ -286,9 +272,8 @@ def _geometric_transit_mask(
     near-unity eccentricity tail of a short-period scene was integrated as
     support, and sent to the slow reference likelihood.
     """
-    factor = (1.0 - ecc ** 2) / (1.0 + ecc * np.sin(np.radians(argp)))
     detached = a_rs * (1.0 - ecc) >= 1.0 + rp_rs
-    return (np.abs(b) * factor <= 1.0 + rp_rs) & detached
+    return (np.abs(b) <= a_rs * transit_cosine_limit(rp_rs, ecc, argp, a_rs)) & detached
 
 
 def _screened_lnL(bound, log_weight, evaluate):
@@ -338,6 +323,7 @@ def _scenario_stages(
     R_s_neighbor: Optional[Any] = None,
     rng: Optional[np.random.Generator] = None,
     nsamples: int = 20,
+    odd_even_apart: Optional[bool] = None,
     bound_companion: Optional[str] = None,
     plx_mas: float = 0.0,
     contrast_separations: Optional[np.ndarray] = None,
@@ -438,12 +424,8 @@ def _scenario_stages(
 
     eff_period = period_days * 2.0 if use_2xP else period_days
     # A curve folded at P stacks the two halves of a 2P binary orbit; one folded at 2P does not.
-    fold_shift_days = (alias_fold_shift_days(time, period_days)
+    fold_shift_days = (alias_fold_shift_days(time, period_days, odd_even_apart)
                        if use_2xP and joint_observations is None else 0.0)
-    lnL_offset = 0.0
-    if not use_2xP and joint_observations is None and baseline_likelihood is None:
-        time, flux, sigma, bin_integration_days, lnL_offset = stack_half_orbits(
-            time, flux, sigma, bin_integration_days, period_days)
 
     M_host = M_s_neighbor if M_s_neighbor is not None else M_s_Msun
     R_host = _per_draw_values(
@@ -696,7 +678,7 @@ def _scenario_stages(
             companion_stability_ok = None
     else:
         companion_stability_ok = None
-        (eb_supported, M_total, R_EB, EB_fluxratio_arr, R_p, occultor_log_weight) = draw_planet_occultor(
+        (eb_supported, M_total, R_EB, _EB_fluxratio_arr, R_p, occultor_log_weight) = draw_planet_occultor(
             M_host_arr,
             R_host,
             n_draws,
@@ -718,12 +700,12 @@ def _scenario_stages(
     # Inclination is drawn only from the band that transits. ``sample_inc``
     # with its default bounds is the isotropic inverse CDF ``cos i = 1 - x``,
     # and ``_geometric_transit_mask`` requires
-    # ``a_rs * |cos i| * eccentric_factor <= 1 + occultor_rs``. The excluded
+    # ``|cos i| <= transit_cosine_limit``. The excluded
     # band contributes zero transit likelihood; the broad defensive proposal
     # covers the transiting band and its weights retain the original prior mass.
     eccentric_factor = (1.0 - ecc ** 2) / (1.0 + ecc * np.sin(np.radians(w)))
     with np.errstate(divide="ignore", invalid="ignore"):
-        cos_inc_max = (1.0 + occultor_rs) / (eccentric_factor * a_rs)
+        cos_inc_max = transit_cosine_limit(occultor_rs, ecc, w, a_rs)
     cos_inc_max = np.where(np.isfinite(cos_inc_max), cos_inc_max, 0.0)
     transit_quantile = np.clip(cos_inc_max, 0.0, 1.0)
     band_low = 1.0 - transit_quantile
@@ -1004,7 +986,6 @@ def _scenario_stages(
                     error = exc
                     lnL[i] = np.nan
                 record_numerical_failure([i], [lnL[i]], f"scalar-{kind}", error)
-    lnL += lnL_offset
 
     # Evidence = log(mean_i(exp(lnL_i + lnprior_i))). The companion occurrence
     # prior varies draw by draw for the unresolved-companion scenarios, so it
@@ -1071,6 +1052,7 @@ def _scenario_stages(
                 "is_EB": bool(is_EB),
                 "use_2xP": bool(use_2xP),
                 "period_multiplier": 2 if use_2xP else 1,
+                "fold_shift_days": fold_shift_days,
             }
             if stellar_light is not None:
                 representative_draw["stellar_light_model"] = stellar_light.model_id

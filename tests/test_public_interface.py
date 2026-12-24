@@ -94,7 +94,7 @@ def test_portable_scene_accepts_a_missing_magnitude_contrast_with_its_reason(tmp
     assert math.isnan(restored.companion_delta_mags()[0])
     assert restored.companion_delta_mags()[0] != restored.companion_delta_mags()[0]
     entry = restored.neighbor_dicts_for_evidence({1: 1.})
-    assert entry[0]["aperture_flux_fraction"] == 0.12
+    assert entry[0]["aperture_flux_fraction"] == 0.1
     assert entry[0]["aperture_flux_fraction_joint_95"] == 0.1
     assert entry[0]["aperture_flux_fraction_upper_95"] == 0.12
     assert entry[0]["aperture_flux_fraction_limitation"]

@@ -52,7 +52,31 @@ from trex.models.flux_calibration import renorm_flux_to_host as renorm_flux_to_h
 from trex.stellar_light.passband import tess_surface_brightness_ratio as tess_surface_brightness_ratio
 from trex.stellar.stellar_relations import STELLAR_RELATIONS_MASS_MIN_SOLAR as STELLAR_RELATIONS_MASS_MIN_SOLAR
 from trex.stellar.stellar_relations import STELLAR_RELATIONS_MASS_MAX_SOLAR as STELLAR_RELATIONS_MASS_MAX_SOLAR
-from trex.populations.priors import eb_mass_ratio_support as eb_mass_ratio_support, radius_quantile as radius_quantile, sample_rp as sample_rp, sample_inc as sample_inc, sample_ecc as sample_ecc, sample_w as sample_w, scenario_period_log_prior as scenario_period_log_prior, sample_q_host_mass_ratio as sample_q_host_mass_ratio, host_mass_ratio_inverse_cdf as host_mass_ratio_inverse_cdf, MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR as MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR, MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS as MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS, MOE2017_LOGPERIOD_MAX_DAYS as MOE2017_LOGPERIOD_MAX_DAYS, companion_log_separation_au as companion_log_separation_au, companion_population_frequency as companion_population_frequency, background_population_expectation as background_population_expectation, sample_companion_log_period as sample_companion_log_period, sample_companion_log_projected_separation as sample_companion_log_projected_separation, sample_companion_log_semimajor_axis as sample_companion_log_semimajor_axis, _companion_log_period_from_log_separation as _companion_log_period_from_log_separation, companion_log_period_from_log_projected_separation as companion_log_period_from_log_projected_separation, companion_hierarchical_stability_supported as companion_hierarchical_stability_supported, sample_q_companion as sample_q_companion, WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR as WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR
+from trex.populations.priors import (
+    eb_mass_ratio_support as eb_mass_ratio_support,
+    radius_quantile as radius_quantile,
+    sample_rp as sample_rp,
+    sample_inc as sample_inc,
+    sample_ecc as sample_ecc,
+    sample_w as sample_w,
+    scenario_period_log_prior as scenario_period_log_prior,
+    sample_q_host_mass_ratio as sample_q_host_mass_ratio,
+    host_mass_ratio_inverse_cdf as host_mass_ratio_inverse_cdf,
+    MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR as MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR,
+    MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS as MOE2017_LOGPERIOD_DOMAIN_MIN_DAYS,
+    MOE2017_LOGPERIOD_MAX_DAYS as MOE2017_LOGPERIOD_MAX_DAYS,
+    companion_log_separation_au as companion_log_separation_au,
+    companion_population_frequency as companion_population_frequency,
+    background_population_expectation as background_population_expectation,
+    sample_companion_log_period as sample_companion_log_period,
+    sample_companion_log_projected_separation as sample_companion_log_projected_separation,
+    sample_companion_log_semimajor_axis as sample_companion_log_semimajor_axis,
+    _companion_log_period_from_log_separation as _companion_log_period_from_log_separation,
+    companion_log_period_from_log_projected_separation as companion_log_period_from_log_projected_separation,
+    companion_hierarchical_stability_supported as companion_hierarchical_stability_supported,
+    sample_q_companion as sample_q_companion,
+    WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR as WINTERS_2019_M_DWARF_MAXIMUM_MASS_SOLAR,
+)
 from trex.models.likelihoods import lnL_TP as lnL_TP, lnL_EB as lnL_EB
 from trex.accelerators._jax_models import HAS_JAX_TREX as HAS_JAX_TREX, batch_lnL_TP as batch_lnL_TP, batch_lnL_EB as batch_lnL_EB
 
@@ -173,6 +197,7 @@ def compute_fpp_nfpp(
     effective_sample_sizes: Optional[Mapping[int, float]] = None,
     *,
     period_days: Optional[float] = None,
+    nested_provenance: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> Tuple[float, float, np.ndarray, str]:
     """Compute dimensionless conditional FPP/NFPP by normalizing log-evidences.
 
@@ -190,6 +215,8 @@ def compute_fpp_nfpp(
             G21 Sect. 2.4.1 scenario prior to every scenario before
             normalization; omitting it reproduces the historical prior-free
             normalization for callers that do not own a period.
+        nested_provenance: Accepted nested estimates replacing Monte Carlo
+            entries. These scenarios have their own error record and no MC ESS.
 
     Returns:
         (FPP, NFPP, probs, status): Dimensionless FPP, NFPP and normalized
@@ -200,6 +227,13 @@ def compute_fpp_nfpp(
     values = _period_weighted_evidences(lnZ, period_days)
     if len(values) < N_TARGET_SCENARIOS:
         raise ValueError(f"scenario vector must contain at least {N_TARGET_SCENARIOS} target scenarios")
+    if (len(values) - N_TARGET_SCENARIOS) % N_NEIGHBOR_SCENARIOS:
+        raise ValueError(f"each resolved neighbour needs all {N_NEIGHBOR_SCENARIOS} of its scenarios")
+    if effective_sample_sizes is not None:
+        missing = [int(i) for i in np.flatnonzero(np.isfinite(values)) if i not in effective_sample_sizes
+                   and _SCENARIO_NAMES.get(int(i), f"N{i}") not in (nested_provenance or {})]
+        if missing:
+            raise ValueError(f"finite scenario evidences lack effective sample sizes at indices {missing}")
     probs, norm_status = _normalize_probabilities(values)
     # A zero period-prior density is a structural exclusion, not zero sampled
     # evidence. The remaining scenarios cannot normalize into an FPP for the

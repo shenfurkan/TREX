@@ -19,7 +19,7 @@ each other and tells you how likely it is that your signal is *not* a planet.
 - **Built for NVIDIA GPUs.** Thousands of trial systems are calculated at the same time.
 - **Many samples, well placed.** 1,000,000 draws for every explanation, partly aimed by the measured
   depth and duration, and up to 1,000,000 more where the good solutions are.
-- **Made to be repeatable.** Five runs on TOI-620 b gave 0.078 five times.
+- **Repeatable draws.** Set the random seed to repeat a calculation on the same inputs.
 - **Honest about uncertainty.** If the calculation has not settled, you get the reason, not a number.
 - **One command** from a TESS target to a result.
 
@@ -49,11 +49,55 @@ There is also an [example notebook](https://github.com/shenfurkan/TREX/blob/v1.0
 and `python -m trex.example trex-demo` checks your install
 offline: about half a minute on a laptop GPU, about four minutes without one.
 
+## Test your own candidate
+
+Found a signal that has no TOI number? You need the star's TIC number and a few values from your
+own search: the period and the time of one transit, each with its error, how long the transit
+lasts and how deep it is.
+
+```bash
+python -m trex.toi 123456789 my-candidate \
+    --period 4.21713 --period-error 0.00012 \
+    --epoch 1683.352 --epoch-error 0.002 \
+    --duration 2.9 --depth 850
+```
+
+| | Unit |
+|---|---|
+| `--period` | days |
+| `--epoch` | mid-time of any one transit, BJD - 2457000 (the TESS time in the light-curve files) |
+| `--duration` | hours, from first to last contact |
+| `--depth` | parts per million |
+| `--period-error`, `--epoch-error` | their 1-sigma errors in days |
+
+**Give the errors.** TESS often returns to a star years later. A period that is wrong by one minute then puts the
+transits hours away from where they are expected, and a real planet can look like a false positive.
+With the errors, TREX leaves out the sectors it cannot line up; without them it can only warn you.
+
+TREX does the rest as it does for a known TOI: it downloads the data, removes the transits of
+the star's other TOIs, measures the noise, collects the neighbours and weighs the
+explanations. The result is in `my-candidate/candidate/result/`. In Python:
+
+```python
+from trex.toi import run_toi
+
+signal = dict(period_days=4.21713, period_error_days=0.00012, epoch_btjd=1683.352,
+              epoch_error_days=0.002, duration_hours=2.9, depth_ppm=850)
+star = run_toi(123456789, "my-candidate", signal=signal)["candidate"]
+print(star.FPP, star.NFPP)
+```
+
+This route needs a TESS 2-minute light curve of the star. If you only have your own light curve, for example
+from the full-frame images, the [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/tutorial.md) shows how to prepare it step by step. TREX can also
+combine TESS with ground-based transits in other colours (following TRICERATOPS+, Gomez Barrientos et
+al. 2025) and use high-resolution imaging; see [Inputs](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/inputs.md) and
+[Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/prepared-runs.md).
+
 ## What you get
 
 | | Meaning |
 |---|---|
-| **FPP** | False-positive probability: how likely it is that the signal is anything but a planet |
+| **FPP** | False-positive probability: how likely it is that the signal is anything other than a planet transiting the target star |
 | **NFPP** | The part of it that comes from known stars near the target |
 
 0.01 means that about 1% of the weight lies on the other explanations, 0.9 that they
@@ -87,11 +131,11 @@ planet and how tilted the orbit must be, so TREX aims part of its darts there an
 one so that aiming favours no answer. If too few still hit, it looks at where the hits are
 and throws up to a million more at that spot. A GPU is what makes this affordable.
 
-| TOI-620 b, same light curve, five runs each | FPP |
+| Earlier TOI-620 b runs, five seeds per configuration | FPP |
 |---|---|
 | TRICERATOPS 1.1.0, 1,000,000 draws | 0.03, 0.15, 0.15, 0.44, 0.74 |
 | TRICERATOPS 1.1.0, 5,000,000 draws | 0.10, 0.12, 0.14, 0.18, 0.31 |
-| **TREX** | **0.078, 0.078, 0.078, 0.078, 0.078** |
+| TREX before the companion-sampling and light-curve repairs | 0.078, 0.078, 0.078, 0.078, 0.078 |
 
 | Draws that counted, planet explanation | TRICERATOPS 1.1.0 | TREX |
 |---|---|---|
@@ -169,7 +213,7 @@ visible-band imaging and a companion table from MOLUSC, and it lets you leave ex
 
 ## Ten known TOIs, measured
 
-One command per star, 1,000,000 draws per explanation, TESS data and public catalogues only. No star was
+These measurements precede the final review repairs. One command per star, 1,000,000 draws per explanation, TESS data and public catalogues only. No star was
 left out or replaced because of its result.
 
 | TOI | Known as | FPP | NFPP | Time | GPU |
@@ -200,43 +244,12 @@ it. We then tested it on thirty other TOIs with a close neighbour, drawn by a ru
 to the target for all 14 planets it could measure, and to a neighbour for 11 of 13 false positives.
 The two it missed have neighbours 3 and 7 arcseconds away, well inside one 21-arcsecond pixel.
 
-## Your own signal
-
-If your signal has no TOI number, give TREX the light curve, period, depth and duration yourself:
-
-```python
-from pathlib import Path
-
-from trex.models.noise import calibrate_trex_noise
-from trex.target import target
-
-# 1. Measure the real noise of the unfolded light curve.
-noise = calibrate_trex_noise(
-    time_btjd, flux, sigma_native, sectors,
-    period_days=PERIOD_DAYS, epoch_btjd=EPOCH_BTJD, duration_days=DURATION_DAYS,
-    cadence_days_by_sector=cadence_days,
-)
-# 2. Collect the star, its neighbours and the background from public archives.
-star = target.from_tic(
-    TIC_ID, SECTORS, output_dir=Path("scene"), depth_ppm=DEPTH_PPM,
-    sector_weights=weights, exptime_days=EXPTIME_DAYS,
-)
-# 3. Compare every explanation with the folded, binned light curve.
-star.calc_probs(phase_days, flux_binned, sigma_binned, PERIOD_DAYS, exptime=EXPTIME_DAYS)
-star.write_outputs(Path("result"))
-```
-
-The [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/tutorial.md) defines every name used here and shows each step in full. TREX can also combine TESS with
-ground-based transits in other colours (following TRICERATOPS+, Gomez Barrientos et al. 2025), use
-high-resolution imaging, and run from prepared files with `python -m trex.run`
-([Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/prepared-runs.md)).
-
 ## Good to know
 
 - TREX does not search for transits, and it does not confirm planets.
 - It weighs a fixed list of explanations. Something outside that list gets no probability.
-- The one-command route uses the 2-minute TESS light curves of known TOIs. A TOI without them, or
-  without a published period, is not run.
+- The one-command route uses TESS 2-minute light curves. A star without them, or a known TOI without a
+  published period, is not run.
 - A star much closer than one pixel, or a companion too close to see, can stay ambiguous.
 
 ## Documentation
@@ -259,10 +272,8 @@ support follows Gomez Barrientos et al. (2025), *AJ* 170, 148,
 
 ## Help and licence
 
-For problems, [open an issue](https://github.com/shenfurkan/TREX/issues) with
-the TREX version, command and error. Do not attach credentials or private data.
-LLMs assisted with writing and revising TREX code; TREX does not use LLMs at
-runtime.
+Something not working, or a mistake in the science?
+[Open an issue](https://github.com/shenfurkan/TREX/issues) with the command you ran and the message you got.
 
 TREX is licensed under GPL-3.0-or-later; see
 [LICENSE](https://github.com/shenfurkan/TREX/blob/v1.0.4/LICENSE). Thanks to

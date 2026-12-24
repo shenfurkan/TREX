@@ -124,7 +124,7 @@ recorded and the file must travel separately.
 | `load_input(directory)` | `trex.app.run` | Rebuild a prepared run's scene, arrays and binding |
 | `main(arguments=None)` | `trex.app.run` | The `python -m trex.run` command |
 | `synthetic_inputs(directory)` | `trex.app.example` | Build the invented scene used by the offline demonstration |
-| `run_toi(tic_id, output_dir, ...)` | `trex.app.toi` | Read the TOI catalogue rows, acquire and prepare the star's TESS light curves and scene, and compute probabilities per TOI (or prepare only) |
+| `run_toi(tic_id, output_dir, ...)` | `trex.app.toi` | Read the TOI catalogue rows, or take a caller's own `signal`, acquire and prepare the star's TESS light curves and scene, and compute probabilities per TOI (or prepare only) |
 | `read_aij_observation(...)` | `trex.app.aij_loader` | Read AstroImageJ differential photometry into a joint-observation input without detrending |
 | `run_observation_vetting(...)` | `trex.app.observation_vetting` | Run the scenario engine on native-time joint photometry |
 | `export_observation_input(...)` | `trex.app.observation_io` | Write a portable joint observation directory with its compiled light assets |
@@ -496,7 +496,7 @@ fallback in the result.
 | `emit_progress(...)` | `trex.runtime.progress` | Deliver one progress update to a callback |
 | `get_logger(...)`, `host_logger(...)`, `set_host_namespace(...)` | `trex.runtime.logging` | Named loggers and host namespace selection |
 | `standalone_cli(...)` | `trex.runtime.logging` | Wrap a module command's logging lifecycle |
-| `configure_host_allocator()`, `release_host_memory(...)`, `limit_host_batch_memory(...)` | `trex.runtime.memory` | Bound glibc draw-buffer retention, return freed pages to the OS and default the accelerator working-set budget through `TREX_JAX_BATCH_MEMORY_BYTES` |
+| `configure_host_allocator()`, `release_host_memory(...)` | `trex.runtime.memory` | Bound glibc draw-buffer retention and return freed pages to the OS |
 
 `accelerator_execution_scope` publishes one admission record per scope. Its
 `devices` entries carry the driver profile and `device_kind`; `device_execution`

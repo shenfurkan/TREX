@@ -205,7 +205,7 @@ def _save_cursor(path, key, rows):
 
 
 def _restore_cursor(path, key, periods, count):
-    """Return the leading verified rows of this exact run, refusing any mismatch."""
+    """Leading rows of this exact run: ``None`` for another run's cursor, ``ValueError`` for a damaged one."""
     path = Path(path)
     if not path.exists():
         return None
@@ -240,10 +240,12 @@ def _restore_cursor(path, key, periods, count):
             ess = row["ess"]
             fits = [dict(item) for item in row["fits"]]
             # A structurally excluded scenario carries -inf evidence, not missing
-            # data: reject NaN/+inf and any -inf the row does not mark structural.
+            # data, and so does a sampled one that drew no hit, which its zero ESS
+            # records: reject NaN/+inf and any other -inf.
             if (lnZ.shape != (count,) or structural.shape != (count,)
                     or np.isnan(lnZ).any() or np.isposinf(lnZ).any()
-                    or np.any(np.isneginf(lnZ) & ~structural)
+                    or any(not isinstance(ess, dict) or ess.get(str(index)) != 0
+                           for index in np.flatnonzero(np.isneginf(lnZ) & ~structural))
                     or len(fits) != count or not isinstance(ess, dict)
                     or not isinstance(row["record"], dict)):
                 raise ValueError

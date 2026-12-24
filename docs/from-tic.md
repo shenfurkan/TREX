@@ -276,7 +276,8 @@ neighbour without valid colour, the aperture record also carries the share
 at the bright edge of the Eq. (1) colour domain. The
 `aperture_flux_fraction_upper_95` field is a domain bound here, not a
 statistical 95% limit. `from_tic` uses this upper share to select neighbours
-for supplemental characterization and to evaluate their host scenarios.
+for supplemental characterization; a host scenario uses it only when the
+nominal share cannot supply the depth.
 The nominal share stays in the joint flux budget. If an older retained
 aperture record lacks the upper share, TREX derives it from the nominal
 share without a new catalogue query. The host-parameter fallback uses the full Eq. (1) magnitude

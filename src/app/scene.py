@@ -685,6 +685,15 @@ class TargetScene:
             host_eligible = neighbor.get("eclipse_host_eligible", True)
             if not isinstance(host_eligible, bool):
                 raise ValueError("eclipse_host_eligible must be boolean")
+            ineligible_reason = neighbor.get("eclipse_host_ineligible_reason")
+            if not host_eligible and ineligible_reason is None:
+                if neighbor.get("stellar_parameter_unavailable_reason") == "TIC v8 classifies this source as EXTENDED":
+                    ineligible_reason = neighbor["stellar_parameter_unavailable_reason"]
+                else:
+                    raise ValueError(f"excluded source {source_id} requires an eclipse_host_ineligible_reason")
+            if ineligible_reason is not None and (
+                    host_eligible or not isinstance(ineligible_reason, str) or not ineligible_reason.strip()):
+                raise ValueError("eclipse_host_ineligible_reason must be nonempty text on a source that is no host")
             unavailable_reason = None
             if neighbor.get("M_s") is None and neighbor.get("R_s") is None:
                 unavailable_reason = neighbor.get("stellar_parameter_unavailable_reason")
@@ -762,6 +771,7 @@ class TargetScene:
                 {
                     "source_id": source_id,
                     **({"eclipse_host_eligible": False} if not host_eligible else {}),
+                    **({"eclipse_host_ineligible_reason": ineligible_reason} if ineligible_reason else {}),
                     "M_s": mass_value,
                     "R_s": radius_value,
                     "stellar_parameter_unavailable_reason": unavailable_reason,
@@ -1161,6 +1171,12 @@ class TargetScene:
             raise ValueError("observed sector weights sum to zero")
         return weighted / total
 
+    @staticmethod
+    def _point_aperture_shares(fractions: Dict[int, float], point_weights: Mapping[int, np.ndarray]) -> np.ndarray:
+        """The share each folded point carries, from the inverse variance every sector gave to it."""
+        total = sum(point_weights.values())
+        return sum(weight * fractions[sector] for sector, weight in point_weights.items()) / total
+
     def target_aperture_flux_fraction(self, sector_weights: Mapping[int, float]) -> float:
         """Target share of in-aperture flux over the observed sectors."""
         if not self.target_aperture_flux_fractions:
@@ -1172,7 +1188,8 @@ class TargetScene:
         )
 
     def neighbor_dicts_for_evidence(
-        self, sector_weights: Optional[Mapping[int, float]] = None
+        self, sector_weights: Optional[Mapping[int, float]] = None,
+        point_weights: Optional[Mapping[int, np.ndarray]] = None,
     ) -> List[Dict[str, Any]]:
         """Return per-neighbor host properties for the evidence calculation.
 
@@ -1181,10 +1198,10 @@ class TargetScene:
         evidence calculation decides whether such a neighbour can host the
         observed depth and fails closed if it can. When ``sector_weights`` is
         supplied each entry also carries that neighbor's aperture share over
-        the observed sectors. Where a source-specific upper limit is supplied,
-        ``aperture_flux_fraction`` uses it instead of the joint scene share and
-        the coherent joint value is retained as
-        ``aperture_flux_fraction_joint_95``; otherwise the two are equal. Every
+        the observed sectors, and ``point_weights`` (sector to one inverse
+        variance per folded point) adds the share of every point. A
+        source-specific upper limit stays in its own field: the evidence uses it
+        only for a host whose joint scene share cannot supply the depth. Every
         entry also carries ``log_prior``: the neighbour's difference-image log
         likelihood relative to the target, or zero without that measurement (a
         centroid diagnostic is not one). Measured aperture dilution
@@ -1239,11 +1256,14 @@ class TargetScene:
                         sector_weights,
                         "neighbor upper",
                     )
-                    entry["aperture_flux_fraction"] = upper_fraction
                     entry["aperture_flux_fraction_upper_95"] = upper_fraction
                     entry["aperture_flux_fraction_limitation"] = neighbor[
                         "aperture_flux_fraction_limitation"
                     ]
+            if point_weights is not None:
+                for key in ("aperture_flux_fractions", "aperture_flux_fractions_upper_95"):
+                    if key in neighbor:
+                        entry[key + "_by_point"] = self._point_aperture_shares(neighbor[key], point_weights)
             entries.append(entry)
         return entries
 

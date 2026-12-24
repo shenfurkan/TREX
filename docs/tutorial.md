@@ -22,8 +22,10 @@ python -m trex.toi 188876052 toi-5960      # or trex.toi.run_toi(188876052, "toi
 ```
 
 The example star is TOI-5960 (TIC 188876052), the known planet HAT-P-8 b, with
-SPOC 2-minute data in sectors 56 and 83. The sections below show the same steps one at a
-time, for a signal of your own.
+SPOC 2-minute data in sectors 56 and 83. A signal without a TOI number takes the same route with
+its own values: `--period`, `--epoch`, their errors, `--duration` and `--depth`
+([FAQ](faq.md#can-i-test-a-candidate-that-has-no-toi-number)). The sections below show the same steps
+one at a time, for a star without 2-minute data or a light curve of your own.
 
 ## 1. What the calculation is
 
@@ -295,6 +297,7 @@ star = target.from_tic(
     sector_weights={56: weights[56]},
     exptime_days=cadence_days[56],
     bin_integration_days=bin_integration_days,
+    folding={"odd_even_apart": True},  # folded on twice the period in section 3
     random_seed=5960,
 )
 ```
@@ -308,8 +311,8 @@ the noise; those are the steps above.
 `depth_ppm` is the measured depth. It decides which faint neighbours need
 stellar parameters, and it is bound for the calculation; do not substitute a
 visual estimate. `sector_weights` must cover exactly the observed sectors.
-`exptime_days` must be the FITS-header exposure, and the same value must be
-passed to `calc_probs`. `random_seed` is recorded with the result; setting it
+`exptime_days` must be the FITS-header exposure; `calc_probs` uses it and refuses
+a different one. `random_seed` is recorded with the result; setting it
 makes a rerun reproducible.
 
 A missing required archive input raises instead of being defaulted. A resolved

@@ -81,8 +81,9 @@ def replay_representative_model(time, record, *, exptime_days, bin_integration_d
         model, _ = simulate_EB(
             R_EB_solar=draw["R_EB"], EB_fluxratio=draw.get("fluxratio_EB"),
             u1_EB=draw["u1_EB"], u2_EB=draw["u2_EB"],
-            fold_shift_days=(alias_fold_shift_days(values, 0.5 * draw["P_orb"])
-                             if draw.get("use_2xP") else 0.0),
+            # The draw keeps the folding it was compared under; the replay times may cover less.
+            fold_shift_days=draw["fold_shift_days"] if "fold_shift_days" in draw else (
+                alias_fold_shift_days(values, 0.5 * draw["P_orb"]) if draw.get("use_2xP") else 0.0),
             **options,
         )
     elif draw.get("is_planet") is True and draw.get("is_EB") is False:

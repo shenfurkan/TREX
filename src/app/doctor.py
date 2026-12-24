@@ -161,8 +161,9 @@ def record_target_failure(operation):
 
 
 def inspect_inputs(scene, time, flux, sigma, period_days, depth_ppm, exptime_days, **controls):
-    """Run the engine's exact pre-draw checks, never samplers or a network request.
+    """Run the engine's input checks, never samplers or a network request.
 
+    The seed, checkpoint and output-directory checks belong to the run itself.
     Ready means admissible inputs at this instant, not converged or valid FPP.
     No observation, catalog payload or posterior is copied into this report.
     """

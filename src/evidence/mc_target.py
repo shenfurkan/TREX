@@ -185,10 +185,12 @@ def _orbit_inside_host(mass_msun, radius_rsun, period_days, is_EB, use_2xP):
             "R = {3:.3g} Rsun").format(orbit_days, a_rs, mass_msun, radius_rsun)
 
 
-# A host measure is excluded when an orbit outside the star has a smaller prior probability than this: the
-# evidence is at most that probability times the best likelihood. The widest orbits left only just clear the
-# star, and their transits last a large part of the period.
+# A host measure is not sampled when an orbit outside the star has a smaller prior probability than this: the
+# evidence is at most that probability times the best likelihood, and the record keeps the probability so the
+# reported FPP and NFPP ranges carry it. The widest orbits left only just clear the star, and their transits
+# last a large part of the period.
 _ENCLOSED_ORBIT_PROBABILITY = 1e-9
+# Hydrogen-burning limit: the low tail of a giant's normal mass estimate reaches bodies that are not stars.
 _LEAST_STELLAR_MASS_SOLAR = 0.075
 
 
@@ -196,8 +198,9 @@ def _orbit_inside_measured_host(distribution, period_days, is_EB, use_2xP):
     """``_orbit_inside_host`` for a host whose mass and radius are drawn from a stellar measure.
 
     A uniform draw of a giant's measure almost never reaches a star small enough for a short orbit, so the
-    probability of ``a >= R_host`` is integrated instead: circular orbit, point occultor, q = 1. The normal mass
-    marginal reaches zero; masses that cannot be a star are left out.
+    probability of ``a >= R_host`` is integrated instead: circular orbit, point occultor, q = 1, over
+    the stellar masses of the normal marginal the draws use. Returns ``None`` when the scenario is
+    sampled, else the reason and that probability.
     """
     orbit_days = period_days * (2.0 if use_2xP else 1.0)
     total = 2.0 if is_EB else 1.0
@@ -217,7 +220,21 @@ def _orbit_inside_measured_host(distribution, period_days, is_EB, use_2xP):
     if probability >= _ENCLOSED_ORBIT_PROBABILITY:
         return None
     return "a {0:.4g} d orbit does not fit outside the host star: probability {1:.1e} over its mass and radius".format(
-        orbit_days, probability)
+        orbit_days, probability), probability
+
+
+def _enclosed_orbit(host, period_days, is_EB, use_2xP):
+    """``(reason, support probability)`` when a resolved host has no room for this orbit, else ``None``."""
+    if "stellar_parameter_distribution" in host:
+        return _orbit_inside_measured_host(host["stellar_parameter_distribution"], period_days, is_EB, use_2xP)
+    reason = _orbit_inside_host(host["M_s"], host["R_s"], period_days, is_EB, use_2xP)
+    return None if reason is None else (reason, 0.0)
+
+
+def _any_orbit_fits(host, period_days):
+    """Whether a planet or a binary, at once or twice the period, can orbit outside this resolved host."""
+    return any(_enclosed_orbit(host, period_days, is_EB, use_2xP) is None
+               for is_EB, use_2xP in ((False, False), (True, False), (True, True)))
 
 
 class _NeighborLdcEvents:
@@ -410,6 +427,8 @@ def resolved_neighbor_host(
         "u1": float(host_u1_n[0]),
         "u2": float(host_u2_n[0]),
         "aperture_flux_fraction": neighbor_fraction,
+        "point_shares": neighbor.get("aperture_flux_fractions_by_point" if fraction_basis == "point"
+                                     else "aperture_flux_fractions_upper_95_by_point"),
         "aperture_flux_fraction_basis": fraction_basis,
         "log_prior": float(neighbor_log_prior),
         **({"aperture_flux_fraction_limitation": neighbor["aperture_flux_fraction_limitation"]}
@@ -471,12 +490,17 @@ def calc_target_evidences(
     joint_observations=None,
     initial_mc_recovery=None,
     target_distribution=None,
+    folded: Optional[Mapping[str, Any]] = None,
 ) -> Tuple[np.ndarray, str]:
     """Compute log-evidences for all target-star and neighbour scenarios.
 
     ``ess_out`` records Kish ESS by evaluated scenario index; skipped scenarios
     retain ``-inf`` evidence and no entry. The caller supplies it to
     :func:`compute_fpp_nfpp` to refuse degenerate evidence normalization.
+    ``folded`` states what the caller knows of its folding: ``odd_even_apart``
+    (whether odd and even events keep their own times), ``target_shares`` (the
+    target's aperture share of every point) and ``host_depth_ppm`` (the
+    shallowest depth the photometry allows, which decides the possible hosts).
 
     ``importance_centres_out`` receives optional unit-cube continuation pilots
     by scenario index, independently of the representative model records.
@@ -587,8 +611,9 @@ def calc_target_evidences(
         raise ValueError("target_feh is required when unavailable scenario records cannot be retained")
     if target_teff_k is not None:
         target_teff_k = _validate_scalar(target_teff_k, "target_teff_k", positive=True)
+    folded = folded or {}
     target_flux, target_sigma = renorm_flux_to_host(
-        flux, sigma, target_aperture_flux_fraction
+        flux, sigma, folded.get("target_shares", target_aperture_flux_fraction)
     )
     # The depth each host would have to produce alone, in its own renormalized
     # frame. It positions the occultor-radius importance proposal only; every
@@ -846,6 +871,7 @@ def calc_target_evidences(
                 companion_is_host=cih, companion_fluxratio=cfr,
                 lnprior_comp=lnp_c, use_flat_priors=flat,
                 rng=np.random.default_rng(scenario_seeds[idx]), nsamples=nsamples,
+                odd_even_apart=folded.get("odd_even_apart"),
                 bound_companion=bound,
                 plx_mas=plx,
                 contrast_separations=contrast_separations,
@@ -906,11 +932,12 @@ def calc_target_evidences(
         # observed depth within its own fraction of the total aperture flux.
         if nearby_stars:
             observed_depth_fraction = depth_ppm * FRACTION_PER_PART_PER_MILLION
+            least_depth_fraction = folded.get("host_depth_ppm", depth_ppm) * FRACTION_PER_PART_PER_MILLION
             for ni, neighbor in enumerate(nearby_stars):
                 base = N_TARGET_SCENARIOS + ni * N_NEIGHBOR_SCENARIOS
                 neighbor_source_id = str(neighbor.get("source_id", ni))
                 host = resolved_neighbor_host(
-                    neighbor, target_feh, ni, observed_depth_fraction,
+                    neighbor, target_feh, ni, least_depth_fraction,
                     scenario_ldc_events() if ldc_provenance is not None else None,
                     **({"stellar_light": stellar_light} if stellar_light is not None else {}),
                     **({"joint_observations": joint_observations} if joint_observations is not None else {}),
@@ -924,7 +951,7 @@ def calc_target_evidences(
                     missing_metallicity = (
                         stellar_light is None and target_feh is None
                         and capability_fraction > 0.0
-                        and observed_depth_fraction <= capability_fraction
+                        and least_depth_fraction <= capability_fraction
                     )
                     if representative_fit_out is not None:
                         for local in range(N_NEIGHBOR_SCENARIOS):
@@ -943,7 +970,7 @@ def calc_target_evidences(
                     continue
                 neighbor_fraction = host["aperture_flux_fraction"]
                 neighbor_flux, neighbor_sigma = renorm_flux_to_host(
-                    flux, sigma, neighbor_fraction
+                    flux, sigma, neighbor_fraction if host["point_shares"] is None else host["point_shares"]
                 )
                 neighbor_log_prior = host["log_prior"]
                 neighbor_baseline = None if baseline_density is None else baseline_density.for_host(neighbor_fraction)
@@ -962,9 +989,7 @@ def calc_target_evidences(
                             )
                             representative_fit_out[si]["reason"] = prior_unsupported[si]
                         continue
-                    enclosed = (_orbit_inside_measured_host(host["stellar_parameter_distribution"], period_days, is_eb, x2p)
-                                if "stellar_parameter_distribution" in host
-                                else _orbit_inside_host(host["M_s"], host["R_s"], period_days, is_eb, x2p))
+                    enclosed = _enclosed_orbit(host, period_days, is_eb, x2p)
                     if enclosed is not None:
                         if representative_fit_out is not None:
                             representative_fit_out[si] = _unevaluated_scenario_record(
@@ -973,7 +998,8 @@ def calc_target_evidences(
                                 neighbor_source_id, ni, "host-excluded",
                                 is_pl, is_eb, x2p, False, period_days,
                             )
-                            representative_fit_out[si]["reason"] = enclosed
+                            representative_fit_out[si]["reason"] = enclosed[0]
+                            representative_fit_out[si]["support_probability"] = enclosed[1]
                         continue
                     if restore(si):
                         continue
@@ -1000,6 +1026,7 @@ def calc_target_evidences(
                         **({"host_distribution": host["stellar_parameter_distribution"]}
                            if "stellar_parameter_distribution" in host else {}),
                         rng=np.random.default_rng(scenario_seeds[si]), nsamples=nsamples,
+                        odd_even_apart=folded.get("odd_even_apart"),
                         **({"baseline_likelihood": neighbor_baseline} if neighbor_baseline is not None else {}),
                         **({"joint_observations": joint_observations.for_host(
                             neighbor_source_id, av_mag=host["stellar_light"].target_av_mag)}

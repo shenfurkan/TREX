@@ -180,7 +180,9 @@ evidence.
   accepted as a non-data row; any other comment or text row raises, and data
   after the footer raises.
 - A missing required column raises. A truncated row, or a non-numeric or
-  non-finite value in a required or retained optional column, raises. A negative
+  non-finite value in a required or retained optional physical column, raises. An
+  empty cell in an optional photometric band keeps the star with that band marked
+  unknown; a calculation that needs the band then refuses instead of leaving the star out. A negative
   `Av` raises, and so do a non-positive or non-finite mass, temperature or
   derived radius.
 - The loader keeps only rows with `TESS >= Tmag`: a brighter unresolved star

@@ -64,6 +64,7 @@ def synthetic_inputs(directory):
     time = np.linspace(-.08, .08, 80)
     flux = np.where(np.abs(time) < .03, .992, 1.0)
     binding = dict(
+        folding={"odd_even_apart": False},
         sector_weights={1: 3.0, 2: 1.0}, depth_ppm=8000.0,
         exptime_days=120.0 / SECONDS_PER_DAY, bin_integration_days=60.0 / SECONDS_PER_DAY,
         random_seed=424242,

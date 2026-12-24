@@ -10,6 +10,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from trex.accelerators._jax_runtime import MONTE_CARLO_PRECISION
 from trex.models.flux_calibration import renorm_flux_to_host
 from trex.runtime.hardware import resolve_n_jobs
 
@@ -244,10 +245,15 @@ class NestedEvidenceResult(NamedTuple):
 # centres times the squared scale, with a small isotropic share; with fewer
 # distinct centres than one neighbourhood, every kernel is the global covariance
 # at Scott's bandwidth n^(-1/(d+4)) (Scott 1992, Multivariate Density Estimation).
+# Kernels no wider than that scatter leave the tails of a long solution uncovered: the few
+# draws that reach them carry large weights, and a run that draws none reads low by more than
+# its stated error. Every second kernel is therefore wider; widening all of them instead
+# dilutes the proposal in the scenarios with the most parameters.
 _IMPORTANCE_DRAWS: int = 1_000_000
 _IMPORTANCE_CENTRES: int = 2000
 _IMPORTANCE_KERNEL_NEIGHBOURS: int = 100
-_IMPORTANCE_KERNEL_SCALE: float = 0.7
+_IMPORTANCE_KERNEL_SCALE: float = 1.0
+_IMPORTANCE_WIDE_KERNEL_SCALE: float = 3.0
 _IMPORTANCE_KERNEL_ISOTROPY: float = 0.005
 _IMPORTANCE_DEFENSIVE_FRACTION: float = 0.1
 # NUMERICAL_POLICY: the stage's adaptive passes. A pilot under this Kish ESS is tempered so
@@ -264,7 +270,8 @@ _IMPORTANCE_ESTIMATOR: str = "nested-importance-sampling"
 _IMPORTANCE_EVALUATION_CHUNK: int = 1000
 _IMPORTANCE_DENSITY_CHUNK: int = 2000
 _IMPORTANCE_CHECKPOINT_SECONDS: float = 60.0
-_NATIVE_UNIT_LIKELIHOOD_VERSION: str = "quadratic-contact-float64-v2"
+# The model precision selects the likelihood kernel, so evidence of one precision is never resumed under the other.
+_NATIVE_UNIT_LIKELIHOOD_VERSION: str = f"quadratic-contact-{MONTE_CARLO_PRECISION}-v3"
 
 
 class ImportanceEvidenceResult(NamedTuple):

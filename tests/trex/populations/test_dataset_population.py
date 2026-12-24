@@ -82,23 +82,22 @@ def test_missing_dataset_band_is_refused_at_construction(tmp_path):
         )
 
 
-def test_partially_missing_band_cell_marks_the_draw_unsupported(tmp_path):
+def test_partially_missing_band_cell_is_refused(tmp_path):
     body = _TRILEGAL.replace(
         "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,11.0,0",
         "13.0,0.8,4.5,3.70,0.0,0.03,10.0,12.0,11.5,,0",
     )
     population = _population(tmp_path, body)
-    block = background_star_population(
-        population, 0.1, 12.0, resolution_limit_arcsec=21.0,
-        selection_band="J",
-        datasets=[
-            PopulationDataset("j-band", "J", target_magnitude=10.0),
-            PopulationDataset("ks-band", "Ks", target_magnitude=10.0),
-        ],
-    )
-    draw = block.resolve(np.array([0.0, 0.5]))  # J selection keeps index 0, whose Ks cell is absent
-    assert draw.supported is False
-    assert dict(draw.dataset_dilutions)["ks-band"] is None
+    # The J selection keeps index 0, whose Ks cell is absent.
+    with pytest.raises(ValueError, match="no magnitude in band 'Ks'"):
+        background_star_population(
+            population, 0.1, 12.0, resolution_limit_arcsec=21.0,
+            selection_band="J",
+            datasets=[
+                PopulationDataset("j-band", "J", target_magnitude=10.0),
+                PopulationDataset("ks-band", "Ks", target_magnitude=10.0),
+            ],
+        )
 
 
 def test_bound_draw_uses_each_native_band_light_once(tmp_path):

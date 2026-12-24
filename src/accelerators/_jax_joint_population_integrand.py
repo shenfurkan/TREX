@@ -74,7 +74,7 @@ from trex.evidence._jax_unit_integrand import (
 from trex.foundation import physical_constants as physical
 from trex.foundation.constants import Msun, Rearth, Rsun
 from trex.models.flux_calibration import binary_flux_weights
-from trex.models.orbital_mechanics import semi_major_axis_cgs
+from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_limit
 from trex.populations import priors
 from trex.populations.companion_priors import companion_hierarchical_stability_supported
 from trex.populations.mass_ratio_priors import broken_power_law_coefficients
@@ -93,9 +93,7 @@ def _joint_population_geometry(reference):
 def _transit_band_low(occultor_rs, ecc, argp, axis):
     """Lower edge of the transiting inclination quantile for one draw."""
     jnp = models.jnp
-    factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-    cos_inc_max = (1.0 + occultor_rs) / (factor * axis)
-    return 1.0 - jnp.minimum(jnp.maximum(cos_inc_max, 0.0), 1.0)
+    return 1.0 - jnp.minimum(transit_cosine_limit(occultor_rs, ecc, argp, axis, jnp), 1.0)
 
 
 def _mass_ratio_inverse(quantile, floor, steep_lower, a1, a2, i1, i2, i3):
@@ -417,10 +415,9 @@ class JointBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
             (parameters, support, k, axis, ecc, argp, inc, host_teff, host_mass,
              host_radius, fractions) = self._orbit(point)
             band_factor = 1.0 - _transit_band_low(k, ecc, argp, axis)
-            eccentric_factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
             impact = jnp.abs(axis * jnp.cos(jnp.radians(inc)))
             support = support & ((band_factor > 0.0)
-                                 & (impact * eccentric_factor <= 1.0 + k)
+                                 & (impact <= axis * transit_cosine_limit(k, ecc, argp, axis, jnp))
                                  & (axis * (1.0 - ecc) >= 1.0 + k))
 
             def on_support(_unused):
@@ -657,10 +654,9 @@ class JointBackgroundPopulationUnitIntegrand:
             (parameters, support, k, axis, ecc, argp, inc, host_teff, host_mass,
              host_radius, host_metallicity, host_av) = self._orbit(point)
             band_factor = 1.0 - _transit_band_low(k, ecc, argp, axis)
-            eccentric_factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
             impact = jnp.abs(axis * jnp.cos(jnp.radians(inc)))
             support = support & ((band_factor > 0.0)
-                                 & (impact * eccentric_factor <= 1.0 + k)
+                                 & (impact <= axis * transit_cosine_limit(k, ecc, argp, axis, jnp))
                                  & (axis * (1.0 - ecc) >= 1.0 + k))
 
             def on_support(_unused):

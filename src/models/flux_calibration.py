@@ -76,7 +76,7 @@ def validate_flux_uncertainty(sigma: ArrayLike, flux: ArrayLike) -> float | np.n
 
 
 def renorm_flux_to_host(
-    flux: np.ndarray, sigma: ArrayLike, host_aperture_flux_fraction: float,
+    flux: np.ndarray, sigma: ArrayLike, host_aperture_flux_fraction: float | np.ndarray,
 ) -> tuple[np.ndarray, float | np.ndarray]:
     """Renormalize aperture photometry onto one resolved host source.
 
@@ -103,7 +103,8 @@ def renorm_flux_to_host(
         sigma: Normalized aperture flux uncertainty: a scalar, or one value
             per flux point (see :func:`validate_flux_uncertainty`).
         host_aperture_flux_fraction: Host share of total aperture flux, in
-            ``(0, 1]``.
+            ``(0, 1]``; one value, or one per point when the points mix
+            sectors with different apertures.
 
     Returns:
         ``(host_flux, host_sigma)`` in the host's own normalized flux units;
@@ -114,14 +115,19 @@ def renorm_flux_to_host(
     Its log cancels the N*log(f) in the Gaussian determinant; the reduced
     -chi2/2 used by TREX is consequently invariant, also for per-point errors.
     """
-    if isinstance(host_aperture_flux_fraction, (bool, np.bool_)) or not isinstance(host_aperture_flux_fraction, Real):
+    flux = np.asarray(flux)
+    if isinstance(host_aperture_flux_fraction, np.ndarray) and host_aperture_flux_fraction.ndim:
+        fraction = host_aperture_flux_fraction
+        if fraction.dtype.kind != "f" or fraction.shape != flux.shape:
+            raise ValueError("per-point host aperture flux fractions must be real and match the flux array shape")
+    elif isinstance(host_aperture_flux_fraction, (bool, np.bool_)) or not isinstance(host_aperture_flux_fraction, Real):
         raise ValueError("host aperture flux fraction must be a real number")
-    fraction = float(host_aperture_flux_fraction)
-    if not math.isfinite(fraction) or fraction <= 0.0 or fraction > 1.0:
+    else:
+        fraction = float(host_aperture_flux_fraction)
+    if not np.all(np.isfinite(fraction)) or np.any(np.asarray(fraction) <= 0.0) or np.any(np.asarray(fraction) > 1.0):
         raise ValueError(
             "host aperture flux fraction must be finite and within (0, 1]"
         )
-    flux = np.asarray(flux)
     validated_sigma = validate_flux_uncertainty(sigma, flux)
     host_flux = (flux.astype(float, copy=False) - (1.0 - fraction)) / fraction
     return host_flux, validated_sigma / fraction
@@ -133,7 +139,8 @@ def dilute_flux(
     """Dilute normalized host flux using companion/total aperture flux in [0, 1).
 
     ``companion_is_host`` is a boolean selecting the event host. Zero leaves
-    the input unchanged; negative, nonfinite, boolean or >=1 fractions raise
+    the input unchanged when the target is the host, and gives unit flux when
+    the companion is: a host without light shows no event. Negative, nonfinite, boolean or >=1 fractions raise
     ``ValueError``. The supported-input dilution algebra is unchanged.
     """
     if not isinstance(companion_is_host, (bool, np.bool_)):
@@ -141,7 +148,7 @@ def dilute_flux(
     if np.ndim(companion_fluxratio) != 0:
         raise ValueError("companion flux fraction must be scalar")
     companion_flux_ratio(companion_fluxratio)
-    if companion_fluxratio == 0.0:
+    if companion_fluxratio == 0.0 and not companion_is_host:
         return flux
     # Convex weights avoid a reciprocal that overflows for a subnormal companion.
     host_fraction = companion_fluxratio if companion_is_host else 1.0 - companion_fluxratio

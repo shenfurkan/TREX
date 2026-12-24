@@ -11,7 +11,7 @@ from trex.foundation.constants import Msun, Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.foundation.physical_constants import FULL_TURN_DEGREES
 from trex.models.likelihoods import alias_fold_shift_days, lnL_EB, lnL_TP, prepare_observations
-from trex.models.orbital_mechanics import semi_major_axis_cgs
+from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_limit
 from trex.populations._parameters import MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
 from trex.populations.mass_ratio_priors import eb_mass_ratio_support
 from trex.populations.priors import sample_ecc, sample_inc, sample_q_host_mass_ratio, sample_rp, sample_w
@@ -47,11 +47,7 @@ def _transit_band_low(
     unit variate to ``cos i = 1 - x``, so the transiting band is
     ``x in [band_low, 1]``.
     """
-    eccentric_factor = (1.0 - ecc ** 2) / (
-        1.0 + ecc * math.sin(math.radians(argp))
-    )
-    cos_inc_max = (1.0 + occultor_rs) / (eccentric_factor * a_rs)
-    return 1.0 - min(max(cos_inc_max, 0.0), 1.0)
+    return 1.0 - min(float(transit_cosine_limit(occultor_rs, ecc, argp, a_rs)), 1.0)
 
 
 def _reject_out_of_prior(
@@ -95,6 +91,20 @@ def _resolved_dilution(
     return float(draw.flux_fraction)
 
 
+def _prior_coordinates(integrand):
+    """Unit coordinates a refinement draws from the prior instead of learning them.
+
+    They reach the light curve weakly or only through masks: a bound companion's period and sky
+    projection; a background star's separation, and its table row when it only dilutes.
+    """
+    population = integrand.population
+    if population is None:
+        return ()
+    if isinstance(population, _BoundCompanionPopulation):
+        return (4, 6)
+    return (5,) if integrand.hosted else (4, 5)
+
+
 class _TransitingPlanetIntegrand:
     """Prior transform and likelihood for one transiting-planet integral.
 
@@ -110,6 +120,8 @@ class _TransitingPlanetIntegrand:
     geometry, and host atmosphere are resolved per draw exactly as
     ``_eval_scenario`` resolves them for those slots.
     """
+
+    prior_coordinates = property(_prior_coordinates)
 
     def __init__(
         self,
@@ -372,6 +384,8 @@ class _EclipsingPairIntegrand:
     through ``companion_is_host=True``.
     """
 
+    prior_coordinates = property(_prior_coordinates)
+
     def __init__(
         self,
         *,
@@ -380,6 +394,7 @@ class _EclipsingPairIntegrand:
         sigma: "np.ndarray | float",
         effective_period: float,
         use_2xP: bool = False,
+        odd_even_apart: Optional[bool] = None,
         host_mass: float,
         host_radius: float,
         u1: float,
@@ -405,7 +420,7 @@ class _EclipsingPairIntegrand:
         # A curve folded at P averages both half-orbit aliases; one folded at 2P
         # and joint native observations evaluate their own times.
         self.fold_shift_days = (
-            alias_fold_shift_days(time, 0.5 * effective_period)
+            alias_fold_shift_days(time, 0.5 * effective_period, odd_even_apart)
             if self.use_2xP and joint_observations is None else 0.0
         )
         self.host_mass = host_mass

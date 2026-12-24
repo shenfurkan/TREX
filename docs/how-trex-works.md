@@ -541,9 +541,10 @@ FPP or NFPP and reports `prior-unsupported`.
 
 This factor is applied once, when probabilities are formed, and is recorded per
 scenario in `period_log_priors`. It is not folded into the stored evidence and
-is never applied a second time after refinement or resume. A caller that
-normalizes evidences without a period reproduces the prior-free arithmetic; the
-production engine always supplies the period.
+is never applied a second time after refinement or resume. A run marginalized
+over several periods applies it inside that sum, so its marginalized evidences
+already contain it. A caller that normalizes evidences without a period
+reproduces the prior-free arithmetic.
 
 The period prior is why two candidates with identical light-curve shapes but
 different periods do not automatically receive identical FPPs. It is also a
@@ -620,7 +621,8 @@ stage:
 Each proposal is a **defensive mixture**: in this per-scenario stage, half the
 draws come from the broad component and half from the narrowed window
 (Hesterberg 1995). The broad component is the prior, or the transiting band of
-the prior where the excluded region has identically zero likelihood. The
+the prior: the inclinations at which this orbit, with its own eccentricity and
+orientation, touches the star at all; outside them no transit exists. The
 mixture keeps the proposal's support equal to the prior's and bounds every
 importance weight: a poor proposal degrades the estimate toward plain prior
 sampling instead of inflating its variance without bound. Importance sampling
@@ -697,8 +699,8 @@ Why the answer depends on the inputs:
   depth. A neighbour with a larger share of the aperture flux is a more viable
   host.
 - Adding or removing a resolved neighbour adds or removes three scenario slots.
-  A neighbour that can host the event contributes non-zero evidence to the
-  normalization; a `host-excluded` neighbour contributes `-inf` and leaves the
+  A neighbour that can host the event contributes its evidence to the
+  normalization, which is zero if no draw gave a possible orbit; a `host-excluded` neighbour contributes `-inf` and leaves the
   denominator unchanged.
 - An unavailable scenario is not treated as a zero-probability explanation and
   is not silently dropped from a reduced inventory. If any scenario is
@@ -743,23 +745,25 @@ defers instead.
 ### Stage 1: MC-pilot defensive importance sampling
 
 The first refinement stage runs at the production budget for sub-floor scenarios
-close enough to the best evidence that an ESS-1 error could matter (within 100
-nats of the best period-weighted evidence), and continues to less promising
+close enough to the best period-weighted evidence for their Monte Carlo error to
+matter (within 100 nats, or within 40 nats once the Monte Carlo ESS is at least
+3), and continues to less promising
 scenarios while their remaining mass could still clear the 10⁻³ allowance or
 flip the decision. It builds a defensive importance proposal from the retained
 Monte Carlo pilot draws: a kernel density concentrated on the high-weight
 region in occultor radius, eccentricity, argument of periastron, the
 transit-conditioned inclination, and the population/host variates. Each kernel
 takes the shape of its nearest neighbours' scatter, so the density follows a
-thin or curved solution (Givens & Raftery 1996). Up to 30 tempered passes move
+thin or curved solution (Givens & Raftery 1996); every second kernel is three
+times wider, so the density also covers the tails. Up to 30 tempered passes move
 it onto the high-weight region before the estimate, which uses only fresh
 draws. Period is not a proposal dimension; it is fixed by the scenario. One
 tenth of the estimation draws come from the prior and the rest from the kernel
 density. The stated error covers the solutions that the proposal reached: when a
 scenario has two well separated solutions, one run can settle on one of them, so
 repeat a decisive result with another `--seed`. The stage evaluates the same scenario model with the scenario's native
-kernel where available (orbits and sums in float64, limb darkening at
-`TREX_MC_PRECISION`), and a float64 scalar CPU integrand otherwise.
+kernel where available (orbit solution and sums in float64; sky separations at
+the exposure nodes and limb darkening at `TREX_MC_PRECISION`), and a float64 scalar CPU integrand otherwise.
 
 A refined estimate is accepted only if its ESS reaches the floor, its standard
 error is at most 0.1 nat, and it agrees with the Monte Carlo estimate within
@@ -767,6 +771,9 @@ three combined standard errors (one-sided: a refined estimate below Monte Carlo
 beyond that tolerance is refused). The agreement check catches a proposal that
 missed a mode the Monte Carlo draws had weighted, which ESS and its own error
 estimate cannot see; a mode that neither stage reached stays unseen.
+A refused estimate of a scenario that would hold more than 1e-3 of the
+probability is sampled once more with a fresh seed before the slower second stage
+starts; the record keeps both attempts (`other_attempt`).
 
 ### Stage 2: nested sampling
 
@@ -777,8 +784,9 @@ and accumulates the evidence from the shrinking prior volume (Skilling 2006).
 It estimates the integral directly instead of reweighting draws from a proposal,
 which is why it can help when importance sampling misses support. The nested
 integrand samples the inclination variate only inside the transiting band and
-carries the factor `ln(1 − band_low)` to restore the excluded prior mass; the
-excluded band has zero likelihood, so the integral is unchanged.
+carries the factor `ln(1 − band_low)` to restore the excluded prior mass. The band
+is computed from the closest approach of the full Kepler orbit, so the excluded
+inclinations have no transit and the integral is unchanged.
 
 The estimator depends on the device. On an admitted GPU, with
 `TREX_NESTED_ESTIMATOR` unset, no explicit live count, no fitted baseline, no
@@ -863,8 +871,9 @@ acceleration.
 
 A run publishes FPP and NFPP only when:
 
-- every evaluated scenario has a finite evidence or a recorded physical
-  exclusion (for example a `host-excluded` neighbour),
+- every scenario has a finite evidence, a recorded exclusion (for example a
+  `host-excluded` neighbour), or drew no possible orbit; for the last two,
+  `unsampled_support` gives the range FPP and NFPP could take,
 - no supported scenario is unavailable for lack of an input,
 - no supported likelihood evaluation failed numerically,
 - and scenarios still below the ESS floor hold at most 10⁻³ of the normalized

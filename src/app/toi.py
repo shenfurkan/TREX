@@ -1,4 +1,4 @@
-"""FPP and NFPP for a known TESS TOI from its TIC number alone.
+"""FPP and NFPP for a known TESS TOI, or a signal of your own, from its TIC number.
 
 ``python -m trex.toi TIC NEW_DIRECTORY`` (or ``run_toi``) carries out the steps
 of the tutorial (docs/tutorial.md) for every TOI of the star:
@@ -20,6 +20,10 @@ sectors and the noise record), ``scene/`` and ``result/``. A rerun into the same
 directory reuses the retained TOI table, light curves and scene, so
 ``--prepare`` (steps 1-5 without the probabilities) can run on a host without a
 GPU and the probabilities later on a GPU host.
+
+A signal without a TOI number takes ``--period``, ``--epoch``, ``--duration`` and
+``--depth`` in place of step 1 and writes ``candidate/``; the star's known TOIs
+are still removed from its light curve.
 """
 
 from __future__ import annotations
@@ -47,13 +51,14 @@ from trex.foundation.physical_constants import PARTS_PER_MILLION
 from trex.models.noise import calibrate_trex_noise
 from trex.photometry.binning import weighted_phase_bins
 from trex.runtime.logging import host_logger
-from trex.runtime.memory import configure_host_allocator, limit_host_batch_memory, release_host_memory
+from trex.runtime.memory import configure_host_allocator, release_host_memory
 
 TOI_TABLE_URL = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
 TOI_COLUMNS = ("toi", "tid", "tfopwg_disp", "pl_orbper", "pl_orbpererr1", "pl_tranmid", "pl_tranmiderr1",
                "pl_trandurh", "pl_trandurherr1", "pl_trandep", "pl_trandeperr1")
 # TESS BTJD = BJD_TDB - 2457000 (TESS Science Data Products Description, Sec. 5.1).
 BTJD_OFFSET_DAYS = 2457000.0
+CANDIDATE = "candidate"
 SPOC_EXPOSURE_SECONDS = 120
 PRODUCTION_DRAWS = 1_000_000
 CPU_PRODUCTION_WARNING = (
@@ -61,7 +66,8 @@ CPU_PRODUCTION_WARNING = (
     "(`pip install trex`), or use --prepare here and compute on a GPU later."
 )
 HOURS_PER_DAY = 24.0
-REQUEST_ATTEMPTS = 3
+# Waits of 2, 4, 8, 16 and 32 s: the archive refuses requests for a minute or so at a time.
+REQUEST_ATTEMPTS = 6
 # NUMERICAL_POLICY: Savitzky-Golay trend window (lightkurve ``flatten``). At least
 # 3 T14 so a masked transit is at most a third of the window and its trend comes
 # from both sides; at least one day so red noise on the transit timescale stays in
@@ -71,12 +77,17 @@ MINIMUM_TREND_WINDOW_DAYS = 1.0
 # REPORTING_POLICY: a catalogue ephemeris whose 1-sigma mid-transit uncertainty at
 # the farthest folded transit exceeds a tenth of T14 (about a planet's ingress)
 # smears the folded ingress and egress that separate eclipsing binaries from planets.
+# The same limit applies to the drift between two sectors: a constant offset only
+# moves the folded event, a drift folds several displaced events into one.
 TIMING_WARNING_DURATION_FRACTION = 0.1
-# NUMERICAL_POLICY: beyond half of T14 the predicted mid-transit can fall outside the
-# transit itself, so folding that sector adds out-of-transit flux at the event.
-MAXIMUM_TIMING_DURATION_FRACTION = 0.5
+# The detection threshold of transit surveys (Jenkins, Caldwell & Borucki 2002, ApJ 564, 495, doi:10.1086/324143).
+TRANSIT_DETECTION_SIGMA = 7.1
 # NUMERICAL_POLICY: out-of-transit phase-bin width in units of T14.
 BASELINE_BIN_DURATION_FRACTION = 0.25
+# The listed TOIs that gave no result and why; absent when every one was run.
+NOT_RUN_FILE = "not_run.json"
+# How far below the measured depth, in its own errors, a star may fall and still host the event.
+HOST_DEPTH_SIGMA = 3.0
 
 
 def toi_rows(tic_id):
@@ -106,9 +117,43 @@ def toi_rows(tic_id):
     return rows, {"url": url, "retrieved_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
+def _signal_row(tic_id, signal):
+    """A caller's own signal in the columns of the TOI table."""
+    required = {"period_days": "pl_orbper", "epoch_btjd": "pl_tranmid", "duration_hours": "pl_trandurh",
+                "depth_ppm": "pl_trandep"}
+    optional = {"period_error_days": "pl_orbpererr1", "epoch_error_days": "pl_tranmiderr1"}
+    if set(signal) - set(required) - set(optional) or set(required) - set(signal):
+        raise ValueError(f"signal needs {', '.join(required)}, and may give {', '.join(optional)}")
+    row = {"toi": CANDIDATE, "tid": int(tic_id)}
+    for name, column in (required | optional).items():
+        if name in signal:
+            row[column] = signal[name]
+            if _positive(row, column) is None:
+                raise ValueError(f"signal {name} must be a positive number")
+    if len(set(optional) & set(signal)) == 1:
+        raise ValueError("give period_error_days and epoch_error_days together; one alone cannot place the transits")
+    if row["pl_trandep"] < 1.0:
+        raise ValueError("signal depth_ppm is in parts per million; a depth of 0.001 is 1000 ppm")
+    if row["pl_trandurh"] >= row["pl_orbper"] * HOURS_PER_DAY:
+        raise ValueError("signal duration_hours must be shorter than the period")
+    if row["pl_tranmid"] >= BTJD_OFFSET_DAYS:
+        raise ValueError("signal epoch_btjd is BJD - 2457000; subtract 2457000 from a full Julian date")
+    row["pl_tranmid"] += BTJD_OFFSET_DAYS
+    return row
+
+
+def _label(row):
+    return CANDIDATE if row["toi"] == CANDIDATE else f"TOI {row['toi']}"
+
+
+def _folder(row):
+    return _label(row).replace(" ", "-")
+
+
 def _positive(row, column):
     value = row.get(column)
-    return float(value) if isinstance(value, (int, float)) and math.isfinite(value) and value > 0 else None
+    return (float(value) if isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0 else None)
 
 
 def _cpu_only():
@@ -357,7 +402,7 @@ def _retained_products(record, tic_id, download_tpfs):
 
 def _needs_tpfs(rows, output):
     for row in rows:
-        request_path = output / f"TOI-{row['toi']}" / "scene" / "scene_request.json"
+        request_path = output / _folder(row) / "scene" / "scene_request.json"
         if not request_path.is_file():
             return True
         try:
@@ -402,7 +447,7 @@ def _ephemeris(row):
     duration = _positive(row, "pl_trandurh")
     if epoch is None or duration is None:
         raise ValueError(
-            f"TOI {row['toi']} has no published epoch or duration in the NASA Exoplanet Archive TOI table; "
+            f"{_label(row)} has no published epoch or duration in the NASA Exoplanet Archive TOI table; "
             "choose a TOI with a published ephemeris or supply one"
         )
     return _positive(row, "pl_orbper"), epoch - BTJD_OFFSET_DAYS, duration / HOURS_PER_DAY
@@ -413,13 +458,13 @@ def _runnable_ephemeris(row):
     period, epoch, duration = _ephemeris(row)
     if period is None:
         raise ValueError(
-            f"TOI {row['toi']} has no published period in the NASA Exoplanet Archive TOI table; "
+            f"{_label(row)} has no published period in the NASA Exoplanet Archive TOI table; "
             "choose a TOI with a published period or supply one"
         )
     depth = _positive(row, "pl_trandep")
     if depth is None:
         raise ValueError(
-            f"TOI {row['toi']} has no published depth in the NASA Exoplanet Archive TOI table; "
+            f"{_label(row)} has no published depth in the NASA Exoplanet Archive TOI table; "
             "choose a TOI with a published depth or supply one"
         )
     return period, epoch, duration, depth
@@ -435,17 +480,47 @@ def _outside_transits(time, rows, cadence_days):
     return keep
 
 
-def _placed_sectors(row, curves):
-    """Split sectors by whether the catalogue ephemeris places their transits; without errors all are kept."""
+def _placed_sectors(row, rows, curves):
+    """The TOI with an ephemeris that fits the light curve, the sectors it places, and those it cannot.
+
+    A catalogue ephemeris that places every transit to ``TIMING_WARNING_DURATION_FRACTION`` of T14, or has no
+    errors, is used as it is. Otherwise a slightly wrong period moves the event by a good part of its duration
+    after hundreds of orbits, so it is looked for sector by sector, best placed first, and each one found narrows
+    the period and epoch (a linear Gaussian update of the catalogue values) for the next. A sector stays out
+    when its event is neither placed nor found.
+    """
     period, epoch, duration = _runnable_ephemeris(row)[:3]
-    kept, dropped = {}, {}
-    for sector, curve in curves.items():
-        timing = _timing_uncertainty_days(row, np.asarray(curve.time.value, dtype=float), period, epoch)
-        if timing is not None and timing > MAXIMUM_TIMING_DURATION_FRACTION * duration:
-            dropped[int(sector)] = timing
-        else:
-            kept[sector] = curve
-    return kept, dropped
+    timing = {sector: _timing_uncertainty_days(row, np.asarray(curve.time.value, dtype=float), period, epoch)
+              for sector, curve in curves.items()}
+    limit = TIMING_WARNING_DURATION_FRACTION * duration
+    if not timing or None in timing.values() or max(timing.values()) <= limit:
+        return row, dict(curves), {}, {}
+    time_btjd, flux, sigma, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
+    free = _outside_transits(time_btjd, [other for other in rows if other is not row], max(cadence_days.values()))
+    correction = np.zeros(2)  # epoch and period [d]
+    covariance = np.diag([_positive(row, "pl_tranmiderr1") ** 2, _positive(row, "pl_orbpererr1") ** 2])
+    kept, dropped, shifts = {}, {}, {}
+    for sector in sorted(timing, key=timing.get):
+        used = free & (sectors == sector)
+        if not used.any():
+            continue
+        orbits = np.array([1.0, np.round((np.median(time_btjd[used]) - epoch) / period)])
+        predicted, spread = float(orbits @ correction), math.sqrt(orbits @ covariance @ orbits)
+        found = None
+        if 3.0 * spread < 0.5 * period:
+            found = _event_shift_days(time_btjd[used], flux[used], sigma[used], period, epoch, duration, predicted, spread)
+        if found is None and spread > limit:
+            dropped[int(sector)] = spread
+            continue
+        kept[sector] = curves[sector]
+        if found is not None:
+            shift, error = found
+            gain = covariance @ orbits / spread ** 2
+            correction = correction + gain * (shift - predicted)
+            covariance = covariance - np.outer(gain, gain) * (spread ** 2 - error ** 2)
+            shifts[int(sector)] = shift
+    refined = {**row, "pl_tranmid": row["pl_tranmid"] + float(correction[0]), "pl_orbper": period + float(correction[1])}
+    return refined, kept, dropped, shifts
 
 
 def _timing_uncertainty_days(row, time, period, epoch):
@@ -459,12 +534,12 @@ def _timing_uncertainty_days(row, time, period, epoch):
 
 def _unplaced_message(row, unplaced):
     worst = min(unplaced.values()) * HOURS_PER_DAY
-    return (f"TOI {row['toi']} has no usable sector: the catalogue ephemeris places its transits only to "
-            f"{worst:.1f} h or worse in sectors {sorted(unplaced)}, more than half of the "
-            f"{_positive(row, 'pl_trandurh'):.1f} h transit; use a refined period and epoch")
+    return (f"{_label(row)} has no usable sector: the catalogue ephemeris places its transits only to "
+            f"{worst:.1f} h or worse in sectors {sorted(unplaced)}, and the light curve does not show the "
+            f"{_positive(row, 'pl_trandurh'):.1f} h transit there; use a refined period and epoch")
 
 
-def _folded(time, flux, sigma, period, epoch, duration, exposure):
+def _folded(time, flux, sigma, sectors, period, epoch, duration, exposure):
     """Inverse-variance phase bins over two periods: cadence-wide in transit, a quarter of T14 outside.
 
     A secondary eclipse can fall anywhere outside the transit, so those bins stay
@@ -472,6 +547,8 @@ def _folded(time, flux, sigma, period, epoch, duration, exposure):
 
     Folding at 2P keeps odd and even transits apart, so a binary with twice the
     period must match their depths and spacing instead of a stacked average.
+    Returns times, fluxes, errors, the box widths that stand for the exposures of
+    each bin, and the inverse variance each sector gave to each bin.
     """
     phase = (time - epoch + 0.5 * period) % (2.0 * period) - 0.5 * period
     norm = np.median(flux)
@@ -485,34 +562,79 @@ def _folded(time, flux, sigma, period, epoch, duration, exposure):
     edges = np.concatenate((orbit, orbit + period, [1.5 * period]))
     binned = weighted_phase_bins(phase, flux / norm, sigma / norm, edges)
     order = np.argsort(binned["time_days"])
+    kept = binned["bin_indices"][order]
+    shares = {int(sector): np.histogram(phase[sectors == sector], bins=edges,
+                                        weights=sigma[sectors == sector] ** -2.0)[0][kept]
+              for sector in np.unique(sectors)}
     return (binned["time_days"][order], binned["flux"][order], binned["flux_err"][order],
-            binned["widths_days"][order])
+            binned["response_days"][order], shares)
 
 
 def _event_depth_ppm(time_days, flux, sigma, period, duration):
     """Depth of the folded event's centre below its surroundings, and its 1-sigma error [ppm]."""
     offset = np.abs((time_days + 0.5 * period) % period - 0.5 * period)
+    beside = (offset > 0.6 * duration) & (offset <= 3.0 * duration)
+    if offset.min() > 0.5 * duration or not beside.any():
+        raise ValueError("the light curve has no data " + ("beside" if offset.min() <= 0.5 * duration else "during")
+                         + " the transit, so its depth cannot be measured")
 
     def level(selected):
         weights = sigma[selected] ** -2.0
         return float(np.sum(weights * flux[selected]) / np.sum(weights)), float(np.sum(weights)) ** -0.5
 
     centre, centre_error = level(offset <= max(0.2 * duration, float(offset.min())))
-    around, around_error = level((offset > 0.6 * duration) & (offset <= 3.0 * duration))
-    return PARTS_PER_MILLION * (1.0 - centre / around), PARTS_PER_MILLION * math.hypot(centre_error, around_error)
+    around, around_error = level(beside)
+    return (PARTS_PER_MILLION * (1.0 - centre / around),
+            PARTS_PER_MILLION * math.hypot(centre_error, around_error * centre / around) / around)
 
 
-def _host_depth_ppm(row, catalogue, measured, error):
-    """The shallower of the listed depth and the one this light curve shows, which decides who can host the event.
+def _event_shift_days(time_days, flux, sigma, period, epoch, duration, predicted, spread):
+    """The event's offset from the ephemeris and its error [d], or ``None`` when the light curve does not show it.
 
-    A listed depth can come from other photometry and be wrong by a large factor. Taking the deeper one
-    would exclude a faint neighbour that does cause the event; the noise bounds how shallow it can be.
+    The offset has the normal density ``predicted`` +- ``spread``; the data enter as the likelihood of a box of
+    the listed duration. The event counts as seen when the box is a ``TRANSIT_DETECTION_SIGMA`` detection and
+    its offset is known to ``TIMING_WARNING_DURATION_FRACTION`` of T14.
+    """
+    step = duration / 50.0
+    shifts = predicted + step * np.arange(-math.ceil(3.0 * spread / step), math.ceil(3.0 * spread / step) + 1)
+    offset = (time_days - epoch - predicted + 0.5 * period) % period - 0.5 * period + predicted
+    near = np.abs(offset - predicted) <= 3.0 * spread + 2.0 * duration
+    offset, flux, weights = offset[near], flux[near], sigma[near] ** -2.0
+    detection = np.zeros(shifts.size)
+    for index, shift in enumerate(shifts):
+        inside = np.abs(offset - shift) <= 0.5 * duration
+        beside = ~inside & (np.abs(offset - shift) <= 1.5 * duration)
+        inner, outer = float(weights[inside].sum()), float(weights[beside].sum())
+        if inner and outer:
+            depth = (float(np.sum((weights * flux)[beside])) / outer - float(np.sum((weights * flux)[inside])) / inner)
+            detection[index] = max(depth, 0.0) / math.sqrt(1.0 / inner + 1.0 / outer)
+    score = 0.5 * detection ** 2 - 0.5 * ((shifts - predicted) / spread) ** 2
+    density = np.exp(score - score.max())
+    density /= density.sum()
+    mean = float(density @ shifts)
+    error = max(math.sqrt(float(density @ (shifts - mean) ** 2)), step)
+    if detection[int(np.argmax(score))] < TRANSIT_DETECTION_SIGMA or error > TIMING_WARNING_DURATION_FRACTION * duration:
+        return None
+    return mean, error
+
+
+def _event_depths_ppm(row, catalogue, measured, error):
+    """The event's depth, its error, and the shallowest depth that decides which stars can host it [ppm].
+
+    A listed depth can come from other photometry and be wrong by a large factor, so the light curve's own
+    depth is used once it is a detection. A star whose light falls just short of that depth can still fit
+    the noisy light curve, so a possible host is judged by the depth ``HOST_DEPTH_SIGMA`` errors shallower.
     """
     if not 0.5 < measured / catalogue < 2.0:
-        print(f"warning: TOI {row['toi']}: the archive lists a depth of {catalogue:.0f} ppm, this light curve shows "
+        print(f"warning: {_label(row)}: the listed depth is {catalogue:.0f} ppm, this light curve shows "
               f"{measured:.0f} +- {error:.0f} ppm; the shallower one decides which stars can cause the event",
               file=sys.stderr, flush=True)
-    return min(catalogue, max(measured, 3.0 * error))
+    detected = measured >= HOST_DEPTH_SIGMA * error
+    if not detected and measured + HOST_DEPTH_SIGMA * error < 0.5 * catalogue:
+        raise ValueError(f"the light curve shows no transit at the listed period and epoch: {measured:.0f} +- "
+                         f"{error:.0f} ppm where {catalogue:.0f} ppm is listed; a wrong period or epoch does this")
+    depth, depth_error = (measured, error) if detected else (catalogue, _positive(row, "pl_trandeperr1"))
+    return depth, depth_error, min(catalogue, max(measured - HOST_DEPTH_SIGMA * error, 1.0))
 
 
 def _log_step(step, started):
@@ -541,9 +663,17 @@ def _refuse_symlink_result(result):
 
 
 def _publish_result(star, directory):
-    """Write a fresh result beside any retained one, then replace it after success."""
+    """Write a fresh result beside any retained one, then replace it after success.
+
+    A failed run never replaces a retained success: its record goes to ``result-failed``.
+    """
     result = Path(directory) / "result"
     _refuse_symlink_result(result)
+    if star.failure_record is not None and (result / "summary.json").exists():
+        print(f"warning: this run failed; the earlier result in {result} is kept and the failure is recorded in "
+              f"{result}-failed", file=sys.stderr, flush=True)
+        result = result.with_name("result-failed")
+        _refuse_symlink_result(result)
     temporary = Path(directory) / f".result-new-{uuid4().hex}"
     try:
         star.write_outputs(temporary)
@@ -594,20 +724,40 @@ def _publish_result(star, directory):
         )
 
 
-def run_one(row, rows, curves, directory, *, draws, random_seed, cache_dir, prepare_only=False,
+def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, prepare_only=False,
             aperture_tpfs=None):
     """Prepare one TOI's folded light curve and scene, then compute its probabilities."""
     configure_host_allocator()
     started = time.monotonic()
+    row, curves, unplaced, shifts = placed
+    rows = [row if other is listed else other for other in rows]
     period, epoch, duration, depth = _runnable_ephemeris(row)
-    curves, unplaced = _placed_sectors(row, curves)
     if unplaced:
-        print(f"warning: TOI {row['toi']}: sectors {sorted(unplaced)} are not used; the catalogue ephemeris "
-              "cannot place their transits within half the transit duration", file=sys.stderr, flush=True)
+        print(f"warning: {_label(row)}: sectors {sorted(unplaced)} are not used; the listed period is not "
+              "precise enough to place their transits and the light curve does not show them", file=sys.stderr, flush=True)
+    if len(curves) > 1 and _timing_uncertainty_days(row, np.array([epoch]), period, epoch) is None:
+        advice = "; add --period-error and --epoch-error" if row["toi"] == CANDIDATE else ""
+        print(f"warning: {_label(row)}: the period and epoch have no errors, so TREX folds all {len(curves)} sectors "
+              "without knowing whether their transits line up; a slightly wrong period can make a planet look "
+              f"like a false positive{advice}", file=sys.stderr, flush=True)
     time_btjd, flux, sigma_native, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
-    exposure = min(cadence_days.values())
+    if shifts:
+        print(f"{_label(row)}: the listed ephemeris is not precise enough here; the transit was found "
+              + ", ".join(f"{24 * shift:+.2f} h from it in sector {sector}" for sector, shift in sorted(shifts.items())),
+              flush=True)
+    timing = _timing_uncertainty_days(listed, time_btjd, *_runnable_ephemeris(listed)[:2])
     siblings = [other for other in rows if other is not row]
+    single = [other for other in siblings if _positive(other, "pl_orbper") is None]
+    if single:
+        print(f"warning: {', '.join(map(_label, single))}: the archive lists no period, so only its one listed "
+              "transit is removed from the light curve", file=sys.stderr, flush=True)
+    exposure = max(cadence_days.values())  # every sector is a 2-minute product
     keep = _outside_transits(time_btjd, siblings, exposure)
+    inside = ~_outside_transits(time_btjd, [row], 0.0)
+    if row["toi"] == CANDIDATE and np.count_nonzero(inside & ~keep) > 0.5 * np.count_nonzero(inside):
+        known = ", ".join(str(other["toi"]) for other in siblings)
+        raise ValueError(f"most of this signal's transits are those of a known TOI of the star ({known}); "
+                         "run that one with --toi")
     time_btjd, flux, sigma_native, sectors = (array[keep] for array in (time_btjd, flux, sigma_native, sectors))
     observed = sorted(int(sector) for sector in np.unique(sectors))
     noise = calibrate_trex_noise(time_btjd, flux, sigma_native, sectors, period_days=period,
@@ -619,30 +769,27 @@ def run_one(row, rows, curves, directory, *, draws, random_seed, cache_dir, prep
         sigma[sectors == sector] *= noise["sectors"][str(sector)]["effective_error_factor"]
     noise["sector_combination"] = "each sector's own effective-error factor"
     weights = {sector: float(np.sum(sigma[sectors == sector] ** -2.0)) for sector in observed}
-    folded_time, folded_flux, folded_sigma, widths = _folded(time_btjd, flux, sigma, period, epoch,
-                                                             duration, exposure)
+    folded_time, folded_flux, folded_sigma, widths, bin_weights = _folded(
+        time_btjd, flux, sigma, sectors, period, epoch, duration, exposure)
     listed_depth, (shown_depth, shown_error) = depth, _event_depth_ppm(folded_time, folded_flux, folded_sigma,
                                                                        period, duration)
-    depth = _host_depth_ppm(row, listed_depth, shown_depth, shown_error)
-    timing = _timing_uncertainty_days(row, time_btjd, period, epoch)
-    if timing is None or timing > TIMING_WARNING_DURATION_FRACTION * duration:
+    depth, depth_sigma, least_depth = _event_depths_ppm(row, listed_depth, shown_depth, shown_error)
+    if timing is None:
         host_logger(__name__).warning(
-            "TOI %s: catalogue mid-transit uncertainty at the farthest sector is %s d against T14 %.4f d; "
-            "the fold may smear ingress and egress", row["toi"], timing, duration)
+            "%s: the ephemeris has no errors, so the fold may smear ingress and egress", _label(row))
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "inputs.json").write_text(json.dumps({
-        "toi": row, "sectors": observed,
+        "toi": listed, "sectors": observed, "event_shift_days_by_sector": shifts,
         "unplaced_sector_timing_uncertainty_days": unplaced,
         "masked_sibling_tois": [other["toi"] for other in siblings],
         "trend_window_days": max(TREND_WINDOW_DURATIONS * duration, MINIMUM_TREND_WINDOW_DAYS),
         "farthest_transit_timing_uncertainty_days": timing,
         "cadences_kept": int(time_btjd.size), "noise": noise,
         "depth": {"used_ppm": depth, "listed_ppm": listed_depth, "light_curve_ppm": shown_depth,
-                  "light_curve_error_ppm": shown_error},
+                  "light_curve_error_ppm": shown_error, "least_for_a_host_ppm": least_depth},
     }, indent=1, allow_nan=False, default=str) + "\n", encoding="utf-8")
     _log_step("detrend-noise-fold", started)
     measured = {}
-    depth_sigma = _positive(row, "pl_trandeperr1") if depth == listed_depth else shown_error
     duration_sigma = _positive(row, "pl_trandurherr1")
     if depth_sigma is not None:
         measured["depth_sigma_ppm"] = depth_sigma
@@ -667,14 +814,19 @@ def run_one(row, rows, curves, directory, *, draws, random_seed, cache_dir, prep
             retained_request.get("aperture_inputs"), list):
         try:
             scene_tpfs = {int(item["sector"]): item["path"] for item in retained_request["aperture_inputs"]}
+            if set(scene_tpfs) != set(observed):
+                # The scene itself then refuses the changed sectors and asks for a new folder.
+                scene_tpfs = None
         except (KeyError, TypeError, ValueError):
             scene_tpfs = None
     started = time.monotonic()
-    print(f"TOI {row['toi']}: acquiring the stellar scene from public archives; this can take a few minutes",
+    print(f"{_label(row)}: acquiring the stellar scene from public archives; this can take a few minutes",
           file=sys.stderr, flush=True)
     star = target.from_tic(int(row["tid"]), observed, output_dir=scene_directory, depth_ppm=depth,
                            cache_dir=cache_dir, sector_weights=weights, exptime_days=exposure,
                            bin_integration_days=widths.tolist(), random_seed=random_seed,
+                           folding={"odd_even_apart": True, "sector_weights": bin_weights,
+                                    "host_depth_ppm": least_depth},
                            duration_days=duration, aperture_tpfs=scene_tpfs,
                            event={"period_days": period, "epoch_btjd": epoch, "duration_days": duration,
                                   "keep": lambda time: _outside_transits(time, siblings, exposure)}, **measured)
@@ -682,25 +834,24 @@ def run_one(row, rows, curves, directory, *, draws, random_seed, cache_dir, prep
     release_host_memory(collect=True)
     if prepare_only:
         return star
-    with limit_host_batch_memory():
-        try:
-            # Per version: a checkpoint resumes only under the code that wrote it, so an upgrade starts its own.
-            star.calc_probs(folded_time, folded_flux, folded_sigma, period, exptime=exposure, N=draws,
-                            escalation_checkpoint_directory=str(directory / f"escalation-{__version__}"))
-        except TrexEvidenceUnavailableError:
-            # An unconverged evidence is a deferral with its diagnosis in failure.json,
-            # not a probability; only a recorded numerical failure stops the run.
-            if star.failure_record is None or star.failure_record["operational_diagnosis"]["status"] == "failed":
-                raise
-        finally:
-            if star.trex_result is not None or star.failure_record is not None:
-                _publish_result(star, directory)
-            release_host_memory(collect=True)
+    try:
+        # Per version: a checkpoint resumes only under the code that wrote it, so an upgrade starts its own.
+        star.calc_probs(folded_time, folded_flux, folded_sigma, period, exptime=exposure, N=draws,
+                        escalation_checkpoint_directory=str(directory / f"escalation-{__version__}"))
+    except TrexEvidenceUnavailableError:
+        # An unconverged evidence is a deferral with its diagnosis in failure.json,
+        # not a probability; only a recorded numerical failure stops the run.
+        if star.failure_record is None or star.failure_record["operational_diagnosis"]["status"] == "failed":
+            raise
+    finally:
+        if star.trex_result is not None or star.failure_record is not None:
+            _publish_result(star, directory)
+        release_host_memory(collect=True)
     return star
 
 
 def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed=None, cache_dir=None,
-            prepare_only=False):
+            prepare_only=False, signal=None):
     """Run every TOI of TIC ``tic_id`` (or only ``toi``, e.g. "181.01") into ``output_dir``.
 
     Returns ``{toi: target}``; each target carries ``FPP``, ``NFPP`` and
@@ -709,9 +860,19 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
     defaults to ``output_dir / "cache"``. A rerun into ``output_dir`` reuses
     its retained TOI table, light curves and scene; ``prepare_only`` stops
     before the probabilities.
+
+    ``signal`` runs a signal of your own instead: a mapping with ``period_days``,
+    ``epoch_btjd`` (one mid-transit time, BJD - 2457000), ``duration_hours`` and
+    ``depth_ppm``, and optionally ``period_error_days`` and ``epoch_error_days``,
+    which leave out sectors where the transit time is no longer known. Its key
+    and folder are ``candidate``.
     """
     if isinstance(tic_id, bool) or not isinstance(tic_id, (int, np.integer)) or tic_id <= 0:
         raise ValueError("tic_id must be a positive integer; pass the star's TIC number as the first argument")
+    if signal is not None and toi is not None:
+        raise ValueError("give either toi or signal, not both")
+    own = None if signal is None else _signal_row(tic_id, signal)
+    not_run = {}
     configure_host_allocator()
     output = Path(output_dir)
     started = time.monotonic()
@@ -733,10 +894,10 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
             )
     else:
         rows, query = toi_rows(int(tic_id))
-    if not rows:
+    if not rows and own is None:
         raise LookupError(
             f"TIC {tic_id} has no TOI in the NASA Exoplanet Archive TOI table; "
-            "check the TIC number or choose a star with a TOI"
+            "check the TIC number, or give your own signal's period, epoch, duration and depth"
         )
     if not table.is_file():
         output.mkdir(parents=True, exist_ok=True)
@@ -744,11 +905,17 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
     _log_step("toi-table", started)
     for row in rows:
         row["query"] = query
-    if toi is None:
+    if own is not None:
+        # A listed TOI without an epoch or duration cannot be removed from the light curve.
+        unmasked = [row for row in rows if not (_positive(row, "pl_tranmid") and _positive(row, "pl_trandurh"))]
+        if unmasked:
+            print(f"warning: {', '.join(map(_label, unmasked))}: the archive lists no epoch or duration, so its "
+                  "transits stay in the light curve", file=sys.stderr, flush=True)
+        rows = [row for row in rows if row not in unmasked] + [own]
+        chosen = [own]
+    elif toi is None:
         chosen = [row for row in rows if _positive(row, "pl_orbper") is not None]
-        for row in rows:
-            if row not in chosen:
-                host_logger(__name__).warning("TOI %s has no published period and is not run", row["toi"])
+        not_run = {_label(row): "the archive lists no period" for row in rows if row not in chosen}
     else:
         chosen = [row for row in rows if str(row["toi"]) == str(toi)]
     available = "[" + ", ".join(str(row["toi"]) for row in rows) + "]"
@@ -765,32 +932,34 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
     for row in chosen:
         _runnable_ephemeris(row)
         if not prepare_only:
-            _refuse_symlink_result(output / f"TOI-{row['toi']}" / "result")
+            _refuse_symlink_result(output / _folder(row) / "result")
     if draws == PRODUCTION_DRAWS and not prepare_only and _cpu_only():
         print(CPU_PRODUCTION_WARNING, file=sys.stderr, flush=True)
     started = time.monotonic()
-    print(f"TOI {', '.join(str(row['toi']) for row in chosen)}: downloading SPOC 2-minute light curves and "
+    print(f"{', '.join(_label(row) for row in chosen)}: downloading SPOC 2-minute light curves and "
           "pixel files from MAST", file=sys.stderr, flush=True)
     curves, tpfs = spoc_products(int(tic_id), output / "lightcurves", download_tpfs=_needs_tpfs(chosen, output))
     _log_step("light-curves", started)
     release_host_memory(collect=True)
-    usable, messages = [], []
+    usable = []
     for row in chosen:
-        kept, unplaced = _placed_sectors(row, curves)
-        if kept:
-            usable.append(row)
+        placed = _placed_sectors(row, rows, curves)
+        if placed[1]:
+            usable.append((row, placed))
         else:
-            messages.append(_unplaced_message(row, unplaced))
+            not_run[_label(row)] = _unplaced_message(row, placed[2])
     if not usable:
-        raise LookupError("; ".join(messages))
-    for message in messages:
-        print(f"warning: {message}; it is not run", file=sys.stderr, flush=True)
+        raise LookupError("; ".join(not_run.values()))
+    if not_run:
+        (output / NOT_RUN_FILE).write_text(json.dumps(not_run, indent=1) + "\n", encoding="utf-8")
+    else:
+        (output / NOT_RUN_FILE).unlink(missing_ok=True)
     chosen = usable
     cache = Path(cache_dir) if cache_dir is not None else output / "cache"
-    return {str(row["toi"]): run_one(row, rows, curves, output / f"TOI-{row['toi']}", draws=draws,
+    return {str(row["toi"]): run_one(row, rows, placed, output / _folder(row), draws=draws,
                                      random_seed=random_seed, cache_dir=cache, prepare_only=prepare_only,
                                      aperture_tpfs=tpfs)
-            for row in chosen}
+            for row, placed in chosen}
 
 
 def main(arguments=None):
@@ -805,25 +974,45 @@ def main(arguments=None):
     parser.add_argument("--seed", type=int, help="Random seed recorded with the result.")
     parser.add_argument("--prepare", action="store_true",
                         help="Acquire the light curves and scene only; a later run computes the probabilities.")
+    own = parser.add_argument_group("a signal without a TOI number (the first four together)")
+    own.add_argument("--period", type=float, dest="period_days", help="Orbital period [days].")
+    own.add_argument("--epoch", type=float, dest="epoch_btjd", help="One mid-transit time [BJD - 2457000].")
+    own.add_argument("--duration", type=float, dest="duration_hours", help="Transit duration [hours].")
+    own.add_argument("--depth", type=float, dest="depth_ppm", help="Transit depth [ppm].")
+    own.add_argument("--period-error", type=float, dest="period_error_days", help="1-sigma period error [days].")
+    own.add_argument("--epoch-error", type=float, dest="epoch_error_days", help="1-sigma epoch error [days].")
     options = parser.parse_args(arguments)
+    names = ("period_days", "epoch_btjd", "duration_hours", "depth_ppm", "period_error_days", "epoch_error_days")
+    signal = {name: getattr(options, name) for name in names if getattr(options, name) is not None}
+    if signal and None in (options.period_days, options.epoch_btjd, options.duration_hours, options.depth_ppm):
+        parser.error("your own signal needs --period, --epoch, --duration and --depth together")
     try:
         stars = run_toi(options.tic_id, options.directory, toi=options.toi, draws=options.draws,
-                        random_seed=options.seed, prepare_only=options.prepare)
+                        random_seed=options.seed, prepare_only=options.prepare, signal=signal or None)
     except KeyboardInterrupt:
         print("interrupted; retained files are kept; rerun the same command to resume",
               file=sys.stderr, flush=True)
         return 130
     exit_code = 0
     for name, star in stars.items():
+        label, folder = _label({"toi": name}), options.directory / _folder({"toi": name})
         if options.prepare:
-            print(f"TOI {name}: prepared in {options.directory}/TOI-{name}", flush=True)
+            print(f"{label}: prepared in {folder}", flush=True)
         elif star.trex_result is None:
             exit_code = 3
-            print(f"TOI {name}: deferred; see {options.directory}/TOI-{name}/result/failure.json", flush=True)
+            print(f"{label}: deferred; see {folder}/result/failure.json", flush=True)
         else:
             if star.trex_result.status != "ok":
                 exit_code = 3
-            print(f"TOI {name}: status={star.trex_result.status} FPP={star.FPP} NFPP={star.NFPP}", flush=True)
+            print(f"{label}: status={star.trex_result.status} FPP={star.FPP} NFPP={star.NFPP}", flush=True)
+            for item in star.trex_result.diagnostics:
+                if item.name == "unsampled-support" and item.status == "warn":
+                    print(f"{label}: {item.message}", flush=True)
+    if not options.prepare and (options.directory / NOT_RUN_FILE).is_file():
+        not_run = json.loads((options.directory / NOT_RUN_FILE).read_text(encoding="utf-8"))
+        exit_code = 3
+        for label, reason in not_run.items():
+            print(f"{label}: not run; {reason}", flush=True)
     return exit_code
 
 

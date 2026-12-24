@@ -390,5 +390,9 @@ def test_band_surface_brightness_ratio_matches_a_direct_response_integral():
     expected = _direct_tess_photon_flux(4000.0) / _direct_tess_photon_flux(6000.0)
     assert trex_passband.tess_surface_brightness_ratio(4000.0, 6000.0) == pytest.approx(expected, rel=1e-4)
     assert trex_passband.tess_surface_brightness_ratio(5000.0, 5000.0) == 1.0
+    # A companion below 2000 K is faint in the band, not dark.
+    for cool in (600.0, 1500.0):
+        expected = _direct_tess_photon_flux(cool) / _direct_tess_photon_flux(5000.0)
+        assert trex_passband.tess_surface_brightness_ratio(cool, 5000.0) == pytest.approx(expected, rel=1e-4)
     with pytest.raises(ValueError):
-        trex_passband.tess_surface_brightness_ratio(1500.0, 5000.0)
+        trex_passband.tess_surface_brightness_ratio(400.0, 5000.0)

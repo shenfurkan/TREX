@@ -44,8 +44,16 @@ engine.
 
 `calc_probs` takes only the time series and the period directly. `sector_weights`,
 `depth_ppm` and `bin_integration_days` are fixed at `bind_scene`, and `exptime`
-must repeat the bound exposure; the low-level `run_trex_vetting` takes all of
-them explicitly.
+defaults to the bound exposure and must equal it when given; the low-level
+`run_trex_vetting` takes all of them explicitly.
+
+State how the curve was folded with `folding={"odd_even_apart": True}` in
+`bind_scene` when odd and even transits are apart (a fold on twice the period, or
+unfolded times), and `False` when they lie on top of each other. Production
+runs require this declaration when the observations span at most one period
+and their time domain is otherwise unknown. Reduced-draw diagnostics retain
+the legacy assumption of stacked events in that case. Native baseline and
+native shared-epoch observations keep the events separate.
 
 ### Time
 
@@ -60,8 +68,8 @@ phase = ((time_btjd - epoch_btjd + 0.5 * period_days) % (2 * period_days)) - 0.5
 A curve folded on one period also works. It stacks odd and even transits, so
 TREX compares each binary of twice the period with the average of its two
 eclipses, and a pair with unequal or unevenly spaced eclipses can keep FPP
-higher than the data allow. TREX tells the two apart by the time span: more
-than one period means the transits are separate.
+higher than the data allow. A span longer than the period rules out a fold on
+that period.
 
 TREX does not test that the array is folded, centred, sorted, unique or limited
 to a transit window, and it applies no outlier rejection: every point you pass
@@ -102,12 +110,14 @@ The Gaussian normalization term is omitted. In host coordinates the omitted
 this reduced form is invariant under the per-host rescaling used by the
 neighbour scenarios. It is not invariant under a change of the supplied `σ`:
 multiplying every `σ` by a constant `c` divides every log-likelihood by `c²`
-and therefore moves the normalized probabilities. The value is part of the
+and therefore moves the normalized probabilities. (With a fitted baseline the
+determinant and normalization terms are kept, and this simple scaling does not hold.) The value is part of the
 model, not a cosmetic choice, and there is no per-scenario noise fit.
 
 ### Depth and duration
 
-`depth_ppm` is a measured input that TREX does not derive. It is used to
+`depth_ppm` is a measured input that `bind_scene` and `trex.run` take from you; only
+`trex.toi` measures it itself. It is used to
 
 - decide which resolved neighbours could host the observed dip at all,
 - centre the occultor-radius proposal window,
@@ -338,8 +348,9 @@ duplicates at construction; `bind_scene` refuses an empty or duplicated sector
 list, because the weights could not be matched to it unambiguously. A
 joint-observation scene is the exception: its `datasets` carry the observation
 identities, so `sectors` may be empty and `tic_id` may be `None` with an exact
-`target_identity`. A scene without `feh_dex` is constructible but every
-calculation refuses:
+`target_identity`. A scene without `feh_dex` is constructible, but every
+calculation refuses it unless the target distribution carries `initial_feh_dex`
+(neighbours then still need a composition of their own):
 
 ```text
 scene.feh_dex is required to evaluate every false-positive scenario
@@ -484,7 +495,8 @@ Rules:
   source when an explicit `stellar_light` model is bound.
 - `eclipse_host_eligible` (boolean, default `true`). `false` keeps the source's
   aperture dilution but offers it no eclipse-host scenarios. Use it for an
-  extended (non-stellar) source.
+  extended (non-stellar) source, and say why in `eclipse_host_ineligible_reason`; the
+  result repeats the reason.
 - `stellar_parameter_distribution` is an optional characterized-host
   distribution, validated by `trex.evidence.host_measure.HostMeasure`.
 - If `stellar_relations_calibration_status` is present it must be exactly

@@ -347,7 +347,7 @@ def _simulate_tp_jax(
         exposure, ecc_value, argp, nsamples, t0_days=cast_geometry(0.0),
         compute_dtype=compute_dtype)
     host = jnp.where(companion_is_host, companion, 1.0 - companion)
-    return jnp.where(companion > 0.0, host * flux + (1.0 - host), flux)
+    return jnp.where(jnp.logical_or(companion > 0.0, companion_is_host), host * flux + (1.0 - host), flux)
 
 
 def _simulate_eb_jax(

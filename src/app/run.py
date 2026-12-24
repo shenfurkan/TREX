@@ -322,7 +322,7 @@ def main(arguments=None):
         if binding["estimator"] == "blackjax":
             policy = _native_kernel_policy_identity()
             if policy:
-                binding["blackjax_policy"] = list(policy)
+                binding["blackjax_policy"] = _handoff_json(policy)
         proposal = _selected_importance_proposal()
         if proposal != "kernel-mixture":
             binding["importance_proposal"] = proposal
@@ -466,6 +466,9 @@ def main(arguments=None):
         print(f"status={result.status}; no complete FPP/NFPP pair was reported; see {output}", flush=True)
         return EXIT_DEFERRED
     print(f"status={result.status} FPP={bound.FPP} NFPP={bound.NFPP}; see {output}", flush=True)
+    for item in getattr(result, "diagnostics", ()):
+        if item.name == "unsampled-support" and item.status == "warn":
+            print(item.message, flush=True)
     return EXIT_COMPLETED
 
 

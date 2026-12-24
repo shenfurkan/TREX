@@ -63,6 +63,7 @@ def _run_capturing_evidences(monkeypatch, scene, **overrides):
 
     def capture(**kwargs):
         captured.update(kwargs)
+        kwargs["ess_out"].update(dict.fromkeys(range(15), 1e4))
         return np.full(15, -10.0), "ok"
 
     monkeypatch.setattr(trex, "calc_target_evidences", capture)
@@ -77,6 +78,7 @@ def _run_capturing_evidences(monkeypatch, scene, **overrides):
         depth_ppm=1000.0,
         exptime_days=0.001,
         sector_weights={1: 1.0},
+        folding={"odd_even_apart": False},
         ldc_provenance=provenance,
         **overrides,
     )

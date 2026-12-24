@@ -139,6 +139,26 @@ works for prepared inputs with `python -m trex.doctor` followed by
 CPU, 1,000,000 draws per scenario take hours; run on a machine with an NVIDIA
 GPU (`pip install trex`), or use --prepare here and compute on a GPU later."
 
+### Can I test a candidate that has no TOI number?
+
+Yes, if the star has a SPOC 2-minute light curve. Give its period, one mid-transit time
+(BJD - 2457000), duration and depth, and the errors of the first two:
+
+```bash
+python -m trex.toi 123456789 my-candidate --period 4.21713 --period-error 0.00012 \
+    --epoch 1683.352 --epoch-error 0.002 --duration 2.9 --depth 850
+```
+
+In Python, pass `signal=dict(period_days=..., period_error_days=..., epoch_btjd=..., epoch_error_days=..., duration_hours=...,
+depth_ppm=...)` to
+`run_toi`. The result is under `candidate/`. The star's known TOIs are removed from the
+light curve first; a signal whose transits are mostly those of a known TOI is refused, with
+that TOI's number. With `--period-error` and `--epoch-error` TREX
+leaves out sectors whose transits the period error can shift by more than a tenth of a transit
+against the best-placed sector. Without them it folds every sector and prints a warning: a slightly wrong
+period can then make a planet look like a false positive. Without
+2-minute data, follow the [tutorial](tutorial.md) with your own light curve.
+
 ### Which sectors and data does the one call use?
 
 `python -m trex.toi` reads the NASA Exoplanet Archive TOI table rows for the

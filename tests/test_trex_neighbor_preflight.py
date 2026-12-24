@@ -78,9 +78,12 @@ def test_admitted_scene_preserves_draws_slots_and_limb_darkening_provenance(tmp_
     """Caller equivalence, not an independent physical-accuracy benchmark."""
     scene, inputs = synthetic_neighbor_preflight_case(tmp_path, neighbor_fraction=1 / 8, characterized=True)
     state, provenance = {}, []
-    run_trex_vetting(scene, **inputs, u1=0.4, u2=0.2,
-                     escalation_state_out=state, ldc_provenance=provenance)
+    pending = run_trex_vetting(scene, **inputs, u1=0.4, u2=0.2,
+                               escalation_state_out=state, ldc_provenance=provenance)
     assert state, "the declared tiny budget must leave an escalation handoff"
+    assert pending.status == "pending-escalation"
+    assert pending.fpp is pending.nfpp is pending.probs is None
+    assert all(math.isnan(row["prob"]) for row in pending.scenario_fits)
     direct = {key: value for key, value in inputs.items() if key not in {"sector_weights", "escalation_checkpoint_directory"}}
     fits, direct_provenance = {}, []
     lnz, _ = calc_target_evidences(

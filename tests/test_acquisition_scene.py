@@ -413,8 +413,8 @@ def test_colourless_neighbour_bound_reaches_characterization_and_evidence(tmp_pa
     # Equal throughputs make the nominal share 0.05; brighten only this source by 3.19.
     expected_upper = (3.19 * 0.05) / (0.95 + 3.19 * 0.05)
     evidence = {row["source_id"]: row for row in scene.neighbor_dicts_for_evidence({1: 1.0})}
-    assert evidence[NEIGHBOR2_ID]["aperture_flux_fraction"] == pytest.approx(expected_upper, rel=0.002)
-    assert evidence[NEIGHBOR2_ID]["aperture_flux_fraction_joint_95"] == pytest.approx(0.05)
+    assert evidence[NEIGHBOR2_ID]["aperture_flux_fraction_upper_95"] == pytest.approx(expected_upper, rel=0.002)
+    assert evidence[NEIGHBOR2_ID]["aperture_flux_fraction"] == pytest.approx(0.05)
     assert evidence[NEIGHBOR1_ID]["aperture_flux_fraction"] == pytest.approx(0.15)
     evaluations = scene.neighbor_parameter_evaluations[NEIGHBOR2_ID]
     assert any(item["source"] == "starhorse-edr3" and item["status"] == "accepted" for item in evaluations)

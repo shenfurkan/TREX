@@ -92,8 +92,12 @@ def _validate_fold_shift_days(fold_shift_days: float) -> float:
     return float(fold_shift_days)
 
 
-def alias_fold_shift_days(time_days, period_days: float) -> float:
+def alias_fold_shift_days(time_days, period_days: float, odd_even_apart=None) -> float:
     """Shift that averages the two halves of a ``2P`` orbit, or 0 when the times keep them apart.
+
+    ``odd_even_apart`` is what the caller knows of its own folding and decides
+    alone. Without it the span of the times decides, which reads a ``2P`` fold or
+    an unfolded curve that covers less than ``P`` as one folded at ``P``.
 
     A curve folded at ``P`` spans at most ``P`` and stacks alternate events, so a
     ``2P`` binary is compared as ``0.5 [F(t) + F(t + P)]``. A curve folded at
@@ -101,7 +105,9 @@ def alias_fold_shift_days(time_days, period_days: float) -> float:
     binary is evaluated at its own times, and unequal depths or uneven spacing
     count against it.
     """
-    return 0.0 if float(np.ptp(np.asarray(time_days, dtype=float))) > period_days else float(period_days)
+    if odd_even_apart is None:
+        odd_even_apart = float(np.ptp(np.asarray(time_days, dtype=float))) > period_days
+    return 0.0 if odd_even_apart else float(period_days)
 
 
 def _quadrature(time_values, exptime_days, nsamples, bin_integration_days,
@@ -362,7 +368,7 @@ def simulate_TP(
         angular_profile=angular_profile, exposure_response=exposure_response, prepared=prepared,
     )
 
-    if companion_fluxratio > 0.0:
+    if companion_fluxratio > 0.0 or companion_is_host:
         flux = dilute_flux(flux, companion_fluxratio, companion_is_host)
 
     return flux

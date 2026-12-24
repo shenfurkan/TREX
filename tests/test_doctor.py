@@ -32,6 +32,10 @@ def test_doctor_uses_actual_engine_admission_without_draws_or_mutation(inputs, m
     assert report["cadences"] == 80 and report["neighbors"] == 2
     assert obj.FPP is obj.NFPP is obj.failure_record is None
     assert obj.calculation_provenance == before["calculation_provenance"]
+    undeclared = {name: value for name, value in binding.items() if name != "folding"}
+    ambiguous = target.from_scene(scene, **undeclared).doctor(times, flux, sigma, period)
+    assert ambiguous["category"] == "invalid-input"
+    assert "odd_even_apart" in ambiguous["reason"]
 
 
 def test_inspect_inputs_propagates_an_unexpected_engine_defect(inputs, monkeypatch):

@@ -26,7 +26,8 @@ def _result():
             "mc_effective_sample_size": 3.0, "n_draws": 1_000_000},
     }
     result = generate_diagnostics(
-        lnZ, effective_sample_sizes={0: 5000.0, 1: 500.0, 2: 1500.0}, scenario_fits=fits,
+        lnZ, effective_sample_sizes={**dict.fromkeys(range(3, 15), 5000.0), 0: 5000.0, 1: 500.0, 2: 1500.0},
+        scenario_fits=fits,
     )
     result.supplemental_nested_evidence = {
         "EB": {"scenario": "EB", "estimator": "mc-pilot-defensive-importance",
@@ -77,6 +78,7 @@ def test_an_ensemble_substitution_reports_no_kish_ess_but_is_refined():
     result.supplemental_nested_evidence["PTP"] = {
         "scenario": "PTP", "estimator": "nested-sampling", "acceptance": "ensemble", "log_evidence": -3.0,
     }
+    result.effective_sample_sizes.pop("PTP")  # the substitution replaces the Monte Carlo entry
     rows = {row["scenario"]: row for row in scenario_evidence_refinement(result)}
     assert rows["PTP"]["refinement_status"] == "refined"
     assert rows["PTP"]["refined_effective_sample_size"] is None

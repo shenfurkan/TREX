@@ -38,7 +38,7 @@ object, but the names are the same objects.
 | `trex.run` | `trex.app.run` | `python -m trex.run`; `load_input` is the command's internal loader |
 | `trex.doctor` | `trex.app.doctor` | `python -m trex.doctor`, `inspect_inputs`, `probe_mast`, `group_failures` |
 | `trex.example` | `trex.app.example` | `python -m trex.example`; `synthetic_inputs` is the example's internal scene builder |
-| `trex.toi` | `trex.app.toi` | `python -m trex.toi`, `run_toi`: a known TESS TOI from its TIC number |
+| `trex.toi` | `trex.app.toi` | `python -m trex.toi`, `run_toi`: a known TESS TOI, or a signal of your own, from its TIC number |
 | `trex.app.aij_loader` | same | `read_aij_observation` imports AstroImageJ differential photometry |
 | `trex.app.observation_vetting` | same | `run_observation_vetting` fits scenarios jointly on native-time observations |
 | `trex.app.observation_io` | same | `export_observation_input` writes a version-2 joint observation directory |
@@ -173,6 +173,7 @@ star.bind_scene(
     duration_days=None,
     duration_sigma_days=None,
     joint_observations=None,
+    folding=None,
 )
 ```
 
@@ -182,6 +183,7 @@ per-sector aperture fractions onto the observed photometry.
 
 | Argument | Unit | Required |
 |---|---|---|
+| `folding` | — | recommended for a folded curve: `{"odd_even_apart": True}` for a fold on twice the period, see [Inputs](inputs.md) |
 | `sector_weights` | inverse variance | folded: yes, positive weights covering exactly the scene sectors; joint: `None` |
 | `depth_ppm` | ppm | yes; `0 < depth < 10⁶` |
 | `exptime_days` | days | folded: yes, positive; joint: `None` |
@@ -566,12 +568,13 @@ run_trex_vetting(
 ```
 
 The engine entry point behind `calc_probs`. It consumes a `TargetScene` and the
-observations and returns a `TrexResult`; it writes no files. `calc_probs` is the
+observations and returns a `TrexResult`. It writes no probability files; with a checkpoint
+directory it writes recovery files there. `calc_probs` is the
 higher-level wrapper that adds the compatibility attributes.
 
 | Argument | Unit | Meaning |
 |---|---|---|
-| `scene` | none | Validated `TargetScene`; `scene.feh_dex` is required |
+| `scene` | none | Validated `TargetScene`; `scene.feh_dex` is required unless the target distribution carries `initial_feh_dex` |
 | `time` | days | Phase-relative days from transit midpoint, finite 1-D |
 | `flux` | normalized flux | Same shape as `time` |
 | `sigma` | normalized flux | Scalar shared by every point or one positive value per point |
@@ -650,7 +653,8 @@ request. It returns a nine-item tuple:
 
 It rejects a non-`TargetScene` (`TypeError`), a non-positive `n_draws` or
 `nsamples`, a non-positive or non-finite period/depth/exposure, malformed
-photometry, empty `sector_weights`, a missing `scene.feh_dex`, a baseline that
+photometry, empty `sector_weights` or ones for other sectors than the scene's, a missing
+`scene.feh_dex` (unless the target distribution carries `initial_feh_dex`), a baseline that
 is not dynesty, multi-sector or on exact unbinned native times, and
 `escalation_state_in` together with `escalation_state_out`. It raises
 `TrexEvidenceUnavailableError` when a baseline/physical-light configuration is
@@ -697,7 +701,7 @@ A dataclass with these fields:
 | `jax_batch_fallbacks` | dict | Per-scenario accelerator fallbacks |
 | `input_identity` | str or `None` | Digest of evaluated inputs |
 | `period_prior_period_days` | float or `None` | Period at which the scenario prior was evaluated |
-| `period_log_priors` | dict | Per-scenario log period factor |
+| `period_log_priors` | dict | Per-scenario log period factor of a single-period run; a marginalized period run records its own in `period_marginalization` and must not be given this factor again |
 | `scenario_fits` | list | Per-scenario representative draws and availability |
 | `scene_excluded_scenarios` | list | Flux-only neighbours retained for aperture share but not admitted as eclipse hosts, with their declared status |
 | `fit_evaluation` | dict | Exposure, bin width, time domain and representative-draw origin used for replay |
@@ -748,9 +752,10 @@ Statuses are:
 | Status | Meaning |
 |---|---|
 | `ok` | Normal log-sum-exp normalization |
-| `all_neginf` | Every scenario has zero sampled evidence; `FPP = 1.0` and `NFPP = nan`. If the optional ESS map reports a sampled `-inf`, the status is `degenerate_evidence` instead |
+| `all_neginf` | Every scenario has zero sampled evidence; `FPP` and `NFPP` are `nan`, because the ratio is undefined. If the optional ESS map reports a sampled `-inf`, the status is `degenerate_evidence` instead |
 | `anomaly` | A NaN or `+inf` is present; `FPP` and `NFPP` are `nan` |
 | `degenerate_evidence` | A sampled sub-floor scenario retains more than the registered routing allowance, or zero sampled mass could flip the decision; `FPP` and `NFPP` are `nan` |
+| `prior-unsupported` | The period, fixed or marginalized, lies outside the period prior of at least one scenario; `FPP` and `NFPP` are `nan` |
 
 Raises `ValueError` when `lnZ` is not a non-empty 1-D real array or has fewer
 than 15 entries. This function performs no likelihood evaluation; it cannot
@@ -854,7 +859,7 @@ a positive integer; booleans, fractions and text are refused.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `TREX_MC_PRECISION` | `float32` | Model precision of the Monte Carlo and of its importance refinement: `float32` (orbit geometry, likelihood and evidence reductions stay float64) or the `float64` reference; any other value raises |
+| `TREX_MC_PRECISION` | `float32` | Model precision of the Monte Carlo and of its importance refinement: `float32` (the orbit solution, likelihood and evidence sums stay float64; the sky separation at each exposure node and the limb darkening are float32) or the `float64` reference; any other value raises |
 | `TREX_NESTED_ESTIMATOR` | unset | Selects the `dynesty` or `blackjax` nested estimator. Unset tries BlackJAX first on a GPU, with dynesty as the fallback, and uses dynesty on a CPU. Any other value raises `ValueError` before dispatch or completed-result reuse |
 | `TREX_BLACKJAX_PRECOND` | `eye` | Experimental BlackJAX slice directions: `eye` (fixed isotropic), `pilot` (one fixed pilot metric) or `split` (per-batch split-ensemble); any other value raises |
 | `TREX_BLACKJAX_BATCH_INIT` | `0` | `1` evaluates prior points in sequential-equivalent padded blocks; `0` keeps the sequential loop |
@@ -914,7 +919,7 @@ Exit status:
 | `1` | Execution failed, including failure-record publication |
 | `2` | Input, checkpoint or output refused before a result existed |
 | `3` | Calculation ran but required evidence stayed unresolved; no FPP/NFPP is reported as success |
-| `75` | Escalation paused at a retained checkpoint; the command created no output; rerun the same command |
+| `75` | Escalation paused at a retained checkpoint; the command created no output; rerun the same command with the same inputs, draws and `TREX_MC_PRECISION` |
 
 See [Prepared runs](prepared-runs.md) for both input formats and resume rules.
 
@@ -961,23 +966,28 @@ Runs every TOI of the star (or only `--toi`) from its TIC number:
 NASA Exoplanet Archive TOI ephemeris, duration and depth with their published
 uncertainties; every SPOC 2-minute PDCSAP sector, its slow trend divided out
 (Savitzky-Golay, window max(3 T14, 1 d), every TOI transit and this TOI's
-half-phase window masked); the other TOIs' transits removed;
+half-phase window masked); the other TOIs' transits removed (a TOI without a period loses only its
+listed transit, and beside your own signal a TOI without an epoch or duration stays in; both are warned about);
 `calibrate_trex_noise` on the native cadences; whole-orbit phase bins;
 `target.from_tic`; `calc_probs` at `--draws` (default 1,000,000). TOIs without
-a published period are not run. A sector whose catalogue mid-transit uncertainty
-exceeds half of T14 is left out and named in `inputs.json`
-(`unplaced_sector_timing_uncertainty_days`); a TOI with no sector left is refused with
-that reason instead of a probability. Between 0.1 and 0.5 T14 a warning is logged,
-since the fold then smears ingress and egress. A rerun into the same directory reuses
+a published period are not run; `not_run.json` names every listed TOI without a result and why. When the catalogue mid-transit
+uncertainty exceeds a tenth of T14 in a sector, the transit is looked for in the light curve within 3 sigma,
+best-placed sector first; each sector where it is seen at 7.1 sigma corrects the period and epoch for the next
+(`event_shift_days_by_sector` in `inputs.json`). A sector whose transit is neither placed nor seen is left out
+and named there (`unplaced_sector_timing_uncertainty_days`); a TOI with no sector left, or a light curve without
+the listed transit, is refused with that reason instead of a probability. A rerun into the same directory reuses
 its retained TOI table (`toi_table.json`), light curves and scene without a new
 archive query. `--prepare`
 stops before `calc_probs`, so a host without a GPU can acquire everything and a
 GPU host can compute the probabilities later from the same directory. In Python,
-`run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False)`
-returns `{toi: target}`. A deferred TOI keeps its target with `failure_record`
+`run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False, signal=None)`
+returns `{toi: target}`. `signal` runs a signal of your own instead of a listed TOI: a mapping with
+`period_days`, `epoch_btjd`, `duration_hours` and `depth_ppm`, and optionally `period_error_days` and
+`epoch_error_days` (on the command line `--period`, `--epoch`, `--duration`, `--depth`, `--period-error`,
+`--epoch-error`); its key and folder are `candidate`. A deferred TOI keeps its target with `failure_record`
 set and `result/failure.json` written; a numerical failure raises. The command
-exits `0` when every TOI has a result with status `ok`, `3` when one was deferred
-or has another status, `1` on a failure and `130` when interrupted.
+exits `0` when every requested TOI has a result with status `ok`, `3` when one was deferred,
+was not run or has another status, `1` on a failure and `130` when interrupted.
 
 All four commands also accept the logging wrapper's `--log-dir DIR` or
 `--no-log-file` option; these control per-process logs, not the calculation.

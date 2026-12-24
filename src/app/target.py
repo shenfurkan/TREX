@@ -166,12 +166,37 @@ def _verify_artifacts(artifacts):
 
 
 
+def _checked_folding(folding, weights, depth_ppm):
+    """The folding facts of ``bind_scene``, or ``None``; a wrong one would misplace hosts or dilution."""
+    if folding is None:
+        return None
+    unknown = set(folding) - {"odd_even_apart", "sector_weights", "host_depth_ppm"}
+    if unknown:
+        raise ValueError(f"folding has unknown fields: {sorted(unknown)}")
+    checked = dict(folding)
+    if "odd_even_apart" in checked and not isinstance(checked["odd_even_apart"], bool):
+        raise ValueError("folding odd_even_apart must be boolean")
+    if "host_depth_ppm" in checked:
+        checked["host_depth_ppm"] = _finite(checked["host_depth_ppm"], "folding host_depth_ppm")
+        if not 0 < checked["host_depth_ppm"] <= depth_ppm:
+            raise ValueError("folding host_depth_ppm must be positive and not above depth_ppm")
+    if "sector_weights" in checked:
+        points = {int(sector): np.array(value, dtype=float) for sector, value in checked["sector_weights"].items()}
+        if (set(points) != set(weights) or len({value.shape for value in points.values()}) != 1
+                or any(value.ndim != 1 or not np.isfinite(value).all() or np.any(value < 0) for value in points.values())
+                or not np.all(sum(points.values()) > 0)):
+            raise ValueError("folding sector_weights need one non-negative value per point for every sector, "
+                             "with a positive sum at every point")
+        checked["sector_weights"] = points
+    return checked
+
+
 class target:
     """TESS acquisition and conditional inference, with explicit evidence binding."""
 
     def __init__(self, ID: int, sectors: np.ndarray, search_radius: int = 10,
                  mission: str = "TESS", lightkurve_cache_dir=None, trilegal_fname=None,
-                 ra: float = None, dec: float = None, verify_ssl: bool = True):
+                 ra: float | None = None, dec: float | None = None, verify_ssl: bool = True):
         from astropy.coordinates import SkyCoord
         from astropy.wcs import WCS
 
@@ -332,7 +357,9 @@ class target:
         """
         from trex.acquisition.scene import acquire_target_scene
 
-        scene = acquire_target_scene(ID, np.asarray(sectors).tolist(), output_dir, depth_ppm=depth_ppm,
+        # Every star that may have to host the event needs its stellar parameters.
+        least_depth = (binding.get("folding") or {}).get("host_depth_ppm", depth_ppm)
+        scene = acquire_target_scene(ID, np.asarray(sectors).tolist(), output_dir, depth_ppm=least_depth,
                                      cache_dir=cache_dir, policy=policy, search_radius_arcsec=search_radius_arcsec,
                                      trilegal_population=trilegal_population,
                                      contrast_curve=contrast_curve, contrast_band=contrast_band,
@@ -345,7 +372,7 @@ class target:
     def bind_scene(self, scene, *, sector_weights, depth_ppm, exptime_days, input_artifacts=None,
                     bin_integration_days=0.0, random_seed=None, baseline=None, stellar_light=None,
                     depth_sigma_ppm=None, duration_days=None, duration_sigma_days=None,
-                    joint_observations=None):
+                    joint_observations=None, folding=None):
         """Bind calibrated inputs; never derive aperture evidence from magnitudes.
 
         ``scene`` follows Giacalone et al. (2021), AJ 161, 24,
@@ -366,6 +393,12 @@ class target:
         ``depth_sigma_ppm``, ``duration_days`` and ``duration_sigma_days`` are the
         measured transit values that centre the engine's Monte Carlo draws; leave
         them unset only when they were not measured.
+        ``folding`` states what the caller knows of its folded curve:
+        ``odd_even_apart`` (True for a fold on twice the period), ``sector_weights``
+        (each sector's inverse variance in every point, so a point carries the
+        aperture shares of the sectors it holds) and ``host_depth_ppm`` (the
+        shallowest depth the photometry allows, which decides the possible hosts;
+        ``depth_ppm`` otherwise).
         """
         self._invalidate()
         if not isinstance(scene, TargetScene):
@@ -408,6 +441,7 @@ class target:
                 measured[name] = _finite(value, name)
                 if measured[name] <= 0:
                     raise ValueError(f"{name} must be positive")
+        folding = _checked_folding(folding, weights, depth)
         if input_artifacts is None:
             scene.verify_background()  # ValueError if the file vanished or changed since construction
             input_artifacts = {str(scene.trilegal_cache): _sha256(scene.trilegal_cache)}
@@ -453,6 +487,7 @@ class target:
             **({"baseline": baseline} if baseline is not None else {}),
             **({"stellar_light": stellar_light} if stellar_light is not None else {}),
             **({"joint_observations": joint_observations} if joint_observations is not None else {}),
+            **({"folding": folding} if folding else {}),
         )
 
     def _require_scene(self, *, invalidate=True):
@@ -607,7 +642,8 @@ class target:
                 **({"baseline": binding["baseline"]} if binding.get("baseline") is not None else {}),
                 **({"stellar_light": binding["stellar_light"]} if binding.get("stellar_light") is not None else {}),
                 **({"joint_observations": binding["joint_observations"]}
-                   if binding.get("joint_observations") is not None else {}))
+                   if binding.get("joint_observations") is not None else {}),
+                folding=binding.get("folding"))
         except (ValueError, TypeError, KeyError, OSError) as error:
             # Engine admission refuses malformed or missing inputs with these;
             # an unexpected defect must stay visible instead of becoming a report.
@@ -616,10 +652,10 @@ class target:
 
     @record_target_failure
     def calc_probs(self, time: np.ndarray, flux_0: np.ndarray, flux_err_0: float, P_orb,
-                   contrast_curve_file: str = None, filt: str = "TESS", N: int = 1000000,
+                   contrast_curve_file: str | None = None, filt: str = "TESS", N: int = 1000000,
                    parallel: bool = True, drop_scenario: list = [],  # noqa: B006 - upstream API
-                   verbose: int = 1, flatpriors: bool = False, exptime: float = 0.00139,
-                   nsamples: int = 20, molusc_file: str = None,
+                   verbose: int = 1, flatpriors: bool = False, exptime: float | None = None,
+                   nsamples: int = 20, molusc_file: str | None = None,
                    escalation_checkpoint_directory=None, escalation_state_in=None,
                    escalation_state_out=None, escalation_deadline_monotonic=None,
                    resume_initial_monte_carlo: bool = False):
@@ -628,8 +664,7 @@ class target:
         ``time`` is phase-relative days from the transit midpoint; flux/error
         are normalized aperture flux and its fixed, noise-calibrated uncertainty.
         N defaults to 1,000,000 per scenario; smaller budgets are for tests only.
-        ``exptime`` must equal the bound native exposure: the legacy default is
-        not evidence of a measured cadence. ``parallel`` defaults to using every
+        ``exptime`` defaults to the bound native exposure and must equal it when given. ``parallel`` defaults to using every
         resolved core for nested-worker concurrency; the MC engine retains its
         measured device/resource policy.
         Unsupported upstream options raise rather than silently altering priors.
@@ -676,7 +711,7 @@ class target:
         if period <= 0:
             raise _at_boundary(ValueError("P_orb must be positive"), INPUT_ADMISSION)
         try:
-            exposure = None if binding.get("joint_observations") is not None and exptime is None else _finite(exptime, "exptime [days]")
+            exposure = binding["exptime_days"] if exptime is None else _finite(exptime, "exptime [days]")
         except Exception as error:
             _at_boundary(error, TARGET_BINDING)
             raise
@@ -733,6 +768,7 @@ class target:
                 sector_weights=binding["sector_weights"], n_draws=int(N), random_seed=seed,
                 nsamples=int(nsamples), ldc_provenance=provenance["limb_darkening"],
                 n_jobs=resolve_n_jobs(None) if parallel else 1, **binding["measured"],
+                folding=binding.get("folding"),
                 escalation_checkpoint_directory=escalation_checkpoint_directory,
                 escalation_state_in=escalation_state_in, escalation_state_out=escalation_state_out,
                 escalation_deadline_monotonic=escalation_deadline_monotonic,
@@ -744,6 +780,12 @@ class target:
             if escalation_state_out:
                 self._require_scene()
                 return
+            if result.status != "ok":
+                raise TrexEvidenceUnavailableError(
+                    f"TREX returned status {result.status}, not a complete FPP and NFPP",
+                    diagnostics={"status": result.status,
+                                 "period_marginalization": getattr(result, "period_marginalization", None),
+                                 "messages": [item.message for item in result.diagnostics if item.status == "fail"]})
             table = result.to_probability_dataframe()
             arrays = result.aligned_fit_arrays()
             self._require_scene()  # Do not publish results if bound inputs changed during inference.
@@ -812,7 +854,7 @@ class target:
         write_json(output / name, _json_safe(payload))
 
     def plot_fits(self, time: np.ndarray, flux_0: np.ndarray, flux_err_0: float,
-                   save: bool = False, fname: str = None):
+                   save: bool = False, fname: str | None = None):
         """Plot actual MC representative draws and residuals; never synthetic fits.
 
         Inputs must equal the likelihood's retained relative-day/normalized-flux
@@ -836,8 +878,8 @@ class target:
         return plot_representative_fits(self.trex_result, times, values, errors,
                                         save=save, fname=fname or f"TIC{self.ID}_fits")
 
-    def plot_field(self, sector: int = None, ap_pixels=None, ap_color: str = "red",
-                   save: bool = False, fname: str = None):
+    def plot_field(self, sector: int | None = None, ap_pixels=None, ap_color: str = "red",
+                   save: bool = False, fname: str | None = None):
         """Return an open field figure, or save a PDF and close it when save=True."""
         import matplotlib.pyplot as plt
 

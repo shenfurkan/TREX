@@ -40,6 +40,7 @@ import numpy as np
 from trex.foundation.constants import G, Msun, Rsun
 from trex.foundation.environment import read_environment
 from trex.models.flux_calibration import validate_flux_uncertainty
+from trex.populations.spatial_prior import neighbor_log_priors
 from trex.stellar_light.host_limb_darkening import TARGET_HOST_LDC_ROLE, LimbDarkeningNode, load_triceratops_tess_grid
 from trex.app.scene import TargetScene
 from trex.acquisition.gaia_constraints import require_neutral_release_constraints
@@ -49,8 +50,9 @@ from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.app.observation_vetting import run_observation_vetting as run_observation_vetting
 from trex.evidence.evidence_escalation import evidence_needs_escalation, residual_could_flip_decision, run_nested_escalation
 from trex.evidence.nested_evidence import NestedCheckpointPaused, _selected_nested_estimator
+from trex.evidence.mc_target import _any_orbit_fits
 from trex.evidence.marginal_likelihoods import _SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, NEIGHBOR_SCENARIO_NAMES, calc_target_evidences, resolved_neighbor_host
-from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
+from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION, PARTS_PER_MILLION
 from trex.foundation._numerics import phase_bin_widths
 from trex.evidence.monte_carlo_state import _monte_carlo_state_record as _monte_carlo_state_record, _publish_mc_ldc_provenance, _restore_importance as _restore_importance, _restore_monte_carlo_state as _restore_monte_carlo_state, _summarize_mc_ldc_events
 from trex.evidence.monte_carlo_state import InitialMonteCarloRecovery
@@ -109,6 +111,21 @@ def target_limb_darkening_node(scene: TargetScene) -> LimbDarkeningNode:
     )
 
 
+def _require_luminous_disc(u1: float, u2: float) -> None:
+    """Refuse quadratic coefficients whose disc is dark or negative anywhere.
+
+    The intensity ``1 - u1 x - u2 x^2`` with ``x = 1 - mu`` has its minimum on
+    ``[0, 1]`` at an endpoint or, for negative ``u2``, at ``x = -u1 / (2 u2)``.
+    """
+    points = [1.0]
+    if u2 < 0.0 and 0.0 < -u1 / (2.0 * u2) < 1.0:
+        points.append(-u1 / (2.0 * u2))
+    if (not (math.isfinite(u1) and math.isfinite(u2))
+            or min(1.0 - u1 * x - u2 * x * x for x in points) < 0.0
+            or 1.0 - u1 / 3.0 - u2 / 6.0 <= 0.0):
+        raise ValueError(f"limb-darkening coefficients u1={u1}, u2={u2} give a stellar disc with negative brightness")
+
+
 def _resolved_target_limb_darkening(
     scene: TargetScene,
     u1: Optional[float],
@@ -122,6 +139,7 @@ def _resolved_target_limb_darkening(
             "atmosphere lookup"
         )
     if u1 is not None:
+        _require_luminous_disc(float(u1), float(u2))
         if ldc_provenance is not None:
             ldc_provenance.append(
                 {
@@ -257,7 +275,7 @@ def prepare_vetting_inputs(
     bin_integration_days=0.0, sector_weights=None, u1=None, u2=None,
     n_draws=_TREX_DEFAULT_N_DRAWS, nsamples=_TREX_DEFAULT_NSAMPLES,
     ldc_provenance=None, escalation_state_in=None, escalation_state_out=None,
-    baseline=None, stellar_light=None, joint_observations=None,
+    baseline=None, stellar_light=None, joint_observations=None, folding=None, native_shared_epoch=False,
 ):
     """The engine's canonical pre-draw admission, shared by target.calc_probs and the doctor.
 
@@ -290,12 +308,26 @@ def prepare_vetting_inputs(
             domain = "non-negative" if zero_allowed else "positive"
             raise ValueError(f"{name} must be finite and {domain}")
     time, flux, sigma = admitted_photometry(time, flux, sigma)
+    if folding is not None and "odd_even_apart" in folding and not isinstance(folding["odd_even_apart"], bool):
+        raise ValueError("folding odd_even_apart must be boolean")
+    parity = (folding or {}).get("odd_even_apart")
+    if native_shared_epoch or baseline is not None:
+        if parity is False:
+            raise ValueError("native observations cannot have stacked odd and even transits")
+    elif (joint_observations is None and n_draws >= TREX_PRODUCTION_N_DRAWS
+          and parity is None and np.ptp(time) <= period_days):
+        raise ValueError("the observations span at most one period; specify folding.odd_even_apart "
+                         "as true for separate transits or false for a curve folded on one period")
     bin_integration_days = phase_bin_widths(bin_integration_days, time.size)
     if not sector_weights and joint_observations is None:
         raise ValueError(
             "observed per-sector inverse-variance weights are required to apply "
             "the calibrated aperture scene"
         )
+    if sector_weights and scene.sectors and set(sector_weights) != set(scene.sectors):
+        raise ValueError(f"sector weights cover sectors {sorted(sector_weights)}, the scene {sorted(scene.sectors)}")
+    if depth_ppm >= PARTS_PER_MILLION:
+        raise ValueError("depth_ppm must be below one million")
     if baseline is not None:
         if _selected_nested_estimator() != "dynesty":
             raise TrexEvidenceUnavailableError(
@@ -337,7 +369,7 @@ def prepare_vetting_inputs(
     if escalation_state_in is not None and escalation_state_out is not None:
         raise ValueError("escalation_state_in and escalation_state_out are mutually exclusive")
     if joint_observations is None:
-        nearby_stars = scene.neighbor_dicts_for_evidence(sector_weights)
+        nearby_stars = scene.neighbor_dicts_for_evidence(sector_weights, (folding or {}).get("sector_weights"))
         target_aperture_flux_fraction = scene.target_aperture_flux_fraction(sector_weights)
     else:
         nearby_stars = scene.neighbor_dicts_for_evidence()
@@ -345,27 +377,29 @@ def prepare_vetting_inputs(
             neighbor["aperture_flux_fraction"] = joint_observations.proposal_fraction(neighbor["source_id"])
         target_aperture_flux_fraction = joint_observations.proposal_fraction(scene.target_source_id)
     # Missing capable hosts must refuse before any target-family draws or replay.
+    least_depth_fraction = (folding or {}).get("host_depth_ppm", depth_ppm) * FRACTION_PER_PART_PER_MILLION
     preflight_ldc, hosts = [], []
     if ldc_provenance is not None:
         ldc_provenance[:] = [event for event in ldc_provenance if event.get("stage") != "scene-preflight"]
     try:
         for index, neighbor in enumerate(nearby_stars):
             host = resolved_neighbor_host(
-                neighbor, scene.feh_dex, index, depth_ppm * FRACTION_PER_PART_PER_MILLION,
+                neighbor, scene.feh_dex, index, least_depth_fraction,
                 ldc_provenance=preflight_ldc if ldc_provenance is not None else None,
                 **({"stellar_light": stellar_light} if stellar_light is not None else {}),
                 **({"joint_observations": joint_observations} if joint_observations is not None else {}),
             )
             hosts.append(host)
             if (scene.feh_dex is None and host is None
-                    and FRACTION_PER_PART_PER_MILLION * depth_ppm <= neighbor["aperture_flux_fraction"]):
+                    and least_depth_fraction <= neighbor["aperture_flux_fraction"]):
                 raise TrexEvidenceUnavailableError(
                     f"resolved neighbor {neighbor['source_id']} lacks source-associated composition; "
                     "the experimental target composition cannot be substituted for it")
     finally:
         if ldc_provenance is not None:
             ldc_provenance.extend({**event, "stage": "scene-preflight"} for event in preflight_ldc)
-    _require_hosted_image_position(scene, nearby_stars, hosts)
+    _require_hosted_image_position(scene, nearby_stars, [
+        host if host is not None and _any_orbit_fits(host, period_days) else None for host in hosts])
     population = scene.background_population()
     if stellar_light is not None:
         from trex.stellar_light.inputs import background_extinction
@@ -397,14 +431,20 @@ def _require_hosted_image_position(scene, nearby_stars, hosts) -> None:
     weights = {str(neighbor["source_id"]): neighbor.get("log_prior", 0.0) for neighbor in nearby_stars}
     hosted = {str(neighbor["source_id"]) for neighbor, host in zip(nearby_stars, hosts) if host is not None}
     separations = {str(neighbor["source_id"]): neighbor["separation_arcsec"] for neighbor in scene.resolved_neighbors}
+    localization = scene.localization_evidence
+    measured = (localization or {}).get("neighbor_log_likelihoods", {})
+    excluded = [source for source in separations if source not in weights and source in measured]
+    if excluded:
+        weights.update(zip(excluded, neighbor_log_priors(
+            [separations[source] for source in excluded], localization, excluded), strict=True))
     best = max(weights, key=weights.get, default=None)
     if (best is None or best in hosted or separations[best] <= TESS_PIXEL_ARCSEC
             or weights[best] - max([0.0, *(weights[source] for source in hosted)]) <= _IMAGE_DECISION_NATS):
         return
     raise TrexEvidenceUnavailableError(
         f"the difference image places the event on source {best}, {separations[best]:.1f} arcsec from the target, "
-        f"{weights[best]:.1f} nats above the target, but that star's aperture share is below the observed depth; "
-        "check the depth and the scene's aperture fractions",
+        f"{weights[best]:.1f} nats above the target, but that source was excluded as a possible host; "
+        "check its classification, aperture share and allowed orbits",
         diagnostics={"image_position": {"source_id": best, "separation_arcsec": float(separations[best]),
                                         "log_likelihood_over_target": float(weights[best])}})
 
@@ -436,8 +476,9 @@ def _excluded_scene_scenario_records(scene, nearby_stars) -> list:
                 for offset in range(N_NEIGHBOR_SCENARIOS)
             ],
             "status": "host-ineligible",
-            "reason": neighbor.get("stellar_parameter_unavailable_reason")
-            or "the scene keeps this source for its aperture flux share but does not admit it as an eclipse host",
+            "reason": neighbor.get("eclipse_host_ineligible_reason")
+            or neighbor.get("stellar_parameter_unavailable_reason")
+            or "the scene excludes this source as an eclipse host and states no reason",
         })
     return records
 
@@ -475,6 +516,7 @@ def run_trex_vetting(
     joint_observations=None,
     release_constraints=None,
     period_posterior=None,
+    folding=None,
 ) -> TrexResult:
     """Run a complete TREX false-positive probability calculation.
 
@@ -532,6 +574,8 @@ def run_trex_vetting(
         release_constraints: Source-scoped Gaia records. None, unavailable
             evidence, non-detections and unmatched periods are neutral. A
             matched detection refuses until its likelihood model is approved.
+        folding: What the caller knows of its folded curve, as in
+            ``target.bind_scene``.
         period_posterior: Optional complete
             :class:`trex.evidence.period_posterior.PeriodMeasure`.  When
             supplied, every scenario and resolved host is evaluated at every
@@ -564,11 +608,19 @@ def run_trex_vetting(
         if escalation_deadline_monotonic is not None:
             escalation_deadline_monotonic = real_scalar(
                 escalation_deadline_monotonic, "escalation_deadline_monotonic")
+        native_shared_epoch = False
+        if period_posterior is not None:
+            from trex.evidence.period_posterior import PeriodMeasure, photometry_identity
+
+            if not isinstance(period_posterior, PeriodMeasure):
+                period_posterior = PeriodMeasure.from_mapping(period_posterior)
+            native_shared_epoch = period_posterior.observations["scenario_photometry_domain"] == "native-shared-epoch"
         prepared = prepare_vetting_inputs(
             scene, time, flux, sigma, period_days, depth_ppm, exptime_days,
             bin_integration_days, sector_weights, u1, u2, n_draws, nsamples,
             ldc_provenance, escalation_state_in, escalation_state_out, baseline, stellar_light,
-            **({"joint_observations": joint_observations} if joint_observations is not None else {}))
+            **({"joint_observations": joint_observations} if joint_observations is not None else {}),
+            folding=folding, native_shared_epoch=native_shared_epoch)
         explicit_seed = random_seed is not None
         if resume_initial_monte_carlo and (not explicit_seed or escalation_state_in is not None):
             raise ValueError("initial MC resume requires the original explicit seed and no escalation handoff")
@@ -581,10 +633,6 @@ def run_trex_vetting(
     excluded_scene_scenarios = _excluded_scene_scenario_records(scene, nearby_stars)
     if period_posterior is not None:
         try:
-            from trex.evidence.period_posterior import PeriodMeasure, photometry_identity
-
-            if not isinstance(period_posterior, PeriodMeasure):
-                period_posterior = PeriodMeasure.from_mapping(period_posterior)
             if float(period_posterior.reference_period_days) != float(period_days):
                 raise ValueError(
                     "period_days must equal the period measure's reference period; "
@@ -625,6 +673,12 @@ def run_trex_vetting(
         eligible = np.asarray(distribution["mass_solar"], dtype=float) > MOE2017_Q_BREAK_LOW
         row = int(np.argmax(np.where(eligible, distribution["weights"], 0.0)))
         mass, radius, teff = (float(distribution[name][row]) for name in ("mass_solar", "radius_solar", "teff_k"))
+    folded = dict(folding or {})
+    if "sector_weights" in folded:
+        folded["target_shares"] = scene._point_aperture_shares(
+            scene.target_aperture_flux_fractions, folded.pop("sector_weights"))
+    if baseline is not None or native_shared_epoch:
+        folded["odd_even_apart"] = True
     evidence_inputs = dict(
         time=time,
         flux=flux,
@@ -653,6 +707,7 @@ def run_trex_vetting(
         **({"stellar_light": stellar_light} if stellar_light is not None else {}),
         **({"joint_observations": joint_observations} if joint_observations is not None else {}),
         **({"target_distribution": scene.target_distribution} if scene.target_distribution is not None else {}),
+        **({"folded": folded} if folded else {}),
     )
     # The model precision is fixed per process and changes every likelihood, so a
     # checkpoint from the other precision is never resumed.
@@ -1143,6 +1198,13 @@ def run_trex_vetting(
         return value
 
     if deferred_escalation:
+        result.status = "pending-escalation"
+        result.fpp = result.nfpp = result.probs = None
+        result.sampling_uncertainty = {"status": "unavailable", "reason": result.status}
+        result.diagnostics = [TrexDiagnostic(
+            name="escalation", status="info", message="Resume the retained scenario evidence before normalization.")]
+        for entry in result.scenario_fits:
+            entry["prob"] = float("nan")
         return _finished(result)
     if period_outcome is not None:
         if reference_row is not None:

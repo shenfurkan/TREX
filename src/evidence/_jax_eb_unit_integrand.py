@@ -25,6 +25,7 @@ import numpy as np
 
 from trex.accelerators import _jax_models as models
 from trex.accelerators import _jax_orbits
+from trex.models.orbital_mechanics import transit_cosine_limit
 from trex.stellar import stellar_relations as stellar
 from trex.stellar_light import passband as bandpass
 from trex.foundation import physical_constants as physical
@@ -212,8 +213,7 @@ class FixedHostEclipsingPairUnitIntegrand:
 
     def _band_low(self, radius_ratio, ecc, argp, axis):
         jnp = models.jnp
-        factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-        return 1.0 - jnp.minimum(jnp.maximum((1.0 + radius_ratio) / (factor * axis), 0.0), 1.0)
+        return 1.0 - jnp.minimum(transit_cosine_limit(radius_ratio, ecc, argp, axis, jnp), 1.0)
 
     def prior_transform(self, unit_point):
         jnp = models.jnp
@@ -338,8 +338,7 @@ class FixedHostEclipsingPairUnitIntegrand:
             axis = self._axis(q)
             band = 1.0 - self._band_low(k, ecc, argp, axis)
             impact = jnp.abs(axis * jnp.cos(jnp.radians(inc)))
-            factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-            support = (band > 0.0) & (impact * factor <= 1.0 + k) & (axis * (1.0 - ecc) >= 1.0 + k)
+            support = (band > 0.0) & (impact <= axis * transit_cosine_limit(k, ecc, argp, axis, jnp)) & (axis * (1.0 - ecc) >= 1.0 + k)
             # G21 §2.4.4: disjoint q slots, preserving the full-prior branch mass.
             support &= (q >= self.q_twin) if self.use_2xP else (q < self.q_twin)
             if self.photon_light is None:
@@ -516,8 +515,7 @@ class FixedHostEclipsingPairUnitIntegrand:
             axis = self._axis(q)
             band = 1.0 - self._band_low(k, ecc, argp, axis)
             impact = jnp.abs(axis * jnp.cos(jnp.radians(inc)))
-            factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-            support = (band > 0.0) & (impact * factor <= 1.0 + k) & (axis * (1.0 - ecc) >= 1.0 + k)
+            support = (band > 0.0) & (impact <= axis * transit_cosine_limit(k, ecc, argp, axis, jnp)) & (axis * (1.0 - ecc) >= 1.0 + k)
             support &= (q >= self.q_twin) if self.use_2xP else (q < self.q_twin)
             if self.photon_light is None:
                 support &= self.in_band_table(teff)

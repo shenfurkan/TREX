@@ -26,7 +26,7 @@ from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _photomet
 from trex.foundation.constants import G, Msun, Rearth, Rsun
 from trex.foundation.physical_constants import FULL_TURN_DEGREES
 from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
-from trex.models.orbital_mechanics import semi_major_axis_cgs
+from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_limit
 from trex.populations.companion_imaging import ContrastCurve
 from trex.stellar_light.host_limb_darkening import load_triceratops_tess_grid, LDC_GRID_CLAMP_CONTRACT
 
@@ -123,8 +123,7 @@ class BackgroundPlanetUnitIntegrand:
 
     def _band_low(self, k, ecc, argp, axis):
         jnp = models.jnp
-        factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-        return 1.0 - jnp.minimum(jnp.maximum((1.0 + k) / (factor * axis), 0.0), 1.0)
+        return 1.0 - jnp.minimum(transit_cosine_limit(k, ecc, argp, axis, jnp), 1.0)
 
     def prior_transform(self, unit_point):
         jnp = models.jnp
@@ -159,8 +158,7 @@ class BackgroundPlanetUnitIntegrand:
             k = radius * Rearth / (radii[index] * Rsun)
             axis = axes[index]
             band = 1.0 - self._band_low(k, ecc, argp, axis)
-            factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-            support = ((band > 0.0) & (jnp.abs(axis * jnp.cos(jnp.radians(inc))) * factor <= 1.0 + k)
+            support = ((band > 0.0) & (jnp.abs(jnp.cos(jnp.radians(inc))) <= transit_cosine_limit(k, ecc, argp, axis, jnp))
                        & (axis * (1.0 - ecc) >= 1.0 + k))
             if self.measured_curve:
                 separations, values = self.curve

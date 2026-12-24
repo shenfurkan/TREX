@@ -519,11 +519,11 @@ def test_joint_fpp_nfpp_sampling_uncertainty_matches_repeated_seed_spread():
     """
     from trex.evidence.diagnostics import generate_diagnostics
 
-    lnZ = np.full(N_TARGET_SCENARIOS + 1, -100.0)
+    lnZ = np.full(N_TARGET_SCENARIOS + 3, -100.0)
     lnZ[SCENARIO_TP] = 0.0
     lnZ[SCENARIO_EB] = -1.0
     lnZ[N_TARGET_SCENARIOS] = -2.0  # first NTP neighbor scenario
-    errors = {index: 1.0 / math.sqrt(10_000.0) for index in range(N_TARGET_SCENARIOS + 1)}
+    errors = {index: 1.0 / math.sqrt(10_000.0) for index in range(N_TARGET_SCENARIOS + 3)}
     result = generate_diagnostics(
         lnZ, effective_sample_sizes={index: 10_000.0 for index in errors})
     record = result.sampling_uncertainty
@@ -572,11 +572,12 @@ def test_joint_sampling_uncertainty_names_a_missing_scenario_error():
     """A normalized scenario without a reported error makes the joint estimate unavailable."""
     from trex.evidence.diagnostics import generate_diagnostics
 
-    lnZ = np.full(N_TARGET_SCENARIOS + 1, -100.0)
+    lnZ = np.full(N_TARGET_SCENARIOS + 3, -100.0)
     lnZ[SCENARIO_TP] = 0.0
     lnZ[N_TARGET_SCENARIOS] = -1.0
-    result = generate_diagnostics(
-        lnZ, effective_sample_sizes={SCENARIO_TP: 10_000.0})
+    with pytest.raises(ValueError, match="lack effective sample sizes"):
+        generate_diagnostics(lnZ, effective_sample_sizes={SCENARIO_TP: 10_000.0})
+    result = generate_diagnostics(lnZ)
     record = result.sampling_uncertainty
 
     assert result.fpp is not None and result.nfpp is not None
@@ -617,7 +618,7 @@ def test_joint_sampling_uncertainty_uses_a_substituted_estimator_error():
 
 @pytest.mark.parametrize("log_odds", [-400.0, -250.0, 250.0, 400.0])
 def test_joint_sampling_standard_errors_resolve_a_rare_host(log_odds):
-    lnZ = np.full(N_TARGET_SCENARIOS + 1, -np.inf)
+    lnZ = np.full(N_TARGET_SCENARIOS + 3, -np.inf)
     lnZ[SCENARIO_TP] = 0.0
     lnZ[N_TARGET_SCENARIOS] = log_odds
     result = generate_diagnostics(
@@ -784,7 +785,8 @@ def test_a_partial_escalation_defers_instead_of_publishing_an_fpp(monkeypatch, t
             "attempted_scenarios": ["TP", "EB"],
             "escalated": [0],
             "lnZ": lnZ,
-            "remaining_ess": {1: 1.0},  # EB stays unresolved
+            # EB stays unresolved; the real stage returns every scenario it did not replace.
+            "remaining_ess": {index: size for index, size in call_kwargs["ess"].items() if index != 0},
             "records": {"TP": {"scenario": "TP", "estimator": "nested-sampling",
                                "log_evidence": -10.2}},
             "unmet_reason": "EB: nested integration returned no completed run",

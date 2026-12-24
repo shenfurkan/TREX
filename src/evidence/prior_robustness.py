@@ -322,6 +322,9 @@ def prior_robustness(result) -> Dict[str, Any]:
     masks = _group_masks(count)
     planet_mask = _fpp_planet_mask(count)
     evidence_errors = _evidence_errors(result, count)
+    if (getattr(result, "sampling_uncertainty", None) or {}).get("reason") == "shared-period-draws":
+        # The periods share their draws, so per-scenario sample sizes give no error for their sum.
+        evidence_errors = np.full(count, np.nan)
     listed = [(family, _population_factors(family, position))
               for position, family in enumerate(PRIOR_FAMILIES)
               if family["group"] in masks]

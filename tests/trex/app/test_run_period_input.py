@@ -185,6 +185,8 @@ def test_prepared_period_measure_matches_real_fixed_period_integrals(tmp_path):
     masses = np.array([1 / 4, 3 / 4])
     fixed = {key: value for key, value in delta.items() if key not in {"period_measure", "photometry_domain"}}
     fixed["version"] = 2
+    # The measure's photometry is unfolded; a fixed-period input has to say so itself.
+    fixed["binding"] = {**fixed["binding"], "folding": {"odd_even_apart": True}}
     mixture = {
         **delta, "period_measure": {
             **delta["period_measure"], "periods_days": [period, other_period], "log_weights": np.log(masses).tolist(),

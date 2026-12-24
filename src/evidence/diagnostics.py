@@ -278,8 +278,9 @@ def _scenario_log_evidence_errors(
 ) -> np.ndarray:
     """Per-scenario 1σ log-evidence error [nats], or NaN where none was reported.
 
-    An unsubstituted scenario's error is ``1/sqrt(ESS)``, the Monte Carlo
-    standard error the escalation policy already uses. A substituted scenario
+    An unsubstituted scenario's error is ``1/sqrt(ESS)``, close to the Monte
+    Carlo standard error when few of the draws carry the weight and above it
+    otherwise. A substituted scenario
     takes its estimator's own reported error; its retained Monte Carlo ESS no
     longer describes the final evidence, so an absent reported error stays NaN
     instead of falling back to the replaced estimate.
@@ -376,6 +377,58 @@ def _fpp_nfpp_sampling_uncertainty(lnZ: np.ndarray, probs: np.ndarray, errors: n
     }
 
 
+# One-sided 95% limit on the count behind zero hits is -ln(0.05); each of the two proposal
+# windows sends half of the draws over the whole prior, so a supported region of
+# prior probability p is hit with probability at least p / 4 per draw.
+_ZERO_HIT_SUPPORT_COUNT: float = 4.0 * -math.log(0.05)
+
+
+def _unsampled_support(lnZ, scenario_fits, period_days) -> Optional[Dict[str, Any]]:
+    """FPP and NFPP ranges when scenarios without a single hit hold as much as the draws allow.
+
+    Every sampled orbit of such a scenario overlapped the star, or its host was
+    left out because an orbit fits outside it with a tiny known probability. Its
+    evidence is at most the prior probability of the missed support times the
+    likelihood of the best model any scenario found. ``None`` without such scenarios.
+    """
+    fits = scenario_fits or {}
+    peaks = [record["representative_draw"]["max_lnL"] for record in fits.values()
+             if (record.get("representative_draw") or {}).get("max_lnL") is not None]
+    values = np.array(lnZ, dtype=float)
+    if period_days is not None:
+        values = values + scenario_period_log_priors(period_days, values.size)
+    support = {}
+    for index, record in fits.items():
+        if not np.isneginf(lnZ[index]):
+            continue
+        if record.get("status") == "no-finite-likelihood-draws" and record.get("n_draws"):
+            support[index] = min(1.0, _ZERO_HIT_SUPPORT_COUNT / record["n_draws"])
+        elif record.get("support_probability"):
+            support[index] = float(record["support_probability"])
+    if not support or not peaks or not np.isfinite(values).any():
+        return None
+    priors = np.zeros(values.size) if period_days is None else scenario_period_log_priors(period_days, values.size)
+    limits = {index: max(peaks) + math.log(probability) + priors[index] for index, probability in support.items()}
+    scale = max(float(np.max(values)), *limits.values())
+    weights = np.exp(values - scale)
+    total = float(weights.sum())
+
+    def bounds(member):
+        inside = float(sum(weights[index] for index in range(values.size) if member(index)))
+        more, less = (sum(math.exp(limit - scale) for index, limit in limits.items() if member(index) is wanted)
+                      for wanted in (True, False))
+        low = inside / (total + less) if total + less > 0.0 else 0.0
+        return [low, (inside + more) / (total + more) if total + more > 0.0 else 1.0]
+
+    planets = (SCENARIO_TP, SCENARIO_PTP, SCENARIO_DTP)
+    return {
+        "scenarios": {_SCENARIO_NAMES.get(index, f"N{index}"): support[index] for index in sorted(support)},
+        "fpp_range": bounds(lambda index: index not in planets),
+        "nfpp_range": bounds(lambda index: index >= N_TARGET_SCENARIOS),
+        "method": "95% limit on the missed prior support times the best likelihood found",
+    }
+
+
 def generate_diagnostics(
     lnZ: np.ndarray,
     verbose: bool = False,
@@ -426,7 +479,7 @@ def generate_diagnostics(
         else None
     )
     fpp, nfpp, probs, norm_status = compute_fpp_nfpp(
-        lnZ, effective_sample_sizes, period_days=period_days
+        lnZ, effective_sample_sizes, period_days=period_days, nested_provenance=nested_provenance
     )
     unavailable = [
         str(record.get("diagnostic_key", _SCENARIO_NAMES.get(index, f"N{index}")))
@@ -644,6 +697,23 @@ def generate_diagnostics(
                     threshold=MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY,
                 ))
 
+    unsampled = _unsampled_support(lnZ, scenario_fits, period_days) if norm_status == "ok" else None
+    if unsampled is not None:
+        result.sampling_uncertainty["unsampled_support"] = unsampled
+        fpp_low, fpp_high = unsampled["fpp_range"]
+        nfpp_low, nfpp_high = unsampled["nfpp_range"]
+        change = max(fpp_high - fpp_low, nfpp_high - nfpp_low)
+        diags.append(TrexDiagnostic(
+            name="unsampled-support",
+            status="info" if change <= MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY else "warn",
+            message=(
+                "No draw of {0} gave a possible orbit. With the most weight they could still hold, "
+                "FPP lies in [{1:.3g}, {2:.3g}] and NFPP in [{3:.3g}, {4:.3g}].".format(
+                    ", ".join(unsampled["scenarios"]), fpp_low, fpp_high, nfpp_low, nfpp_high)
+            ),
+            value=change, threshold=MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY,
+        ))
+
     if importance_provenance:
         diags.append(TrexDiagnostic(
             name="mc-pilot-importance-substitution", status="info",
@@ -748,7 +818,7 @@ PLANET_SCENARIO_NAMES = ("TP", "PTP", "DTP")
 
 
 def residual_could_change_decision(
-    scenarios: Mapping[str, float], residual, repeats, factor: float = None, *, unbounded_residual=()
+    scenarios: Mapping[str, float], residual, repeats, factor: float | None = None, *, unbounded_residual=()
 ) -> bool:
     """Whether residual sub-floor scenarios could flip the joint C1-and-C2 decision.
 

@@ -388,6 +388,10 @@ def _restore_monte_carlo_state(
                 lnZ.size, int(expected_scenarios)
             )
         )
+    unrecorded = [index for index in range(lnZ.size) if index not in ess and (
+        np.isfinite(lnZ[index]) or scenario_fits.get(index, {}).get("status") == "no-finite-likelihood-draws")]
+    if unrecorded:
+        raise ValueError(f"escalation state has evaluated scenarios without an effective sample size: {unrecorded}")
     if not math.isfinite(monte_carlo_seconds) or monte_carlo_seconds < 0.0:
         raise ValueError(
             "escalation state Monte Carlo wall time must be finite and non-negative"

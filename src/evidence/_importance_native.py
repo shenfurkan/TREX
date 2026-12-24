@@ -24,7 +24,7 @@ def native_importance_session(*, accelerated, leased):
 
     with accelerator_execution_scope(models._usable_jax_devices()) as devices:
         if not devices:
-            raise RuntimeError("no accelerator lease was admitted for MC-pilot importance")
+            raise RuntimeError("no accelerator is available for MC-pilot importance")
         with ThreadPoolExecutor(max_workers=len(devices)) as executor:
             token = _ESTIMATION_EXECUTOR.set(executor)
             try:
@@ -40,7 +40,7 @@ def native_importance_evaluator(*, accelerated):
     pilots = {}
 
     def evaluate_accelerator(evaluator, subset):
-        """Keep device leases and float64 parity while requiring accelerator execution."""
+        """Run on the shared accelerators, each first compared with the processor on a pilot of the same points."""
         from trex.runtime.accelerator_pool import accelerator_execution_scope, record_accelerator_event
 
         points = evaluator.points
@@ -50,7 +50,7 @@ def native_importance_evaluator(*, accelerated):
                 return np.empty(0, dtype=float)
             with accelerator_execution_scope(models._usable_jax_devices()) as devices:
                 if not devices:
-                    raise RuntimeError("no accelerator lease was admitted for MC-pilot importance")
+                    raise RuntimeError("no accelerator is available for MC-pilot importance")
                 unmeasured = [device for device in devices if device not in pilots]
                 if unmeasured:
                     count = min(len(evaluator.points), models.DEVICE_PILOT_DRAWS, evaluator.block)
@@ -66,7 +66,7 @@ def native_importance_evaluator(*, accelerated):
                                                  **{key: value for key, value in pilots[device].items() if key != "device"})
                 admitted = tuple(device for device in devices if pilots[device]["parity"]["passed"])
                 if not admitted:
-                    raise RuntimeError("no accelerator passed MC-pilot importance float64 parity")
+                    raise RuntimeError("no accelerator reproduced the processor values for MC-pilot importance")
                 result = models._run_jax_chunks(
                     len(evaluator.points), len(evaluator.reference.time), evaluator.reference.nsamples,
                     evaluator, 1, chunk_plan={device: len(evaluator.points) for device in admitted},
@@ -82,11 +82,9 @@ def native_importance_evaluator(*, accelerated):
             evaluator.points = points
 
     def evaluate_native_batch(batch, subset=None, *, leased=True):
-        """Ordered native evaluation: leased accelerator, bare native, or batched CPU kernel."""
+        """Evaluate in point order: on the shared accelerators, or directly on this process's own device."""
         if accelerated and leased:
             return evaluate_accelerator(batch, slice(None) if subset is None else subset)
-        if accelerated:
-            return batch.evaluate() if subset is None else batch.evaluate(subset=subset)
         return batch.evaluate() if subset is None else batch.evaluate(subset=subset)
 
     return evaluate_native_batch, pilots

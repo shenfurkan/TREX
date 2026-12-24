@@ -117,6 +117,33 @@ def _solve_kepler(mean: np.ndarray, ecc: float) -> np.ndarray:
     raise FloatingPointError("Kepler equation did not converge in float64")
 
 
+def transit_cosine_limit(radius_ratio, ecc, argp_deg, a_rs, xp=np):
+    """Largest ``|cos i|`` at which a detached occultor touches the disc in front of it.
+
+    On an inclined eccentric orbit the closest approach falls off conjunction, so
+    ``(1 + k) / (a (1 - e^2) / (1 + e sin w))`` misses grazing orbits. With ``u`` the
+    tangent of the orbital angle from conjunction and ``p = a (1 - e^2)``, contact at
+    ``u`` needs ``cos^2 i = ((1 + k) / p)^2 (sqrt(1 + u^2) + e sin w - e cos w u)^2 - u^2``;
+    this maximizes it over ``u``. Conjunction is ``u = 0``, where the two agree. The
+    result is not capped at one and means nothing for overlapping bodies. ``xp`` is
+    the array module, so NumPy and JAX callers share the one relation.
+    """
+    argp = xp.radians(argp_deg)
+    along, toward = ecc * xp.cos(argp), ecc * xp.sin(argp)
+    # Detached bodies have a scale below one; the cap only keeps overlapping ones finite.
+    scale = xp.minimum(((1.0 + radius_ratio) / (a_rs * (1.0 - ecc ** 2))) ** 2, 1.0)
+    u = 0.0 * scale
+    # Newton steps: the error of the maximum is quadratic in that of u.
+    for _ in range(5):
+        root = xp.sqrt(1.0 + u * u)
+        level, slope = root + toward - along * u, u / root - along
+        curvature = 1.0 - scale * (slope * slope + level / root ** 3)
+        u = xp.clip(u + (scale * level * slope - u) / xp.maximum(curvature, 1e-3), -10.0, 10.0)
+    level = xp.sqrt(1.0 + u * u) + toward - along * u
+    # Conjunction itself always bounds the limit from below.
+    return xp.sqrt(xp.maximum(scale * level * level - u * u, scale * (1.0 + toward) ** 2))
+
+
 def kepler_sky_geometry(
     time_days: np.ndarray, period_days: float, a_rs: float, inc_deg: float,
     ecc: float = 0.0, argp_deg: float = 90.0, t0_days: float = 0.0,

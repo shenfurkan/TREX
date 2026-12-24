@@ -49,7 +49,8 @@ star.bind_scene(scene, *, sector_weights, depth_ppm, exptime_days,
                 input_artifacts=None, bin_integration_days=0.0,
                 random_seed=None, baseline=None, stellar_light=None,
                 depth_sigma_ppm=None, duration_days=None,
-                duration_sigma_days=None, joint_observations=None)
+                duration_sigma_days=None, joint_observations=None,
+                folding=None)
 ```
 
 `scene` must be a validated `TargetScene`; another object raises
@@ -132,7 +133,7 @@ scenario input, not a source attribution or a claim.
 | `Teff_K` | float, kelvin | yes | finite and positive |
 | `Tmag` | float, TESS magnitude | yes | finite |
 | `plx_mas` | float, milliarcseconds | yes | finite and positive |
-| `feh_dex` | float, dex | no | finite; `None` is allowed by the constructor but every calculation refuses; when supplied, `metallicity_provenance` is required and its `value_dex` must equal this value |
+| `feh_dex` | float, dex | no | finite; `None` is allowed by the constructor, but every calculation refuses it unless the target distribution carries `initial_feh_dex`; when supplied, `metallicity_provenance` is required and its `value_dex` must equal this value |
 | `metallicity_provenance` | mapping | with `feh_dex` | a caller-supplied record or an admitted catalogue record; see below |
 | `sectors` | list of integers | folded: yes; joint: may be empty | positive integers; a JSON list, not a tuple or array; duplicates are refused when binding |
 
@@ -214,10 +215,11 @@ cross-check the limit against the curve's coverage.
 | `stellar_atmosphere` | mapping | no | `source` non-empty; `teff_k` positive; `mh_dex` finite; `av_mag` finite and non-negative; extra keys are dropped |
 | `stellar_parameter_distribution` | mapping | no | an advanced characterized-host distribution validated by `trex.evidence.host_measure.HostMeasure` against the target metallicity; `trex.populations.background.trilegal_host_measure` builds one from the retained TRILEGAL field conditioned on the source's catalogue TESS magnitude and 1σ error |
 | `eclipse_host_eligible` | boolean | no | default `true`; `false` keeps the source's aperture dilution but offers no eclipse-host scenarios (extended, non-stellar sources) |
+| `eclipse_host_ineligible_reason` | string | required for an excluded host | Give the measured reason or catalogue classification. The result repeats it. |
 
 The joint scene fraction is always `aperture_flux_fractions`. When
 `aperture_flux_fractions_upper_95` is supplied, the host scenarios use that
-source-specific upper share. The limitation explains whether it is a
+source-specific upper share only when the joint share cannot supply the depth. The limitation explains whether it is a
 statistical limit or something else, such as the
 [colour-domain bound from TIC acquisition](from-tic.md#4-aperture-flux-shares).
 The overcount check uses the joint values, not the upper shares.

@@ -96,7 +96,9 @@ def _local_kernel_shapes(whitened, multiplicities):
     # The isotropic part keeps a kernel proper when its neighbours lie on a line or a plane.
     spread = np.trace(scatter, axis1=1, axis2=2)[:, None, None] / ndim * np.eye(ndim)
     ridge = controls._IMPORTANCE_KERNEL_ISOTROPY
-    return np.linalg.cholesky(controls._IMPORTANCE_KERNEL_SCALE ** 2 * ((1.0 - ridge) * scatter + ridge * spread))
+    shapes = controls._IMPORTANCE_KERNEL_SCALE * np.linalg.cholesky((1.0 - ridge) * scatter + ridge * spread)
+    shapes[::2] *= controls._IMPORTANCE_WIDE_KERNEL_SCALE / controls._IMPORTANCE_KERNEL_SCALE
+    return shapes
 
 
 def _kernel_mixture(samples, weights, rng, *, regularize=False):
@@ -349,8 +351,18 @@ def _probit_log_density(mixture, points):
     return log_q
 
 
-def _draw_proposal(proposal, samples, weights, rng, n_draws, ndim):
-    """Fit the selected defensive family and draw it; the default calls are unchanged."""
+def _draw_proposal(proposal, samples, weights, rng, n_draws, ndim, prior_coordinates=()):
+    """Fit the selected defensive family and draw it; the default calls are unchanged.
+
+    ``prior_coordinates`` are drawn from the prior, where their density is one. The kernels learn only
+    the others: a coordinate the light curve hardly feels narrows by chance and hides part of the solution.
+    """
+    if prior_coordinates:
+        learned = [i for i in range(ndim) if i not in prior_coordinates]
+        mixture, part, inside = _draw_proposal(proposal, samples[:, learned], weights, rng, n_draws, len(learned))
+        draws = rng.random((n_draws, ndim))
+        draws[:, learned] = part
+        return {**mixture, "learned": learned}, draws, inside
     if proposal == _PROPOSAL_PROBIT_GAUSSIAN:
         mixture = _probit_mixture(samples, weights, regularize=True)
         return mixture, *_probit_draws(mixture, rng, n_draws, ndim)
@@ -360,6 +372,8 @@ def _draw_proposal(proposal, samples, weights, rng, n_draws, ndim):
 
 def _proposal_log_density(proposal, mixture, points):
     """Log density of the selected defensive family at points inside the cube."""
+    if "learned" in mixture:
+        points = points[:, mixture["learned"]]
     if proposal == _PROPOSAL_PROBIT_GAUSSIAN:
         return _probit_log_density(mixture, points)
     return _mixture_log_density(mixture, points)
@@ -370,14 +384,19 @@ def _confirm_heaviest(log_l, log_q, evaluate, tolerance):
 
     A few accelerator evaluations in hundreds return values their inputs do not reproduce. One value that
     is too high carries the whole estimate, so the heaviest draws are repeated until none of them changes.
-    A value that is too low loses one draw in a million and needs no search.
+    A value that is too low loses one draw in a million and needs no search. A draw that changed is
+    evaluated again on the next pass even when its new value removes it from the heaviest ones.
     """
     corrected = []
     for _ in range(_CONFIRMATION_PASSES):
-        index = np.sort(np.argsort(log_l - log_q, kind="stable")[-_CONFIRMED_DRAWS:])
-        index = index[np.isfinite(log_l[index])]
-        again = evaluate(index)
-        wrong = ~(np.abs(again - log_l[index]) <= tolerance)
+        index = np.argsort(log_l - log_q, kind="stable")[-_CONFIRMED_DRAWS:]
+        index = np.union1d(index[np.isfinite(log_l[index])], [i for i, _, _ in corrected]).astype(int)
+        again = np.asarray(evaluate(index), dtype=float)
+        invalid = np.isnan(again) | np.isposinf(again)
+        if again.shape != index.shape or invalid.any():
+            raise NumericalLikelihoodError("a repeated likelihood returned NaN or +inf", int(invalid.sum()) or 1)
+        with np.errstate(invalid="ignore"):
+            wrong = ~((again == log_l[index]) | (np.abs(again - log_l[index]) <= tolerance))
         if not wrong.any():
             return log_l, corrected
         corrected += [[int(i), float(log_l[i]), float(value)] for i, value in zip(index[wrong], again[wrong])]
@@ -430,7 +449,7 @@ def _block_pipeline_metrics(execution):
 
 
 def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None, evaluation_chunk=None,
-                    proposal="kernel-mixture"):
+                    proposal="kernel-mixture", prior_coordinates=()):
     """Move the proposal onto the integrand in small tempered passes.
 
     Population Monte Carlo (Cappe et al. 2004, JCGS 13, 907) with adaptive tempering: each pass
@@ -473,7 +492,7 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
         if checkpoint is not None:
             checkpoint.retain_adaptation(samples, weights, passes, state, values)
         mixture, draws, inside = _draw_proposal(
-            proposal, samples, weights, rng, controls._IMPORTANCE_ADAPTATION_DRAWS, ndim)
+            proposal, samples, weights, rng, controls._IMPORTANCE_ADAPTATION_DRAWS, ndim, prior_coordinates)
         if values.size > inside.size:
             raise ValueError("importance adaptation checkpoint has too many evaluated likelihoods")
         log_l = np.empty(inside.size, dtype=float)
@@ -630,6 +649,7 @@ def _run_importance_sampler(
     rng = np.random.default_rng(random_seed)
     accelerated = native_integrand is not None
     native = native_integrand if accelerated else cpu_native_integrand
+    prior_coordinates = getattr(native, "prior_coordinates", ())
     runtime = _checkpoint_context.get()
     completed_values = np.empty(0, dtype=float)
     executions = []
@@ -677,6 +697,7 @@ def _run_importance_sampler(
                 samples, weights, adaptation = _adapt_proposal(
                     samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
                     proposal=proposal, evaluation_chunk=_IMPORTANCE_ADAPTATION_DRAWS if accelerated else None,
+                    prior_coordinates=prior_coordinates,
                 )
         else:
             # No native scenario callback: the identical proposal is shaped by
@@ -711,7 +732,7 @@ def _run_importance_sampler(
                         pool.join()
                     finally:
                         collect_worker_warnings(spool, workers)
-    mixture, draws, inside = _draw_proposal(proposal, samples, weights, rng, n_draws, ndim)
+    mixture, draws, inside = _draw_proposal(proposal, samples, weights, rng, n_draws, ndim, prior_coordinates)
 
     if completed_values.size > inside.size:
         raise ValueError("importance checkpoint progress is incomplete or invalid")
@@ -843,6 +864,8 @@ def _run_importance_sampler(
     invalid = np.isnan(log_l) | np.isposinf(log_l)
     if np.any(invalid):
         raise NumericalLikelihoodError("the importance-refinement likelihood returned NaN or +inf", int(invalid.sum()))
+    if not np.isfinite(log_q).all():
+        raise NumericalLikelihoodError("the proposal density is not finite", int((~np.isfinite(log_q)).sum()))
     if native is not None:
         from trex.accelerators import _jax_models as models
 

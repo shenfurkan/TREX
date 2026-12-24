@@ -18,9 +18,9 @@ from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavail
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
 from trex.foundation._numerics import _normalize_probabilities
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS
+from trex.evidence.diagnostics import RESIDUAL_UNDERESTIMATE_FACTOR
 from trex.evidence.evidence_escalation_calls import (
     _BLACKJAX_SAMPLER_NAME,
-    _BOUND_ACCEPTANCE_FRACTION,
     _DEFAULT_ESCALATION_WALL_SECONDS,
     _ENSEMBLE_RUNS,
     _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN,
@@ -146,6 +146,7 @@ def run_nested_escalation(
     joint_observations=None,
     target_distribution=None,
     unresolved_refinements: Optional[Mapping[int, float]] = None,
+    folded: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     """Re-integrate finite sub-floor scenarios with nested sampling.
 
@@ -228,7 +229,7 @@ def run_nested_escalation(
 
     # Build the per-scenario plan, resolving populations and neighbor hosts
     # with the same population functions the Monte Carlo path uses.
-    observed_depth_fraction = depth_ppm * FRACTION_PER_PART_PER_MILLION
+    observed_depth_fraction = (folded or {}).get("host_depth_ppm", depth_ppm) * FRACTION_PER_PART_PER_MILLION
     blocks = _population_blocks(
         M_s_Msun=M_s_Msun,
         R_s_Rsun=R_s_Rsun,
@@ -281,6 +282,7 @@ def run_nested_escalation(
         **({"baseline": baseline} if baseline is not None else {}),
         **({"stellar_light": stellar_light} if stellar_light is not None else {}),
         **({"joint_observations": joint_observations} if joint_observations is not None else {}),
+        **({"folded": folded} if folded else {}),
     )
     requested_estimator = _nested_estimator_requested()
     auto_gpu = (requested_estimator is None and n_live_points is None
@@ -421,9 +423,9 @@ def run_nested_escalation(
         acceptance = "single-run-below-bound"
         if _blackjax_accepts_stated_error(first):
             acceptance = "blackjax-stated-error"
-        elif single_run_probability_bound > (
-            MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY * _BOUND_ACCEPTANCE_FRACTION
-        ):
+        elif single_run_probability_bound * RESIDUAL_UNDERESTIMATE_FACTOR > MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY:
+            # One run bounds the ratio only if its own evidence is right, so it stands
+            # alone only where the registered underestimate would still not matter.
             acceptance = "ensemble"
             extra_seeds = [
                 seeds[index * _ENSEMBLE_RUNS + extra] for extra in range(1, _ENSEMBLE_RUNS)

@@ -52,14 +52,6 @@ from trex.evidence.nested_evidence import eb_scenario_nested_evidence, tp_scenar
 from trex.evidence.mc_target import resolved_neighbor_host
 
 
-# NUMERICAL_POLICY: a substituted scenario can be accepted from one nested run
-# when its estimated probability against the initially converged estimates is
-# at or below this fraction of the unconverged allowance. Omitting the other
-# failing scenarios gives a conditional normalization bound, not a certified
-# upper bound on the true evidence or its integration error. A scenario above
-# this policy threshold requires the ensemble's own standard error.
-_BOUND_ACCEPTANCE_FRACTION: float = 0.1
-
 # NUMERICAL_POLICY: registered independent-run count for a substituted scenario
 # that is not decisively below the conditional bound. This fixed ensemble size
 # does not guarantee that its standard error meets the integration bar; the
@@ -281,7 +273,9 @@ def _neighbor_plan_entry(index, neighbors, target_feh, observed_depth_fraction, 
         "index": index, "kind": "tp" if local == 0 else "eb", "use_2xP": local == 2,
         "use_flat_priors": False, "population": None, "hosted": None, "log_prior": host["log_prior"],
         "host_mass": host["M_s"], "host_radius": host["R_s"], "host_u1": host["u1"], "host_u2": host["u2"],
-        "target_feh": host["target_feh"], "aperture_flux_fraction": host["aperture_flux_fraction"],
+        "target_feh": host["target_feh"],
+        "aperture_flux_fraction": (host["aperture_flux_fraction"] if host.get("point_shares") is None
+                                   else host["point_shares"]),
         **({"source_id": str(host["source_id"])} if joint_observations is not None else {}),
         **({"host_distribution": host["stellar_parameter_distribution"]}
            if "stellar_parameter_distribution" in host else {}),
@@ -389,6 +383,7 @@ def _nested_call(
     joint_observations=None,
     estimator: Optional[str] = None,
     checkpoint_suffix: str = "nested",
+    folded: Optional[Mapping[str, Any]] = None,
 ) -> Any:
     """Run one nested scenario estimate for a planned slot.
 
@@ -461,7 +456,7 @@ def _nested_call(
             R_s_Rsun=R_s_Rsun,
             u1=u1,
             u2=u2,
-            target_aperture_flux_fraction=target_aperture_flux_fraction,
+            target_aperture_flux_fraction=(folded or {}).get("target_shares", target_aperture_flux_fraction),
         )
         if plan.get("host_distribution") is not None:
             common["host_distribution"] = plan["host_distribution"]
@@ -502,6 +497,8 @@ def _nested_call(
     # CPU allocation is operational. A restored sampler retains its proposal
     # queue/RNG; a completed result can be reused on a differently sized host.
     identity_inputs = (dict(plan), {k: v for k, v in common.items() if k != "n_jobs"}, estimator)
+    if folded and "odd_even_apart" in folded:
+        identity_inputs += (("odd-even-apart", folded["odd_even_apart"]),)
     if importance_posterior is not None or estimator == "blackjax":
         # A completed likelihood integral belongs to the kernel that evaluated it.
         identity_inputs += (_NATIVE_UNIT_LIKELIHOOD_VERSION,)
@@ -530,7 +527,8 @@ def _nested_call(
                         use_flat_priors=bool(plan["use_flat_priors"]), **common
                     )
                 else:
-                    result = eb_scenario_nested_evidence(use_2xP=plan["use_2xP"], **common)
+                    result = eb_scenario_nested_evidence(
+                        use_2xP=plan["use_2xP"], odd_even_apart=(folded or {}).get("odd_even_apart"), **common)
             if prefix is not None:
                 _save_completed(prefix.with_suffix(".result.npz"), identity, result)
         cost["status"] = "completed"

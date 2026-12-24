@@ -221,7 +221,7 @@ listed in [From TIC](from-tic.md).
 | Target mass in the bound-companion domain: 0.075–40 M☉ and a stellar mass-ratio floor below one | bound-companion families | those slots are unavailable; the engine withholds FPP |
 | Target aperture flux fraction in `(0, 1]` | all | input admission refuses |
 | Neighbour aperture flux fraction `> 0` and `>= observed depth fraction` | that neighbour's three scenarios | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
-| An orbit at the scenario's period that fits outside the host star | target-hosted scenarios and neighbours; with a mass and radius distribution only when the orbit is certain to be inside | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
+| An orbit at the scenario's period that fits outside the host star | target-hosted scenarios and neighbours; with a mass and radius distribution when at most 1e-9 of its prior leaves room for the orbit | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
 | Neighbour mass and radius, or a usable distribution on the reference-grid path, if it can host the depth | that neighbour's three scenarios | the whole run is refused at preflight (`TrexEvidenceUnavailableError`) |
 | Neighbour's own metallicity, or the target-metallicity fallback | that neighbour's three scenarios on the reference-grid path | fallback is used and recorded; this is not an unavailable scenario |
 | Neighbour's own `stellar_atmosphere` when physical stellar light is selected | that neighbour's three scenarios | input admission refuses; the target's composition is not borrowed on that path |
@@ -256,8 +256,10 @@ These outcomes are not interchangeable:
   scenario's period, even a circular orbit around the heaviest allowed pair is
   smaller than the star (a giant with a one-day signal, for example). It
   applies per scenario to the target and to its neighbours. A neighbour with a
-  mass and radius distribution is excluded only when the orbit is certain to
-  lie inside it (prior probability of the contrary below 1e-9).
+  mass and radius distribution is excluded when at most 1e-9 of its prior
+  leaves room for the orbit, counting masses a star can have (0.075 solar masses
+  and up). That small probability is recorded, and
+  `unsampled_support` states how much it could change FPP and NFPP.
 - **Zero evidence from sampling.** An evaluated scenario can return `-inf`
   because no sampled draw produced a finite weight. The status may be
   `no-finite-likelihood-draws`. That is not proof that the prior support is
@@ -362,8 +364,10 @@ P_i = exp(lnZ_i + lnπ_i - logsumexp_j(lnZ_j + lnπ_j))
 prior for that scenario. Stored evidences are prior-free with respect to the
 period factor, so the factor is applied exactly once, at normalization. A
 caller that supplies no period reproduces the prior-free arithmetic; the
-production engine always supplies the period and records the per-scenario
-factors in the result object's `period_log_priors`.
+production engine supplies the period and records the per-scenario factors in
+the result object's `period_log_priors`. A run marginalized over several
+periods applies them while summing over the periods and records them in
+`period_marginalization` instead; do not apply them again.
 
 A high probability means that, within this fixed inventory and these priors, the
 scenario explains the light curve better than the alternatives. It is not a
@@ -383,7 +387,7 @@ conditional statement about the target.
 | `PTP` and `STP` are the same geometry | `PTP` has the planet on the **target**, with a bound companion diluting it. `STP` has the planet on the **bound companion**. |
 | `NTP` is a planet, so it belongs with `TP` | `NTP` is a planet, but not on the target; it enters FPP and NFPP. |
 | `N15` is a sixteenth target scenario | `N15` is the first neighbour's `NTP` slot. Target scenarios are indices 0–14. |
-| A scenario with probability zero is impossible | Zero can come from host exclusion, no finite sampled weight, or a failed normalization. `host-excluded` is a definite physical exclusion for that neighbour and depth; zero evidence from sampling is not proof that the prior support is empty. |
+| A scenario with probability zero is impossible | Zero can come from host exclusion, no finite sampled weight, or a failed normalization. `host-excluded` means the neighbour lacks the light for the depth, or at most 1e-9 of its prior leaves room for the orbit; zero evidence from sampling is not proof that the prior support is empty. |
 | `NFPP` means "not a false positive" | It is the **nearby** false-positive probability: the neighbour-hosted part of FPP. |
 
 ## Related pages

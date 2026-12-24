@@ -25,8 +25,10 @@ result/
 
 The command-line path and its input directory are documented in
 [Prepared runs](prepared-runs.md). Inputs rejected before a calculation starts
-may leave no file at all; the Python exception carries the reason. Existing
-output directories are never overwritten. `scenarios.csv` exists only for a
+may leave no file at all; the Python exception carries the reason. `trex.run` and
+`write_outputs` never overwrite an existing output directory. `trex.toi` replaces its
+`result` folder when a rerun succeeds; a failed rerun leaves an earlier result in place
+and writes to `result-failed`. `scenarios.csv` exists only for a
 completed `ok` result; a failure, deferral or pause has no scenario table.
 
 ## Outcomes
@@ -70,7 +72,7 @@ The top-level keys are exactly:
 | `prior_robustness` | object | Single-family scenario-prior leverage on FPP and the follow-up ranking, or an explicit `status: unavailable` record |
 | `scenario_monte_carlo_evidence` | array | First-stage Monte Carlo evidence, its error, ESS and availability per scenario |
 | `scenario_evidence_refinement` | array | Whether a refinement stage replaced each Monte Carlo estimate |
-| `period_log_priors` | object | Per-scenario log period factor applied once when probabilities were formed |
+| `period_log_priors` | object | Per-scenario log period factor applied once when a single-period run formed its probabilities; a period run records its own terms in `period-marginalization.json` |
 | `unavailable_scenarios` | array | Scenarios whose required model input was absent, with reasons; a run containing one normally defers |
 | `phase_wall_seconds` | object | Measured wall time per engine phase |
 | `nested_evidence_escalation` | object or null | What the refinement router attempted |
@@ -109,6 +111,13 @@ is then described in `scenario_evidence_refinement` and
 `supplemental_nested_evidence`. The map is evidence about the realized weights,
 not a convergence certificate.
 
+When passing Monte Carlo effective sample sizes to `compute_fpp_nfpp`, supply
+an entry for every finite Monte Carlo log-evidence. An accepted nested
+substitution uses its own scenario record instead. A missing entry raises an error.
+A low-level engine call that returns an escalation handoff has status
+`pending-escalation`; FPP, NFPP and normalized probabilities are unavailable
+until the calculation resumes and finishes.
+
 ### `sampling_uncertainty`
 
 The draw-level sampling record for the normalized FPP/NFPP pair. It is not a
@@ -125,6 +134,7 @@ population or model spread, and it is not a claim calibration.
 | `scenarios_without_log_evidence_error` | Scenario keys that blocked an available estimate |
 | `fpp_standard_error`, `nfpp_standard_error` | Joint standard errors, present only when `status` is `available` |
 | `fpp_nfpp_covariance`, `fpp_nfpp_correlation` | Joint covariance and correlation; the correlation is null when either standard error is zero |
+| `unsampled_support` | Only when a scenario drew no possible orbit, or a host was excluded although a tiny part of its prior leaves room for the orbit: the ranges `fpp_range` and `nfpp_range` those scenarios could still give, and the scenarios. A wide range is also printed after the result |
 
 A missing error makes the whole estimate `unavailable`; it is not replaced by
 zero. A period-marginalized run with shared period draws reports
@@ -464,12 +474,12 @@ evidences were combined; it is not a second probability table.
 | `method` | Registered period-evidence method |
 | `measure` | The validated `PeriodMeasure` record, including its period support and provenance |
 | `status` | Marginalization status; the command writes this file for a successful (`ok`) run |
-| `reference_period_days` | Period of the phase-folded observation; one of the hypotheses |
+| `reference_period_days` | The reference hypothesis: the fold period of folded data, or a label for native-time data. Folded data accept one period only |
 | `n_draws`, `random_seed`, `same_seed_across_periods` | Draw budget and seed reused at every period |
 | `effective_sample_sizes` | Per-scenario minimum ESS over evaluated periods, a routing input, not a mixture error |
 | `per_period` | One row per hypothesis with `period_days`, `status`, prior-free `lnZ`, per-period ESS, structural-zero statuses, JAX fallbacks and limb-darkening events |
 | `marginalized_lnZ`, `marginalized_scenario_log_priors` | Marginalized per-scenario evidence and applied period-prior terms |
-| `scenarios_without_period_prior_support` | Scenarios with no G21 prior support at one or more periods; their presence makes the status `prior-unsupported` |
+| `scenarios_without_period_prior_support` | Scenarios with no G21 prior support at any supplied period; their presence makes the status `prior-unsupported` |
 | `sampling_uncertainty` | Prose stating that the supplied period masses are fixed and their uncertainty is not propagated |
 
 A `prior-unsupported` file is not an FPP/NFPP of zero. The retained
@@ -488,9 +498,9 @@ A calculation result records an outcome in `status`. Read it before reading
 |---|---|
 | `ok` | Normalization produced finite FPP and NFPP. Read the diagnostics and the scenario table; this is not a planet claim |
 | `degenerate_evidence` | A missing-input, numerical or effective-sample-size gate prevented a usable normalization. Treat the run as deferred, not as a probability of zero |
-| `all_neginf` | Every sampled scenario had zero finite weight. `FPP` may show the normalization fallback `1.0`; that is a failed computation, not a measured FPP |
+| `all_neginf` | Every sampled scenario had zero finite weight. `FPP` and `NFPP` are undefined and written as `null` |
 | `anomaly` | `NaN` or `+inf` appeared in the evidences; no FPP or NFPP is usable |
-| `prior-unsupported` | A period-marginalized run has no G21 period-prior support for at least one scenario. The retained probabilities are conditional on the supported scenarios and no FPP/NFPP is derived; the command records this as `failure.json`, not a published summary |
+| `prior-unsupported` | The period, fixed or marginalized, has no G21 prior support for at least one scenario. The retained probabilities are conditional on the supported scenarios and no FPP/NFPP is derived; the command records this as `failure.json`, not a published summary |
 
 `not-run` is the default status of an in-memory `TrexResult` before any
 calculation and is not a normal output file. "Deferred" and "paused" are
@@ -569,7 +579,7 @@ distinguish them.
 
 ### Existing outputs are protected
 
-A completed, failed or deferred output is never overwritten. A new run requires
+`trex.run` and `write_outputs` never overwrite a completed, failed or deferred output (`trex.toi` manages its own `result` folder, see the top of this page). A new run requires
 an absent output directory, or an empty directory that belongs to a resumable
 run (the checkpoint's `monte-carlo.json` exists). A non-empty directory, a
 symlink, a non-directory, or an empty directory with no resumable handoff is
@@ -630,8 +640,9 @@ the seed, budget and input identity and produces no probability. The handoff
 binding compares the input digests of `trex-input.json`,
 `arrays.npz` and `background.csv`, plus `draws`, `nsamples` and the selected
 estimator. The nested checkpoints additionally bind TREX source bytes,
-atmosphere table digests and their integration controls. A changed input or
-control is refused rather than silently reused. Do not delete the checkpoint of
+atmosphere table digests, their integration controls and the model precision. A changed
+input or control in the handoff is refused; a changed one in a scenario or period
+checkpoint makes that part start afresh. Neither is silently reused. Do not delete the checkpoint of
 a paused run unless you intend to restart refinement from the beginning.
 
 With `TREX_NESTED_ESTIMATOR` unset, an eligible scenario on a GPU is tried first

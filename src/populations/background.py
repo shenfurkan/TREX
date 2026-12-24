@@ -740,6 +740,11 @@ def select_background_population(
             simulated_area_sq_deg, "background simulated area", positive=True)
     unresolved, resolved_excluded, mask_source = _unresolved_mask(
         population, magnitudes.shape, exclusion_mask)
+    undecided = int(np.count_nonzero(~valid & unresolved))
+    if undecided:
+        # Leaving them out would call them brighter than the target and lower the star count.
+        raise ValueError(f"{undecided} simulated background stars have no magnitude in band {band_name!r}, so "
+                         "TREX cannot tell whether they are faint enough to be hidden; supply that band's magnitudes")
     selected = valid & unresolved & (magnitudes >= depth)
     if not np.any(selected):
         raise ValueError(
@@ -749,6 +754,15 @@ def select_background_population(
                 int(np.count_nonzero(~valid)), resolved_excluded,
             )
         )
+    for other in dict.fromkeys(_selection_value(dataset, "band") for dataset in tuple(datasets or ())):
+        try:
+            _, known = background_dataset_magnitudes(population, other)
+        except ValueError:
+            continue  # An absent band has its own refusal where the dilution is needed.
+        missing = int(np.count_nonzero(selected & ~np.asarray(known, dtype=bool)))
+        if missing:
+            raise ValueError(f"{missing} selected background stars have no magnitude in band {other!r}, "
+                             "so their light in that dataset is unknown, not zero")
     overlap = _near_boundary_overlap(
         mask_source=mask_source, unresolved_count=int(np.count_nonzero(selected)),
         resolved_excluded=resolved_excluded, resolved_host_count=resolved_host_count,

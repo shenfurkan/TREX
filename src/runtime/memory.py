@@ -1,4 +1,4 @@
-"""Host allocator hygiene and per-process accelerator batch memory ceiling.
+"""Host allocator hygiene.
 
 Long TREX runs free large draw arrays between scenarios.  glibc otherwise
 raises its mmap threshold to 32 MiB and retains those freed blocks in thread
@@ -11,9 +11,6 @@ from __future__ import annotations
 
 import ctypes
 import gc
-import os
-from contextlib import contextmanager
-from typing import Iterator
 
 # glibc <malloc.h> constants; malloc_trim(0) returns released top-of-arena pages.
 _M_TRIM_THRESHOLD = -1
@@ -22,8 +19,6 @@ _M_ARENA_MAX = -8
 _MMAP_THRESHOLD_BYTES = 128 * 1024
 _TRIM_THRESHOLD_BYTES = 128 * 1024
 _ARENA_MAX = 2
-_BATCH_MEMORY_ENV = "TREX_JAX_BATCH_MEMORY_BYTES"
-_HOST_BATCH_MEMORY_BYTES = 1 << 30
 
 _libc_loaded = False
 _libc = None
@@ -67,26 +62,4 @@ def release_host_memory(*, collect: bool = False) -> None:
         libc.malloc_trim(0)
 
 
-@contextmanager
-def limit_host_batch_memory(limit_bytes: int = _HOST_BATCH_MEMORY_BYTES) -> Iterator[None]:
-    """Cap the accelerator working-set budget when the caller has not chosen one.
-
-    The JAX batch scheduler still uses immutable compiler-sized blocks; only the
-    scheduler's draw chunk shrinks, which bounds host-side window buffers per
-    evaluation while preserving every draw and its executable shape.
-    """
-    previous = os.environ.get(_BATCH_MEMORY_ENV)
-    if previous is not None and previous.strip():
-        yield
-        return
-    os.environ[_BATCH_MEMORY_ENV] = str(int(limit_bytes))
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(_BATCH_MEMORY_ENV, None)
-        else:
-            os.environ[_BATCH_MEMORY_ENV] = previous
-
-
-__all__ = ["configure_host_allocator", "limit_host_batch_memory", "release_host_memory"]
+__all__ = ["configure_host_allocator", "release_host_memory"]

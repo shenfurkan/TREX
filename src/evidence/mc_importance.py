@@ -31,6 +31,7 @@ def stage_controls():
         "centres": controls._IMPORTANCE_CENTRES,
         "kernel_neighbours": controls._IMPORTANCE_KERNEL_NEIGHBOURS,
         "kernel_scale": controls._IMPORTANCE_KERNEL_SCALE,
+        "wide_kernel_scale": controls._IMPORTANCE_WIDE_KERNEL_SCALE,
         "kernel_isotropy": controls._IMPORTANCE_KERNEL_ISOTROPY,
         "defensive_fraction": controls._IMPORTANCE_DEFENSIVE_FRACTION,
         "density_chunk": controls._IMPORTANCE_DENSITY_CHUNK,
@@ -204,16 +205,38 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
         # An invalid population prior blocks refinement without changing the initial MC evidence.
         outcome["attempts"] = {escalation._scenario_name(i): {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"} for i in failures}
         return outcome
-    # Descending probability, as the nested router: stop once the rest is outside the margin
-    # and cannot gate or flip the run.
+    # Required scenarios first, each group in descending probability: stop once the rest is
+    # outside the margin and cannot gate or flip the run.
     period_days = inputs["period_days"]
     weighted = escalation._period_weighted_evidences(lnZ, period_days)
-    ordered = sorted(failures, key=lambda index: float(weighted[index]), reverse=True)
     required = set(escalation.stage_scenarios(lnZ, ess, period_days=period_days))
+    ordered = sorted(failures, key=lambda index: (index in required, float(weighted[index])), reverse=True)
     probs, _ = escalation._normalize_probabilities(weighted)
 
     def refine(index):
-        """One scenario's refinement record; it reads only the run's inputs and its own seed."""
+        """One scenario's refinement record, sampled a second time when a scenario that matters is refused.
+
+        Where the learned kernels end up is partly chance, and one more minute with a fresh seed
+        usually passes where nested sampling needs many. Every estimate stands on its own fresh draws.
+        """
+        first = sample(index, 1)
+        if first["status"] != "unresolved" or first["log_evidence"] is None:
+            return first
+        values = np.array(lnZ, dtype=float)
+        values[index] = first["log_evidence"]
+        share = escalation._normalize_probabilities(escalation._period_weighted_evidences(values, period_days))[0][index]
+        if share <= escalation.MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY:
+            return first
+        second = sample(index, 2)
+        # Two refused estimates bound the scenario by the larger one.
+        kept, other = ((second, first) if second["status"] == "accepted"
+                       or (second.get("log_evidence") or -math.inf) > first["log_evidence"] else (first, second))
+        return {**kept, "wall_seconds": first["wall_seconds"] + second["wall_seconds"],
+                "other_attempt": {key: other.get(key) for key in (
+                    "random_seed", "status", "reason", "log_evidence", "effective_sample_size", "n_likelihood_calls")}}
+
+    def sample(index, attempt):
+        """One refinement; it reads only the run's inputs and the seed of its attempt."""
         name = escalation._scenario_name(index)
         points = state["centres"].get(str(index))
         if points is None:
@@ -225,13 +248,14 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
         else:
             plan = _neighbor_plan_entry(
                 index, inputs.get("nearby_stars"), inputs["target_feh"],
-                inputs["depth_ppm"] * escalation.FRACTION_PER_PART_PER_MILLION,
+                (inputs.get("folded") or {}).get("host_depth_ppm", inputs["depth_ppm"])
+                * escalation.FRACTION_PER_PART_PER_MILLION,
                 inputs.get("stellar_light"),
                 **({"joint_observations": inputs["joint_observations"]} if inputs.get("joint_observations") is not None else {}),
             )
         if plan is None:
             return {"status": "unavailable", "reason": "scenario plan unavailable"}
-        seed = int(np.random.SeedSequence([state["seed"], index, 1]).generate_state(1, dtype=np.uint32)[0])
+        seed = int(np.random.SeedSequence([state["seed"], index, attempt]).generate_state(1, dtype=np.uint32)[0])
         plan["mc_importance_identity"] = state["identity"]
         plan["mc_importance_controls"] = stage_controls()
         plan["estimator"] = ESTIMATOR
@@ -248,6 +272,7 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
                 nsamples=inputs["nsamples"], random_seed=seed, n_jobs=n_jobs,
                 importance_posterior=[(np.asarray(points), np.full(len(points), 1.0 / len(points)))],
                 **({"baseline": inputs["baseline"]} if inputs.get("baseline") is not None else {}),
+                **({"folded": inputs["folded"]} if inputs.get("folded") else {}),
                 **({"stellar_light": inputs["stellar_light"]} if inputs.get("stellar_light") is not None else {}),
                 **({"joint_observations": inputs["joint_observations"]} if inputs.get("joint_observations") is not None else {}),
             )
@@ -279,9 +304,9 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
         record.update(status="accepted" if reason is None else "unresolved", reason=reason)
         return record
 
-    # Scenarios after the current one start early to keep the accelerators busy;
-    # records are committed in order, so the stopping rule sees what the
-    # sequential loop saw and a scenario run past the stop is discarded.
+    # Required scenarios after the current one start early to keep the accelerators
+    # busy; records are committed in order, so the stopping rule sees what the
+    # sequential loop saw.
     workers = concurrent_scenarios()
     pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
     futures = {}
@@ -295,7 +320,7 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
                 record = refine(index)
             else:
                 for ahead in ordered[position:position + workers]:
-                    if ahead not in futures:
+                    if ahead not in futures and (ahead == index or ahead in required):
                         futures[ahead] = pool.submit(contextvars.copy_context().run, refine, ahead)
                 record = futures.pop(index).result()
             name = escalation._scenario_name(index)

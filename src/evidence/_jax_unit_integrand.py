@@ -31,6 +31,7 @@ from typing import NamedTuple
 import numpy as np
 
 from trex.accelerators import _jax_models as models
+from trex.models.orbital_mechanics import transit_cosine_limit
 from trex.populations import priors
 from trex.foundation._numerics import _per_bin_two_box_quadrature, _require_positive_width, _two_box_convolution_quadrature, phase_bin_widths
 from trex.foundation.constants import Rearth, Rsun
@@ -352,11 +353,7 @@ class FixedHostPlanetUnitIntegrand:
 
     def _band_low(self, radius_ratio, ecc, argp):
         jnp = models.jnp
-        factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-        cos_inc_max = (1.0 + radius_ratio) / (factor * self.a_rs)
-        # Intersection of geometric inclination support with [0,1], exactly
-        # the scalar _transit_band_low change of variables, not clipping e.
-        return 1.0 - jnp.minimum(jnp.maximum(cos_inc_max, 0.0), 1.0)
+        return 1.0 - jnp.minimum(transit_cosine_limit(radius_ratio, ecc, argp, self.a_rs, jnp), 1.0)
 
     def prior_transform(self, unit_point):
         """Map four [0,1) quantiles to R_earth, e, omega_deg, i_deg."""
@@ -389,7 +386,9 @@ class FixedHostPlanetUnitIntegrand:
             host_fraction = self.companion_fluxratio if self.companion_is_host else 1.0 - self.companion_fluxratio
             return host_fraction * model + (1.0 - host_fraction)
 
-        return models.jax.lax.cond(self.companion_fluxratio > 0.0, diluted, lambda model: model, value)
+        return models.jax.lax.cond(
+            models.jnp.logical_or(self.companion_fluxratio > 0.0, self.companion_is_host),
+            diluted, lambda model: model, value)
 
     def _flux_model(self, radius_ratio, ecc, argp, inc):
         """Full eccentric orbit and selected disc, no host callbacks/cutoff."""
@@ -420,9 +419,8 @@ class FixedHostPlanetUnitIntegrand:
             radius, ecc, argp, inc = parameters
             radius_ratio = radius * Rearth / (self.host_radius * Rsun)
             band_factor = 1.0 - self._band_low(radius_ratio, ecc, argp)
-            eccentric_factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
             impact = jnp.abs(self.a_rs * jnp.cos(jnp.radians(inc)))
-            supported = ((band_factor > 0.0) & (impact * eccentric_factor <= 1.0 + radius_ratio)
+            supported = ((band_factor > 0.0) & (impact <= self.a_rs * transit_cosine_limit(radius_ratio, ecc, argp, self.a_rs, jnp))
                          & (self.a_rs * (1.0 - ecc) >= 1.0 + radius_ratio))
 
             def on_support(_unused):
@@ -489,9 +487,8 @@ class FixedHostPlanetUnitIntegrand:
             radius, ecc, argp, inc = parameters
             radius_ratio = radius * Rearth / (self.host_radius * Rsun)
             band_factor = 1.0 - self._band_low(radius_ratio, ecc, argp)
-            eccentric_factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
             impact = jnp.abs(self.a_rs * jnp.cos(jnp.radians(inc)))
-            supported = ((band_factor > 0.0) & (impact * eccentric_factor <= 1.0 + radius_ratio)
+            supported = ((band_factor > 0.0) & (impact <= self.a_rs * transit_cosine_limit(radius_ratio, ecc, argp, self.a_rs, jnp))
                          & (self.a_rs * (1.0 - ecc) >= 1.0 + radius_ratio))
 
             def on_support(_unused):

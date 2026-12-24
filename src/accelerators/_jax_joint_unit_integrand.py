@@ -52,6 +52,7 @@ from trex.evidence._jax_unit_integrand import (
 from trex.foundation.constants import Rearth, Rsun
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.models.flux_calibration import binary_flux_weights
+from trex.models.orbital_mechanics import transit_cosine_limit
 from trex.populations import priors
 from trex.stellar_light.native import NativeStellarLight
 
@@ -158,7 +159,7 @@ def _dilute(model, fraction, companion_is_host):
     """The scalar ``dilute_flux`` blend: the event host's own aperture share."""
     jnp = models.jnp
     host = fraction if companion_is_host else 1.0 - fraction
-    return jnp.where(fraction > 0.0, host * model + (1.0 - host), model)
+    return jnp.where(jnp.logical_or(fraction > 0.0, companion_is_host), host * model + (1.0 - host), model)
 
 
 def _aperture_prediction(intrinsic, share):
@@ -271,9 +272,8 @@ class JointPlanetUnitIntegrand(FixedHostPlanetUnitIntegrand):
             radius, ecc, argp, inc = parameters
             radius_ratio = radius * Rearth / (self.host_radius * Rsun)
             band_factor = 1.0 - self._band_low(radius_ratio, ecc, argp)
-            eccentric_factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
             impact = jnp.abs(self.a_rs * jnp.cos(jnp.radians(inc)))
-            supported = ((band_factor > 0.0) & (impact * eccentric_factor <= 1.0 + radius_ratio)
+            supported = ((band_factor > 0.0) & (impact <= self.a_rs * transit_cosine_limit(radius_ratio, ecc, argp, self.a_rs, jnp))
                          & (self.a_rs * (1.0 - ecc) >= 1.0 + radius_ratio))
 
             def on_support(_unused):
@@ -399,8 +399,7 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
             axis = self._axis(q)
             band = 1.0 - self._band_low(k, ecc, argp, axis)
             impact = jnp.abs(axis * jnp.cos(jnp.radians(inc)))
-            factor = (1.0 - ecc ** 2) / (1.0 + ecc * jnp.sin(jnp.radians(argp)))
-            support = (band > 0.0) & (impact * factor <= 1.0 + k) & (axis * (1.0 - ecc) >= 1.0 + k)
+            support = (band > 0.0) & (impact <= axis * transit_cosine_limit(k, ecc, argp, axis, jnp)) & (axis * (1.0 - ecc) >= 1.0 + k)
             # G21 Sec. 2.4.4: disjoint EB/twin q slots, preserving each branch's prior mass.
             support &= (q >= self.q_twin) if self.use_2xP else (q < self.q_twin)
 

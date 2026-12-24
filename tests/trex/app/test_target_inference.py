@@ -127,12 +127,15 @@ def test_unsupported_options_do_not_silently_change_scenario_support(completed, 
     assert obj.probs is obj.FPP is obj.NFPP is None
 
 
-def test_legacy_exposure_default_cannot_replace_measured_exposure(completed):
-    obj, _, time, flux, sigma, period = completed
-    obj = copy.deepcopy(obj)
+def test_an_omitted_exposure_is_the_measured_one_and_a_guess_is_refused(completed):
+    original, binding, time, flux, sigma, period = completed
+    obj = copy.deepcopy(original)
     with pytest.raises(ValueError, match="native exposure"):
-        obj.calc_probs(time, flux, sigma, period)
+        obj.calc_probs(time, flux, sigma, period, exptime=2.0 * binding["exptime_days"])
     assert obj.FPP is None
+    obj.calc_probs(time, flux, sigma, period, N=4096, nsamples=4)
+    assert obj.trex_result.fit_evaluation["exptime_days"] == binding["exptime_days"]
+    assert (obj.FPP, obj.NFPP) == (original.FPP, original.NFPP)
 
 
 @pytest.mark.parametrize("option", [

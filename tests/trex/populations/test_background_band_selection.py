@@ -31,14 +31,14 @@ _TRILEGAL = (
     "9.0,0.8,4.5,3.70,0.0,0.03,10.0,10.0,11.5,11.0,0\n"
     "13.0,0.7,4.6,3.65,-0.2,0.05,10.0,12.0,12.5,12.0,0\n"
     "14.0,0.6,4.7,3.60,0.1,0.07,10.0,13.0,13.5,13.0,0\n"
-    "15.0,0.5,4.8,3.55,0.2,0.09,10.0,,14.5,14.0,0\n"
+    "15.0,0.5,4.8,3.55,0.2,0.09,10.0,10.5,14.5,14.0,0\n"
     "#TRILEGAL\n"
 )
 
 
-def _population(tmp_path, target_tess_mag=None):
+def _population(tmp_path, target_tess_mag=None, body=_TRILEGAL):
     path = tmp_path / "trilegal.csv"
-    path.write_text(_TRILEGAL, encoding="utf-8")
+    path.write_text(body, encoding="utf-8")
     return load_trilegal_population(
         path, target_tess_mag, extra_bands={"J": "J", "H": "H", "Ks": "Ks"}
     )
@@ -48,21 +48,26 @@ def _fraction(delta_mag):
     return 10.0 ** (-0.4 * delta_mag) / (1.0 + 10.0 ** (-0.4 * delta_mag))
 
 
-def test_native_selection_is_hand_counted_and_excludes_unknown_cells(tmp_path):
+def test_native_selection_is_hand_counted_and_refuses_unknown_cells(tmp_path):
     population = _population(tmp_path)
     selection = select_background_population(population, band="J", depth_mag=11.5)
 
     np.testing.assert_array_equal(selection.selected_indices, [1, 2])
     assert selection.n_selected == 2
-    assert selection.n_invalid == 1  # row 3 has an absent J cell, retained but not selectable
+    assert selection.n_invalid == 0
     assert selection.band == "J" and selection.depth_mag == 11.5
     # Row 0 is brighter than TESS 12 but still a valid J-band background star;
     # it exists only because the loader was not given a TESS cut.
     assert population["tess_mag"].size == 4
-    assert select_background_population(population, band="J", depth_mag=9.5).n_selected == 3
+    assert select_background_population(population, band="J", depth_mag=9.5).n_selected == 4
     # Hand expectation: two selected stars over the retained 0.1 deg^2 field.
     expected = 2 / (0.1 * 3600.0**2) * math.pi * 10.0**2
     assert background_population_expectation(2, 0.1, 10.0) == pytest.approx(expected)
+
+    # A star without a J magnitude is neither bright nor faint: dropping it would lower the count.
+    gap = _population(tmp_path, body=_TRILEGAL.replace("10.0,10.5,14.5", "10.0,,14.5"))
+    with pytest.raises(ValueError, match="1 simulated background stars have no magnitude in band 'J'"):
+        select_background_population(gap, band="J", depth_mag=11.5)
 
 
 def test_absent_band_refuses_instead_of_falling_back_to_tess(tmp_path):

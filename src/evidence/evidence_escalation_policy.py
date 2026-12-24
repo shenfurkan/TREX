@@ -43,6 +43,11 @@ _IMPORTANCE_AGREEMENT_SIGMA: float = 3.0
 # MC-pilot stage. An ESS 1 Monte Carlo TP sat 42 nats under nested on the low-scatter control, so
 # its small probability did not mean small mass. Twice that, rounded up; not a bound.
 _STAGE_MARGIN_NATS: float = 100.0
+# With at least this ESS the Monte Carlo fell at most 24 nats under the refinement in the recorded
+# runs (up to 95 nats below ESS 1.5), and no scenario further than this margin below the best
+# evidence ended within 39 nats of it.
+_SAMPLED_STAGE_ESS: float = 3.0
+_SAMPLED_STAGE_MARGIN_NATS: float = 40.0
 
 
 def _ensemble_summary(values: List[float]) -> Tuple[float, float]:
@@ -90,7 +95,7 @@ def _mc_importance_refusal(refined: Any, log_evidence: float, mc_log_evidence: f
     ESS and error see only the mass the kernels cover, so a pilot that missed a mode passes
     both, and then sits below Monte Carlo. A sub-floor Monte Carlo estimate can also
     err low, so agreement with it does not prove coverage.
-    Its relative error is 1/sqrt(ESS) for Kish ESS.
+    Its relative error is approximated by 1/sqrt(ESS) for Kish ESS, never below the plug-in error.
     """
     if not (math.isfinite(refined.log_evidence) and math.isfinite(refined.log_evidence_error)):
         return "MC-pilot importance returned non-finite evidence or error"
@@ -303,13 +308,14 @@ def evidence_needs_escalation(
 def stage_scenarios(
     lnZ: np.ndarray, ess: Mapping[int, float], *, period_days: Optional[float] = None
 ) -> list:
-    """Sub-floor scenarios close enough to the best evidence for an ESS 1 error to matter."""
+    """Sub-floor scenarios close enough to the best evidence for their Monte Carlo error to matter."""
     values = _period_weighted_evidences(lnZ, period_days)
     unsupported = set(prior_unsupported_scenarios(period_days, len(values)))
     finite = values[np.isfinite(values)]
     failing = [index for index in _failing_indices(values, ess) if index not in unsupported]
     if finite.size == 0:
         return [index for index in failing if np.isneginf(values[index])]
-    floor = float(np.max(finite)) - _STAGE_MARGIN_NATS
+    best = float(np.max(finite))
     return [index for index in failing
-            if np.isneginf(values[index]) or values[index] >= floor]
+            if np.isneginf(values[index]) or values[index] >= best - (
+                _SAMPLED_STAGE_MARGIN_NATS if ess[index] >= _SAMPLED_STAGE_ESS else _STAGE_MARGIN_NATS)]

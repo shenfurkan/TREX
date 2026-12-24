@@ -64,7 +64,7 @@ _METRIC_FIELDS = frozenset({
     "cpu_reference_overlap", "cpu_timing_condition", "accelerator_timing_condition",
     "kernel", "pilot", "chosen", "device", "warning_module", "warning_category", "warning_location",
     "warning_summary", "count",
-    "exit_code", "command",
+    "exit_code", "command", "process_cpu_seconds", "peak_memory_bytes",
 })
 _PILOT_FIELDS = frozenset({
     "device", "draws", "seconds", "draws_per_second", "reference", "eligible", "compile_seconds", "parity",
@@ -307,8 +307,8 @@ _SAFE_EXCEPTION_REASONS = frozenset({
     "the importance-refinement likelihood returned NaN or +inf",
     "no importance draw landed on the likelihood support",
     "importance refinement needs at least one nested posterior",
-    "no accelerator lease was admitted for MC-pilot importance",
-    "no accelerator passed MC-pilot importance float64 parity",
+    "no accelerator is available for MC-pilot importance",
+    "no accelerator reproduced the processor values for MC-pilot importance",
     "planet integrand received non-finite parameters",
     "planet parameters do not match the scenario dimensions",
     "planet likelihood returned a non-finite value on supported geometry",
@@ -1582,8 +1582,20 @@ def standalone_cli(module: str) -> int:
         if not help_requested:
             log.info("TREX CLI finished", extra={"event": "trex.cli.finish", "command": command,
                                                  "exit_code": exit_code, "status": status,
-                                                 "wall_seconds": time.monotonic() - started})
+                                                 "wall_seconds": time.monotonic() - started,
+                                                 **_resource_use()})
         _shutdown_standalone()
+
+
+def _resource_use() -> Dict[str, float]:
+    """CPU time of this process and its finished workers, and this process's peak memory."""
+    try:
+        import resource
+    except ImportError:  # Windows has no such module
+        return {}
+    own, workers = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    return {"process_cpu_seconds": own.ru_utime + own.ru_stime + workers.ru_utime + workers.ru_stime,
+            "peak_memory_bytes": own.ru_maxrss * (1 if sys.platform == "darwin" else 1024)}
 
 
 def start_worker_warning_spool() -> Optional[str]:

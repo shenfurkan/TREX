@@ -111,6 +111,9 @@ def test_flux_only_neighbor_survives_scene_round_trip_without_host_scenarios(tmp
     scene, observations, lights = joint_case(tmp_path)
     payload = scene.to_dict()
     payload["resolved_neighbors"][0]["eclipse_host_eligible"] = False
+    with pytest.raises(ValueError, match="eclipse_host_ineligible_reason"):
+        TargetScene.from_dict(payload)
+    payload["resolved_neighbors"][0]["eclipse_host_ineligible_reason"] = "Synthetic extended light source"
     flux_only = TargetScene.from_dict(payload)
     result = run_observation_vetting(
         flux_only, observations, period_days=3., depth_ppm=1000., epoch_days=0.,
@@ -120,6 +123,13 @@ def test_flux_only_neighbor_survives_scene_round_trip_without_host_scenarios(tmp
     assert flux_only.resolved_neighbors[0]["source_id"] == "neighbor"
     assert len(result.scenario_fits) == len(TARGET_SCENARIO_SPECS)
     assert {record["source_id"] for record in result.scenario_fits} == {"target"}
+    payload["resolved_neighbors"][0]["separation_arcsec"] = 42.
+    payload["localization_evidence"] = {
+        "schema": "trex-difference-image-v1", "status": "available", "neighbor_log_likelihoods": {"neighbor": 9.}}
+    with pytest.raises(TrexEvidenceUnavailableError, match="places the event on source neighbor"):
+        run_observation_vetting(
+            TargetScene.from_dict(payload), observations, period_days=3., depth_ppm=1000., epoch_days=0.,
+            band_light=lights, n_draws=128, random_seed=7, n_jobs=1)
 
 
 @pytest.mark.parametrize("pause_before_first", [False, True], ids=["completed-prefix", "empty-ledger"])
