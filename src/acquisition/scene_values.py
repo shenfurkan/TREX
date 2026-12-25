@@ -559,8 +559,14 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
 
 def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_record=None,
                                 minimum_capable_fraction=None, *, missing_tic_guidance="no current TIC neighbour record",
-                                mist_loader=None, population_loader=None, minimum_photometric_rows=0.0):
+                                mist_loader=None, population_loader=None, minimum_photometric_rows=0.0,
+                                feh_prior=None):
     """Use catalog physics, then MIST or a Gaia-photometry-conditioned field.
+
+    A well-measured parallax (the MIST route's own domain) goes before SHBoost,
+    whose independent mass and log g errors admit stars the parallax excludes;
+    SHBoost is used when that route refuses. ``feh_prior`` is the MIST route's
+    Gaussian [Fe/H] prior ``(mean, sigma)`` [dex].
 
     Plain inputs only: ``mist_loader`` is a zero-argument callable returning
     ``(archive, receipt, extinction_max)`` or ``(archive, receipt,
@@ -575,7 +581,8 @@ def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_recor
     selected, unresolved_reason, evaluations = select_neighbor_properties(
         neighbor, source_id, tic_record, gaia_record, minimum_capable_fraction,
         missing_tic_guidance=missing_tic_guidance)
-    if selected is not None and selected["stellar_parameter_source"] != "unavailable":
+    resolved = selected is not None and selected["stellar_parameter_source"] != "unavailable"
+    if resolved and selected["stellar_parameter_source"] != "shboost-xp-marginals":
         if evaluations:
             selected["stellar_parameter_evaluations"] = evaluations
         return selected
@@ -586,7 +593,8 @@ def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_recor
             loaded = mist_loader()
             archive, receipt, extinction = loaded[:3]
             quality_extra = loaded[3] if len(loaded) > 3 else {}
-            distribution = mist_g_distribution(neighbor, read_mist_grid(archive), extinction)
+            distribution = mist_g_distribution(neighbor, read_mist_grid(archive), extinction,
+                                               **({"feh_prior": feh_prior} if feh_prior is not None else {}))
         except (ValueError, KeyError) as exc:
             mist_refusal = str(exc)
             evaluations.append({"source": "mist-g-parallax", "status": "refused", "reason": mist_refusal})
@@ -608,6 +616,10 @@ def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_recor
                 *evaluations, {"source": "mist-g-parallax", "status": "accepted",
                                "reason": "retained G/parallax inputs and released grid passed domain checks"}]
             return properties
+    if resolved:
+        if evaluations:
+            selected["stellar_parameter_evaluations"] = evaluations
+        return selected
     properties = selected if selected is not None else unavailable_neighbor_properties(unresolved_reason)
     if mist_refusal is not None:
         properties["stellar_parameter_unavailable_reason"] += f"; MIST: {mist_refusal}"

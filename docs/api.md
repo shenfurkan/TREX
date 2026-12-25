@@ -973,7 +973,9 @@ listed transit, and beside your own signal a TOI without an epoch or duration st
 a published period are not run; `not_run.json` names every listed TOI without a result and why. When the catalogue mid-transit
 uncertainty exceeds a tenth of T14 in a sector, the transit is looked for in the light curve within 3 sigma,
 best-placed sector first; each sector where it is seen at 7.1 sigma corrects the period and epoch for the next
-(`event_shift_days_by_sector` in `inputs.json`). A sector whose transit is neither placed nor seen is left out
+(`event_shift_days_by_sector` in `inputs.json`). A trapezoid then times each sector's transit. A common
+offset of more than 3 sigma moves the epoch; when the sectors drift apart by more than 3 sigma a straight line through
+those times replaces the ephemeris, and TREX warns when they fit no constant period. A sector whose transit is neither placed nor seen is left out
 and named there (`unplaced_sector_timing_uncertainty_days`); a TOI with no sector left, or a light curve without
 the listed transit, is refused with that reason instead of a probability. A rerun into the same directory reuses
 its retained TOI table (`toi_table.json`), light curves and scene without a new

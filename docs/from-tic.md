@@ -213,10 +213,12 @@ properties merely to complete the scene. Beyond these three, a source is
 characterised only when its largest sector aperture flux fraction reaches 0.9
 times the measured depth: a fainter source cannot produce the observed dip even
 if fully eclipsed. That supplemental stage uses StarHorse EDR3 (Bayesian
-isochrone medians with domain checks), then SHBoost marginal distributions, and
-finally a MIST v1.2 likelihood using Gaia G and its measured uncertainty.
-It requires a corrected parallax with signal-to-noise of at least 20 and
-`0 ≤ A_V(∞) < 1` mag for the field; it does not require BP to be missing.
+isochrone medians with domain checks), then a MIST v1.2 likelihood using Gaia G
+and its measured uncertainty, and finally SHBoost marginal distributions.
+The MIST route requires a corrected parallax with signal-to-noise of at least 20
+and `0 ≤ A_V(∞) < 1` mag for the field; it does not require BP to be missing. Its
+[Fe/H] prior is the neighbour's own measurement or the local-disk population of
+Casagrande et al. (2011), and is flat for a kinematically hot source.
 If the supplemental catalogue and MIST routes do not provide
 parameters, TREX can condition the retained TRILEGAL field on apparent TESS
 magnitude inferred from Gaia photometry, with its input errors. This gives a

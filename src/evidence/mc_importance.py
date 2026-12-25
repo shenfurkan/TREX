@@ -312,9 +312,11 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
     futures = {}
     try:
         for position, index in enumerate(ordered):
+            # A refused scenario is left to nested sampling; it must not send the hopeless ones after it through here.
+            waiting = {key: outcome["ess"][key] for key in ordered[position:]}
             if (index not in required
-                    and sum(float(probs[key]) for key in ordered[position:]) <= escalation.MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY
-                    and not escalation.residual_could_flip_decision(outcome["lnZ"], outcome["ess"], period_days=period_days)):
+                    and sum(float(probs[key]) for key in waiting) <= escalation.MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY
+                    and not escalation.residual_could_flip_decision(outcome["lnZ"], waiting, period_days=period_days)):
                 break
             if pool is None:
                 record = refine(index)

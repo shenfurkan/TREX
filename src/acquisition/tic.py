@@ -19,6 +19,7 @@ TIC_SERVICE = "Mast.Catalogs.Filtered.Tic"
 TIC_NEIGHBOR_METHOD = "tic-v8-mast"
 TIC_CONE_SERVICE = "Mast.Catalogs.Tic.Cone"
 TIC_TARGET_QUERY_FILE = "tic_target_query.json"
+TIC_TARGET_CONE_ARCSEC = 60.0
 
 TIC_REJECTED_DISPOSITIONS = frozenset(("SPLIT", "DUPLICATE", "ARTIFACT"))
 DUPLICATE_TIC_ROW_RULE = (
@@ -132,7 +133,31 @@ def _parsed_rows(body, record, query_path, *, single, label, check=None):
     return rows
 
 
-def fetch_tic_target(tic_id, output_dir, transport):
+def fetch_tic_target(tic_id, output_dir, transport, position=None):
+    """The TIC row of one star: by ID or, when that search does not answer, from the cone at ``position``.
+
+    MAST serves the two searches separately and either can be down alone. ``position`` is
+    ICRS (RA, Dec) in degrees; the cone's row is used only when it carries the requested ID.
+    """
+    try:
+        return _fetch_tic_by_id(tic_id, output_dir, transport)
+    except AcquisitionError as exc:
+        if position is None or not exc.retryable:
+            raise
+        host_logger(__name__).warning("MAST TIC search by ID failed; searching by position")
+        identifier, output = exact_identifier(tic_id, "TIC ID"), Path(output_dir)
+        rows, record = fetch_tic_cone(*position, TIC_TARGET_CONE_ARCSEC, output, transport)
+        matches = [row for row in rows if str(row.get("ID")) == identifier]
+        if len(matches) != 1:
+            raise AcquisitionError(f"MAST TIC cone at the target position has no single row for TIC {identifier}") from exc
+        write_json(output / "tic_target.json", {"status": "COMPLETE", "data": matches})
+        record = {**record, "response": "tic_target.json", "cone_response": record["response"],
+                  "id_search_failure": str(exc)}
+        write_json(output / TIC_TARGET_QUERY_FILE, record)
+        return matches[0], record
+
+
+def _fetch_tic_by_id(tic_id, output_dir, transport):
     """Retain the exact-ID TIC response and reject ambiguous or incomplete matches.
 
     The accepted response is ``tic_target.json`` and its record

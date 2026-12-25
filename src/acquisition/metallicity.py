@@ -408,6 +408,31 @@ def _inside_hayden_bin(ra_deg, dec_deg, parallax_mas):
             and abs(place.z.to_value(u.kpc)) < HAYDEN_MAX_HEIGHT_KPC)
 
 
+def _kinematically_hot(parallax_mas, pmra_mas_per_year, pmdec_mas_per_year):
+    """Whether measured astrometry puts the source outside the local-disk prior; False when unmeasured."""
+    from astropy import units as u
+
+    if None in (parallax_mas, pmra_mas_per_year, pmdec_mas_per_year) or not parallax_mas > 0.0:
+        return False
+    speed = u.Quantity(math.hypot(pmra_mas_per_year, pmdec_mas_per_year) / parallax_mas, u.au / u.yr)
+    return not speed.to_value(u.km / u.s) < POPULATION_TANGENTIAL_SPEED_VETO_KM_S
+
+
+def neighbor_feh_prior(neighbor, entry):
+    """Return the Gaussian [Fe/H] prior ``(mean, sigma)`` [dex] of a neighbour's isochrone fit, or ``None``.
+
+    The neighbour's own measurement when one is retained, else the local-disk
+    population of Casagrande et al. (2011). A kinematically hot source keeps
+    the grid's flat prior.
+    """
+    if entry["status"] == "measured":
+        return entry["provenance"]["value_dex"], entry["provenance"]["uncertainty_dex"]
+    if _kinematically_hot(neighbor.get("parallax_mas"), neighbor.get("pmra_mas_per_year"),
+                          neighbor.get("pmdec_mas_per_year")):
+        return None
+    return C11_MDF[:2]
+
+
 def local_population_metallicity(teff_k, logg_cgs, parallax_mas, pmra_mas_per_year, pmdec_mas_per_year,
                                  ra_deg, dec_deg):
     """Return ``(record, None)`` for the local-disk population assumption, else ``(None, reason)``.
@@ -417,8 +442,6 @@ def local_population_metallicity(teff_k, logg_cgs, parallax_mas, pmra_mas_per_ye
     spectroscopy a local [Fe/H] prior. It is a population assumption, not a
     measurement, and its record says so.
     """
-    from astropy import units as u
-
     if teff_k is None or logg_cgs is None:
         return None, "population assumption needs the host Teff and log g"
     if logg_cgs < POPULATION_MIN_LOGG_CGS:
@@ -427,10 +450,8 @@ def local_population_metallicity(teff_k, logg_cgs, parallax_mas, pmra_mas_per_ye
     if hot and not _inside_hayden_bin(ra_deg, dec_deg, parallax_mas):
         return None, ("Teff {0:.0f} K is above 6500 K and the host is not placed at 7 < R < 9 kpc, |z| < 0.5 kpc "
                       "in the Galaxy").format(teff_k)
-    if None not in (parallax_mas, pmra_mas_per_year, pmdec_mas_per_year) and parallax_mas > 0.0:
-        speed = u.Quantity(math.hypot(pmra_mas_per_year, pmdec_mas_per_year) / parallax_mas, u.au / u.yr)
-        if not speed.to_value(u.km / u.s) < POPULATION_TANGENTIAL_SPEED_VETO_KM_S:
-            return None, "tangential speed is kinematically hot; no local-disk prior applies"
+    if _kinematically_hot(parallax_mas, pmra_mas_per_year, pmdec_mas_per_year):
+        return None, "tangential speed is kinematically hot; no local-disk prior applies"
     value, sigma, uri, authors = HAYDEN_MDF if hot else C11_MDF
     return {"source": "caller-supplied", "quantity": "[Fe/H]", "value_dex": value, "uncertainty_dex": sigma,
             "uri": uri, "citation": "{0} local-disk population assumption, not a measurement of this star: "

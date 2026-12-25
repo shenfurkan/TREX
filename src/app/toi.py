@@ -42,6 +42,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
+from scipy.optimize import least_squares
 
 from trex import __version__
 from trex.acquisition.transport import DEFAULT_USER_AGENT, sleep_before_retry
@@ -82,6 +83,9 @@ MINIMUM_TREND_WINDOW_DAYS = 1.0
 TIMING_WARNING_DURATION_FRACTION = 0.1
 # The detection threshold of transit surveys (Jenkins, Caldwell & Borucki 2002, ApJ 564, 495, doi:10.1086/324143).
 TRANSIT_DETECTION_SIGMA = 7.1
+# A sector's own transit time is sought only within 0.3 T14 of a known ephemeris: a handful of independent trials,
+# not the 1e11 that threshold is set for. At 5 sigma chance gives fewer than one false time in a million.
+SECTOR_TIMING_SIGMA = 5.0
 # NUMERICAL_POLICY: out-of-transit phase-bin width in units of T14.
 BASELINE_BIN_DURATION_FRACTION = 0.25
 # The listed TOIs that gave no result and why; absent when every one was run.
@@ -484,17 +488,18 @@ def _placed_sectors(row, rows, curves):
     """The TOI with an ephemeris that fits the light curve, the sectors it places, and those it cannot.
 
     A catalogue ephemeris that places every transit to ``TIMING_WARNING_DURATION_FRACTION`` of T14, or has no
-    errors, is used as it is. Otherwise a slightly wrong period moves the event by a good part of its duration
+    errors, places every sector. Otherwise a slightly wrong period moves the event by a good part of its duration
     after hundreds of orbits, so it is looked for sector by sector, best placed first, and each one found narrows
     the period and epoch (a linear Gaussian update of the catalogue values) for the next. A sector stays out
-    when its event is neither placed nor found.
+    when its event is neither placed nor found. ``_aligned`` then removes what is left, a common offset or a drift between the sectors.
     """
     period, epoch, duration = _runnable_ephemeris(row)[:3]
     timing = {sector: _timing_uncertainty_days(row, np.asarray(curve.time.value, dtype=float), period, epoch)
               for sector, curve in curves.items()}
     limit = TIMING_WARNING_DURATION_FRACTION * duration
     if not timing or None in timing.values() or max(timing.values()) <= limit:
-        return row, dict(curves), {}, {}
+        refined, shifts = _aligned(row, row, rows, curves, {}) if curves else (row, {})
+        return refined, dict(curves), {}, shifts
     time_btjd, flux, sigma, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
     free = _outside_transits(time_btjd, [other for other in rows if other is not row], max(cadence_days.values()))
     correction = np.zeros(2)  # epoch and period [d]
@@ -520,6 +525,8 @@ def _placed_sectors(row, rows, curves):
             covariance = covariance - np.outer(gain, gain) * (spread ** 2 - error ** 2)
             shifts[int(sector)] = shift
     refined = {**row, "pl_tranmid": row["pl_tranmid"] + float(correction[0]), "pl_orbper": period + float(correction[1])}
+    if kept:
+        refined, shifts = _aligned(row, refined, rows, kept, shifts)
     return refined, kept, dropped, shifts
 
 
@@ -616,6 +623,81 @@ def _event_shift_days(time_days, flux, sigma, period, epoch, duration, predicted
     if detection[int(np.argmax(score))] < TRANSIT_DETECTION_SIGMA or error > TIMING_WARNING_DURATION_FRACTION * duration:
         return None
     return mean, error
+
+
+def _trapezoid_shift_days(offset, flux, sigma, duration):
+    """Offset of the event from zero and its error [d] by a trapezoid on a parabola, or ``None`` when it is not timed."""
+    near = np.abs(offset) <= 1.5 * duration
+    phase, root = offset[near] / duration, 1.0 / sigma[near]
+    if phase.size < 10:
+        return None
+
+    def solve(shape):
+        centre, width, ingress = shape
+        dip = np.clip((0.5 * width - np.abs(phase - centre)) / ingress, 0.0, 1.0)
+        design = np.column_stack((np.ones(phase.size), phase, phase ** 2, dip)) * root[:, None]
+        coefficients = np.linalg.lstsq(design, root * flux[near], rcond=None)[0]
+        return design, coefficients, root * flux[near] - design @ coefficients
+
+    fit = least_squares(lambda shape: solve(shape)[2], (0.0, 1.0, 0.15), bounds=((-0.3, 0.5, 0.02), (0.3, 1.5, 0.75)),
+                        x_scale=(0.05, 0.1, 0.1))
+    design, coefficients, _ = solve(fit.x)
+    curvature, normal = fit.jac.T @ fit.jac, design.T @ design
+    if (not fit.success or fit.active_mask[0] or np.linalg.matrix_rank(curvature) < 3
+            or np.linalg.matrix_rank(normal) < 4):
+        return None
+    scatter = max(1.0, math.sqrt(2.0 * fit.cost / (phase.size - 7)))
+    if -coefficients[3] < SECTOR_TIMING_SIGMA * scatter * math.sqrt(np.linalg.inv(normal)[3, 3]):
+        return None
+    error = duration * scatter * math.sqrt(np.linalg.inv(curvature)[0, 0])
+    return (duration * float(fit.x[0]), error) if error <= TIMING_WARNING_DURATION_FRACTION * duration else None
+
+
+def _aligned(listed, row, rows, curves, shifts):
+    """``row`` and ``shifts`` moved to the transit times the sectors themselves show, when these differ from ``row``.
+
+    The box search places an event to minutes, and a catalogue ephemeris can be wrong by more than its error. The
+    models hold mid-transit at the fold's zero, so a common offset skews the fitted shape, and a drift between sectors
+    smears the ingress into one that no circular orbit has. A common offset moves the epoch; a drift is replaced by
+    the straight line through the sector times, only when that line keeps every sector placed.
+    """
+    period, epoch, duration = _runnable_ephemeris(row)[:3]
+    rows = [row if other is listed else other for other in rows]
+    time_btjd, flux, sigma, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
+    free = _outside_transits(time_btjd, [other for other in rows if other is not row], max(cadence_days.values()))
+    orbits, timed = {}, {}
+    for sector in curves:
+        used = free & (sectors == sector)
+        if used.any():
+            orbits[sector] = float(np.round((np.median(time_btjd[used]) - epoch) / period))
+            offset = (time_btjd[used] - epoch + 0.5 * period) % period - 0.5 * period
+            found = _trapezoid_shift_days(offset, flux[used], sigma[used], duration)
+            if found is not None:
+                timed[sector] = found
+    if not timed:
+        return row, shifts
+    orbit = np.array([orbits[sector] for sector in timed])
+    offset, error = np.array(list(timed.values())).T
+    common = float(np.average(offset, weights=error ** -2.0))
+    if np.max(np.abs(offset - common) / error) > 3.0 and np.unique(orbit).size > 1:
+        line, covariance = np.polyfit(orbit, offset, 1, w=1.0 / error, cov="unscaled")
+        placed = np.column_stack((list(orbits.values()), np.ones(len(orbits))))
+        if np.sqrt(np.einsum("ij,jk,ik->i", placed, covariance, placed)).max() > TIMING_WARNING_DURATION_FRACTION * duration:
+            return row, shifts
+        scatter = offset - np.polyval(line, orbit)
+        if np.max(np.abs(scatter) / error) > 5.0:
+            print(f"warning: {_label(row)}: the sector transit times lie up to {np.max(np.abs(scatter)) * 1440.0:.0f} min off any "
+                  "constant period; one fold smears the transit, and a planet can look like a false positive",
+                  file=sys.stderr, flush=True)
+    elif abs(common) > 3.0 / math.sqrt(np.sum(error ** -2.0)):
+        line = (0.0, common)
+    else:
+        return row, shifts
+    listed_period, listed_epoch = _runnable_ephemeris(listed)[:2]
+    measured = {int(sector): float(epoch - listed_epoch + orbits[sector] * (period - listed_period) + timed[sector][0])
+                for sector in timed}
+    return ({**row, "pl_tranmid": row["pl_tranmid"] + float(line[1]), "pl_orbper": period + float(line[0])},
+            {**shifts, **measured})
 
 
 def _event_depths_ppm(row, catalogue, measured, error):
@@ -742,8 +824,8 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
               f"like a false positive{advice}", file=sys.stderr, flush=True)
     time_btjd, flux, sigma_native, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
     if shifts:
-        print(f"{_label(row)}: the listed ephemeris is not precise enough here; the transit was found "
-              + ", ".join(f"{24 * shift:+.2f} h from it in sector {sector}" for sector, shift in sorted(shifts.items())),
+        print(f"{_label(row)}: the transit was found "
+              + ", ".join(f"{24 * shift:+.2f} h from the listed time in sector {sector}" for sector, shift in sorted(shifts.items())),
               flush=True)
     timing = _timing_uncertainty_days(listed, time_btjd, *_runnable_ephemeris(listed)[:2])
     siblings = [other for other in rows if other is not row]

@@ -147,7 +147,8 @@ def test_seedless_public_engine_reuses_completed_nested_work_after_pause(engine_
     monkeypatch.setattr(engine, "calc_target_evidences", monte_carlo)
     monkeypatch.setattr(escalation_calls, "eb_scenario_nested_evidence", integrate)
     inputs = {**engine_inputs, "random_seed": None, "n_draws": engine.TREX_PRODUCTION_N_DRAWS,
-              "escalation_checkpoint_directory": str(tmp_path / "nested"), "n_jobs": 1}
+              "escalation_checkpoint_directory": str(tmp_path / "nested"), "n_jobs": 1,
+              "folding": {"odd_even_apart": False}}
     state = {}
     run_trex_vetting(**inputs, escalation_state_out=state)
     assert type(state["random_seed"]) is int and mc_seeds == [state["random_seed"]]

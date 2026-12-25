@@ -310,7 +310,7 @@ def _smooth_layer_distance(absolute_g, teff_k, log_g, g_mag, field_av_mag):
 
 def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=parallax_zero_point_mas,
                         distance_scale_pc=1000.0, include_initial_feh=False, include_logg=False,
-                        extinction_model="smooth-layer"):
+                        extinction_model="smooth-layer", feh_prior=None):
     """G-only, high-S/N parallax inference without a dwarf assumption.
 
     The MIST grid's ``Gaia_G_EDR3`` is an intrinsic absolute magnitude at
@@ -330,6 +330,10 @@ def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=paralla
     12-point quadrature over [0,A_V(infinity)] for comparison and for callers
     whose field record is only an envelope. A_V=0 returns the exact
     zero-extinction likelihood in both models.
+
+    ``feh_prior`` is a Gaussian ``(mean, sigma)`` [dex] on initial [Fe/H].
+    Without it the prior is flat over the grid, whose range reaches -4 dex, so
+    a disk star is fitted as a metal-poor one of too low mass.
 
     Bailer-Jones (2015), eqn:r2e-2prior, gives p(d) proportional to
     d^2 exp(-d/L), L=1000 pc (illustrative, not a fitted direction-dependent
@@ -383,6 +387,11 @@ def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=paralla
                     log_cell + 3 * np.log(distance_pc) - distance_pc / distance_scale_pc + math.log(weight)
                     - .5 * (parallax - model_plx)**2 / variance - .5 * np.log(variance))
             term = np.logaddexp.reduce(np.asarray(log_weights), axis=0)
+    if feh_prior is not None:
+        feh_mean, feh_sigma = (_real(value, "[Fe/H] prior") for value in feh_prior)
+        if feh_sigma <= 0:
+            raise ValueError("[Fe/H] prior uncertainty must be positive [dex]")
+        term = term - .5 * ((grid[:, FEH_INIT] - feh_mean) / feh_sigma)**2
     # A node whose distance overflows has zero prior density (exp(-d/L)), not NaN.
     logw = np.where(np.isfinite(term), term, -np.inf)
     if not np.any(np.isfinite(logw)):
@@ -417,7 +426,9 @@ def mist_g_distribution(neighbor, grid, extinction_max, *, zero_point_fn=paralla
         "extinction_model": extinction_model,
         "parallax_zero_point_mas": zero_point,
         "limitations": (
-            "G-only inference is prior-informed; single-star grid, uniform linear age/[Fe/H], "
+            "G-only inference is prior-informed; single-star grid, uniform linear age, "
+            + ("uniform linear [Fe/H], " if feh_prior is None
+               else f"Gaussian [Fe/H] prior {feh_prior[0]} +/- {feh_prior[1]} dex, ") +
             f"Salpeter IMF and EDSD distance prior L={distance_scale_pc} pc (scale sensitivity required). "
             + extinction_description + " "
             "A_G/A_V uses the official Gaia (E)DR3 k_G(Teff,A_V) fit (Danielski et al. 2018 method; "

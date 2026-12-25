@@ -36,7 +36,7 @@ from .identity import exact_identifier
 from .tic import TIC_TARGET_QUERY_FILE
 from .evolved_host import acquire_evolved_host_parameters
 from .host_physics import needs_evolved_host_rung, select_host_physics
-from .metallicity import acquire_metallicity, local_population_metallicity
+from .metallicity import acquire_metallicity, local_population_metallicity, neighbor_feh_prior
 from .lamost_dr4 import read_lamost_dr4
 from .host_distributions import neighbor_parameter_entry
 from .neighbor_tables import acquire_host_tables
@@ -404,9 +404,12 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     if field is not None:
         tic, target, neighbors, field_queries = field
     else:
+        header = next(iter(geometry.values()))[1]
+        position = header.get("RA_OBJ"), header.get("DEC_OBJ")
         tic, target, neighbors, field_queries = acquire_field_context(
             tic_id, output / "field", search_radius_arcsec=cone_radius, policy=policy,
-            target_coordinates=request.get("target_coordinates"))
+            target_coordinates=request.get("target_coordinates"),
+            tic_position=None if None in position else position)
     tic_record = field_queries["tic_neighbors"]
     # The cone and the scene separation may have different epochs; measure separations
     # between the Gaia DR3 source positions at their common catalogue epoch.
@@ -535,7 +538,8 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         properties = resolve_neighbor_properties(
             {**neighbor, "aperture_flux_fractions_by_sector": [
                 item["fraction"] for item in (upper_rows if upper_rows is not None else fractions[source_id])]},
-            source_id, tic_record, gaia_record, threshold, mist_loader=mist, population_loader=host_population)
+            source_id, tic_record, gaia_record, threshold, mist_loader=mist, population_loader=host_population,
+            feh_prior=neighbor_feh_prior(neighbor, metallicity["sources"][source_id]))
         if "stellar_parameter_evaluations" in properties:
             evaluations[source_id] = properties["stellar_parameter_evaluations"]
         entry = metallicity["sources"][source_id]

@@ -81,7 +81,7 @@ def fake_setup(tmp_path, calls, trilegal_fails=False, reach_arcsec=45.0, field_s
         write_json(Path(output_dir) / "tpf_products.json", {"status": "available", "products": products})
         return products
 
-    def fake_field(tic_id, output_dir, *, search_radius_arcsec, policy, target_coordinates=None):
+    def fake_field(tic_id, output_dir, *, search_radius_arcsec, policy, target_coordinates=None, tic_position=None):
         calls.append(("field", search_radius_arcsec))
         output = Path(output_dir)
         output.mkdir(parents=True, exist_ok=True)

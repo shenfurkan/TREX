@@ -45,19 +45,21 @@ def _target_dr3_identity(tic, output, transport):
     return (named[0] if len(named) == 1 else None), query
 
 
-def acquire_field_context(tic_id, output_dir, *, search_radius_arcsec, policy, target_coordinates=None):
+def acquire_field_context(tic_id, output_dir, *, search_radius_arcsec, policy, target_coordinates=None,
+                          tic_position=None):
     """Retain TIC and Gaia responses and their unique epoch-matched association.
 
     ``search_radius_arcsec`` must cover the observed aperture footprint; it is
     supplied explicitly rather than treating an arbitrary cone as complete.
     TIC v8 coordinates are at epoch J2000 (Stassun et al. 2019, Sect. 2).
     An observing caller may supply its own target position (ICRS degrees and
-    Julian year) for the Gaia cone and identity match.
+    Julian year) for the Gaia cone and identity match. ``tic_position`` (ICRS degrees) only
+    finds the TIC row when MAST's search by ID does not answer.
     """
     _require_policy(policy)
     output = Path(output_dir)
     transport = AcquisitionTransport(policy)
-    tic, tic_query = fetch_tic_target(tic_id, output, transport)
+    tic, tic_query = fetch_tic_target(tic_id, output, transport, tic_position)
     if target_coordinates is None:
         try:
             ra, dec = tic["ra"], tic["dec"]
