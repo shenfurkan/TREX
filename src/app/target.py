@@ -835,6 +835,8 @@ class target:
                 sampling_uncertainty=_sampling_uncertainty_record(result),
                 prior_robustness=getattr(result, "prior_robustness", None) or {
                     "status": "unavailable", "reason": "not-computed"},
+                pixel_evidence=getattr(result, "pixel_evidence", None) or {
+                    "status": "unavailable", "reason": "not-computed"},
                 scenario_monte_carlo_evidence=scenario_monte_carlo_evidence(result),
                 scenario_evidence_refinement=scenario_evidence_refinement(result),
                 period_log_priors=dict(getattr(result, "period_log_priors", None) or {}),

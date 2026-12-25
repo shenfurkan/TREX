@@ -589,6 +589,9 @@ _SAFE_FORMATS = {
     "TREX MC-pilot importance phase finished: %.2f s": "TREX MC-pilot importance phase finished",
     "trex.toi step %s took %.1f s": "TOI preparation step finished",
     "TREX nested escalation phase finished: %.2f s": "TREX nested escalation phase finished",
+    "TREX nested %s continues on the processor":
+        "The graphics card could not finish this scenario's precise stage; it continues on the processor, "
+        "which is much slower",
     "TREX scenario %s: draws=%d, ESS=%s, lnZ=%r, draw=%.2fs, wait=%.2fs, evaluate=%.2fs": "TREX scenario finished",
     "TREX nested %s: seed=%d, calls=%d, lnZ=%r, stop=%s, %.0f s": "TREX nested run finished",
     "TREX device pilot: chose %s (%s)": "TREX device pilot finished",

@@ -8,7 +8,9 @@ own ``CCM89 extinction: Av = 0.000`` declaration before that column is used.
 """
 
 import math
+import os
 import tarfile
+import zlib
 
 import numpy as np
 from scipy.special import logsumexp
@@ -90,6 +92,18 @@ def gaia_edr3_k_g(teff_k, log_g, a_v):
                     main_sequence, hrd_top)
 
 
+def _parsed_grid_path(archive, include_bessell_v):
+    """Where the parsed grid of this archive is kept beside it; opening the xz archive takes half a minute.
+
+    The archive's end holds the xz index with every block's size, so another release has another name.
+    """
+    size = archive.stat().st_size
+    with open(archive, "rb") as handle:
+        handle.seek(max(0, size - 65536))
+        tail = zlib.crc32(handle.read())
+    return archive.with_name(f"{archive.name}.{size}-{tail:08x}{'-v' if include_bessell_v else ''}.grid1.npy")
+
+
 def read_mist_grid(archive, *, include_bessell_v=False):
     """Read the actual v1.2 nonrotating release, with mass/age cell weights.
 
@@ -114,6 +128,15 @@ def read_mist_grid(archive, *, include_bessell_v=False):
            bool(include_bessell_v))
     if key in _MIST_CACHE:
         return _MIST_CACHE[key]
+    parsed = _parsed_grid_path(archive, include_bessell_v)
+    try:
+        grid = np.load(parsed, allow_pickle=False)
+    except (OSError, ValueError, EOFError):
+        pass  # not parsed yet, or an unreadable copy: the archive itself decides
+    else:
+        _MIST_CACHE.clear()
+        _MIST_CACHE[key] = grid
+        return grid
     maximum_age = Planck18.age(0).to_value("yr")
     usecols = MIST_COLUMNS + ((BESSEL_V_COLUMN,) if include_bessell_v else ())
     chunks = []
@@ -187,6 +210,13 @@ def read_mist_grid(archive, *, include_bessell_v=False):
         raise ValueError("MIST archive needs at least two [Fe/H] grids for a metallicity cell width")
     grid[:, CELL_WEIGHT] *= np.gradient(metals)[np.searchsorted(metals, grid[:, FEH_INIT])]
     grid[:, CELL_WEIGHT] *= grid[:, INITIAL_MASS]**-2.35
+    partial = parsed.with_name(f"{parsed.name}.{os.getpid()}.part")
+    try:
+        with open(partial, "wb") as handle:
+            np.save(handle, grid)
+        os.replace(partial, parsed)
+    except OSError:
+        partial.unlink(missing_ok=True)  # a read-only or full cache only costs the next run this parsing
     _MIST_CACHE.clear()
     _MIST_CACHE[key] = grid
     return grid

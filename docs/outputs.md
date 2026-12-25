@@ -69,6 +69,7 @@ The top-level keys are exactly:
 | `input_identity` | string | Digest of the bound scene and the scientific inputs the engine evaluated |
 | `effective_sample_sizes` | object | Final Kish effective sample size (ESS) by scenario, where the retained estimator reports one |
 | `sampling_uncertainty` | object | Draw-level delta-method standard error of FPP/NFPP, or an explicit `status: unavailable` record with its reason |
+| `pixel_evidence` | object | How much of the answer rests on the target pixels, whose weight is in FPP and NFPP but not calibrated: the neighbour they favour most, and `fpp_without_pixels`, `nfpp_without_pixels`. These two are estimates, because a neighbour the pixels ruled out was not refined |
 | `prior_robustness` | object | Single-family scenario-prior leverage on FPP and the follow-up ranking, or an explicit `status: unavailable` record |
 | `scenario_monte_carlo_evidence` | array | First-stage Monte Carlo evidence, its error, ESS and availability per scenario |
 | `scenario_evidence_refinement` | array | Whether a refinement stage replaced each Monte Carlo estimate |

@@ -27,6 +27,8 @@ literature and the pages under `docs/`.
   limb-darkening kernels for accelerator throughput.
 - `trex.toi` also runs a signal without a TOI number: `--period`, `--epoch`, `--duration` and `--depth`,
   or `run_toi(..., signal=...)`.
+- `trex.toi` takes a high-resolution imaging limit (`--contrast-curve`, `--contrast-band`), and the Gemini speckle tables of
+  ExoFOP are read as they are. It also keeps the folded light curve it fits (`folded_light_curve.csv`).
 - The log's closing line of a command gives its CPU time and peak memory beside its wall time.
 - `examples/toi.ipynb` replaces the earlier example notebooks and generator.
 - `trex.toi` measures the transit depth from the light curve and uses it once it is a 3-sigma
@@ -43,7 +45,8 @@ literature and the pages under `docs/`.
   when given `event`, compare the difference image with the detector response at
   every star and add each neighbour's log likelihood, relative to the target, to
   its scenarios. Before, neighbours were weighed by their light alone. Star
-  positions carry an error of 0.07 pixel per axis, measured on confirmed planets.
+  positions carry an error of 0.07 pixel per axis, measured on confirmed planets. This weight is not
+  calibrated: `pixel_evidence` in `summary.json` gives an estimate of FPP and NFPP without it.
 
 ### Changed
 
@@ -65,6 +68,12 @@ literature and the pages under `docs/`.
   (`event_shift_days_by_sector`). Before, a planet whose listed period was slightly wrong was folded beside its
   transit. A sector whose transit is neither placed nor seen is left out, a TOI with no sector left is refused, and
   so is a light curve without the listed transit.
+- `trex.toi` times the transit in each sector and replaces the period and epoch when the sectors drift apart. Before,
+  sectors minutes apart smeared the ingress, and a known binary (TOI-1645) came out as a planet.
+- When MAST's search by TIC number fails, the same row is found by its position.
+- When the card's memory is full, nested sampling frees it and tries the card again; if a scenario still moves to the
+  processor, the log says so. Before, it moved there silently and could take many times longer.
+- The MIST stellar models are parsed once and kept beside their archive.
 - A rerun reads its retained light curves without querying MAST.
 - The estimate of an unfinished importance refinement now counts when deciding
   whether a scenario could still change the FPP or NFPP decision.

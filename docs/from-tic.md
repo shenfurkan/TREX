@@ -377,7 +377,8 @@ refused ([Inputs](inputs.md)).
 The scene does not contain a measured aperture correction. It says which star
 dims only when `from_tic` is given `event`, a mapping of `period_days`,
 `epoch_btjd` and `duration_days` (`python -m trex.toi` always gives it). The
-target pixels then weigh every neighbour, and
+target pixels then weigh every neighbour. The weight is not calibrated, so
+`summary.json` also gives FPP and NFPP without it, under `pixel_evidence`.
 `difference-image/difference_image.json` lists each sector used, or why it could
 not tell. Without `event` every neighbour is weighed by its light alone, and
 `scene_acquisition.json` says so.

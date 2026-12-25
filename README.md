@@ -179,6 +179,7 @@ FPP. If we have misread something, please tell us. Equations and sources are on 
 | Neighbour stars | TESS Input Catalog positions | Gaia DR3, moved to the date of the observation |
 | Light-collecting aperture | a 5×5 pixel square when none is given | the aperture of the TESS pipeline, required |
 | Combining sectors | equal weight | weighted by each sector's measured noise |
+| Timing of the transits | the user supplies the folded light curve | `trex.toi` measures the transit time in every sector and corrects the period and epoch when the sectors drift apart |
 | Neighbour without mass, radius or temperature | estimated from its colours, then solar values | other catalogues or a stellar model; otherwise it is reported, never set to solar |
 | Background stars | Gaia by default; the TRILEGAL option (the only source in 1.0.x) sends right ascension in degrees where hours are expected, so a star at 100 degrees is simulated at 60 | TRILEGAL at the star's own position |
 | Dust in the TRILEGAL field | the server's default everywhere | read from a dust map for that field |
@@ -194,7 +195,7 @@ FPP. If we have misread something, please tell us. Equations and sources are on 
 | Limb darkening | solar metallicity for every star; a binary uses the primary's | each star's own metallicity where known; each star of a binary its own |
 | Noise | one value for the curve | one per point; `trex.toi` measures it sector by sector |
 | Binned light curves | exposure time only | exposure time and bin width |
-| Which star dims | flux share and light curve | also the TESS images in and out of transit (Bryson et al. 2013; compare Hadjigeorghiou & Armstrong 2024) |
+| Which star dims | flux share and light curve | also the TESS images in and out of transit (Bryson et al. 2013; compare Hadjigeorghiou & Armstrong 2024); this weight is not calibrated, so the FPP without it is reported beside the result |
 | Sampling | one round of random draws | 1,000,000 draws, partly aimed by the measured depth and duration, then up to 1,000,000 more where the evidence lies, then nested sampling if needed |
 | Too few effective samples | not checked | refined; if they still matter, no FPP is reported |
 | A calculation that fails in every scenario | FPP of one, with a warning | no FPP, and a record of the reason |
@@ -243,6 +244,37 @@ for TOI-620 b, two similar stars grazing each other.
 it. We then tested it on thirty other TOIs with a close neighbour, drawn by a rule written beforehand: it pointed
 to the target for all 14 planets it could measure, and to a neighbour for 11 of 13 false positives.
 The two it missed have neighbours 3 and 7 arcseconds away, well inside one 21-arcsecond pixel.
+
+### Beside TRICERATOPS
+
+We gave both programs the same fourteen known stars, a light curve folded from the same sectors and one million draws
+per scenario. TRICERATOPS 1.1.0 ran five times with different random numbers, TREX once. The cells show FPP;
+NFPP is given where it changes the reading.
+
+| TOI | Known as | TREX | TRICERATOPS, five runs |
+|---|---|---|---|
+| 6101.01 | planet | < 1e-11 | 0 in all |
+| 6434.01 | planet | 0.0019 | 0.0026 - 0.0064 |
+| 6546.01 * | planet | 0.017 | 0.025 - 0.10 |
+| 5797.01 | planet | 0.040 | 1 in four, 0 in one |
+| 2548.01 | planet | 0.047 | 0 - 0.0004 |
+| 7496.01 | planet | 0.35 | 0.26 - 0.31, NFPP 0.22 - 0.27 |
+| 5374.01 | planet | 0.48 | 0 - 0.058 |
+| 5820.01 | planet | 0.53 | 0.0003 - 0.27, NFPP up to 0.05 |
+| 1645.01 | false positive | 1.000 | 1 in all |
+| 4217.01 | false positive | 1.000 | 1 in all |
+| 1358.01 | false positive | 1.000 | stopped with an error |
+| 1536.01 | false positive | 1.000 | stopped with an error |
+| 3217.01 * | false positive | 1.000 | 0.16 - 0.55 |
+| 5962.01 | false positive | 0.95 | 0.10 - 0.95 |
+
+All six false positives got 0.95 or more from TREX. Seven of the eight planets are validated or likely planets on the
+scale above; TOI-5820 b just misses it. TRICERATOPS puts five planets there in all five runs. It is the more confident of the two on
+TOI-2548 b and TOI-5374 b, where TREX keeps a planet around an unseen companion star open. Fourteen stars are too
+few for a rate, and TREX also used the images in and out of transit, which TRICERATOPS does not take.
+
+\* The sectors of these two stars disagree by several minutes. TREX aligned them; the light curve given to TRICERATOPS was
+not aligned.
 
 ## Good to know
 

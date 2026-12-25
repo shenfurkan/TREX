@@ -16,8 +16,8 @@ of the tutorial (docs/tutorial.md) for every TOI of the star:
    runs at 1,000,000 draws (``calc_probs``).
 
 Each TOI writes ``TOI-<number>/inputs.json`` (the TOI row and its query, the
-sectors and the noise record), ``scene/`` and ``result/``. A rerun into the same
-directory reuses the retained TOI table, light curves and scene, so
+sectors and the noise record), ``folded_light_curve.csv`` (the curve the scenarios
+are compared with), ``scene/`` and ``result/``. A rerun into the same directory reuses the retained TOI table, light curves and scene, so
 ``--prepare`` (steps 1-5 without the probabilities) can run on a host without a
 GPU and the probabilities later on a GPU host.
 
@@ -46,6 +46,7 @@ from scipy.optimize import least_squares
 
 from trex import __version__
 from trex.acquisition.transport import DEFAULT_USER_AGENT, sleep_before_retry
+from trex.app.scene import measured_contrast_curve
 from trex.app.target import target
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.foundation.physical_constants import PARTS_PER_MILLION
@@ -807,7 +808,7 @@ def _publish_result(star, directory):
 
 
 def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, prepare_only=False,
-            aperture_tpfs=None):
+            aperture_tpfs=None, contrast_curve=None, contrast_band=None):
     """Prepare one TOI's folded light curve and scene, then compute its probabilities."""
     configure_host_allocator()
     started = time.monotonic()
@@ -870,6 +871,8 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
         "depth": {"used_ppm": depth, "listed_ppm": listed_depth, "light_curve_ppm": shown_depth,
                   "light_curve_error_ppm": shown_error, "least_for_a_host_ppm": least_depth},
     }, indent=1, allow_nan=False, default=str) + "\n", encoding="utf-8")
+    np.savetxt(directory / "folded_light_curve.csv", np.column_stack([folded_time, folded_flux, folded_sigma, widths]),
+               delimiter=",", comments="", header="days_from_mid_transit,flux,flux_error,bin_width_days")
     _log_step("detrend-noise-fold", started)
     measured = {}
     duration_sigma = _positive(row, "pl_trandurherr1")
@@ -910,6 +913,7 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
                            folding={"odd_even_apart": True, "sector_weights": bin_weights,
                                     "host_depth_ppm": least_depth},
                            duration_days=duration, aperture_tpfs=scene_tpfs,
+                           contrast_curve=contrast_curve, contrast_band=contrast_band,
                            event={"period_days": period, "epoch_btjd": epoch, "duration_days": duration,
                                   "keep": lambda time: _outside_transits(time, siblings, exposure)}, **measured)
     _log_step("scene", started)
@@ -933,7 +937,7 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
 
 
 def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed=None, cache_dir=None,
-            prepare_only=False, signal=None):
+            prepare_only=False, signal=None, contrast_curve=None, contrast_band=None):
     """Run every TOI of TIC ``tic_id`` (or only ``toi``, e.g. "181.01") into ``output_dir``.
 
     Returns ``{toi: target}``; each target carries ``FPP``, ``NFPP`` and
@@ -948,12 +952,20 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
     ``depth_ppm``, and optionally ``period_error_days`` and ``epoch_error_days``,
     which leave out sectors where the transit time is no longer known. Its key
     and folder are ``candidate``.
+
+    ``contrast_curve`` is a measured high-resolution imaging limit of the star and
+    ``contrast_band`` the filter it was taken in, as in ``target.from_scene``; it
+    limits the unseen companions. A folder prepared without it cannot take it later.
     """
     if isinstance(tic_id, bool) or not isinstance(tic_id, (int, np.integer)) or tic_id <= 0:
         raise ValueError("tic_id must be a positive integer; pass the star's TIC number as the first argument")
     if signal is not None and toi is not None:
         raise ValueError("give either toi or signal, not both")
     own = None if signal is None else _signal_row(tic_id, signal)
+    if contrast_curve is not None or contrast_band is not None:
+        if contrast_curve is None:
+            raise ValueError("contrast_band requires contrast_curve")
+        measured_contrast_curve(contrast_curve, contrast_band)  # refuse a bad file before any download
     not_run = {}
     configure_host_allocator()
     output = Path(output_dir)
@@ -1040,7 +1052,8 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
     cache = Path(cache_dir) if cache_dir is not None else output / "cache"
     return {str(row["toi"]): run_one(row, rows, placed, output / _folder(row), draws=draws,
                                      random_seed=random_seed, cache_dir=cache, prepare_only=prepare_only,
-                                     aperture_tpfs=tpfs)
+                                     aperture_tpfs=tpfs, contrast_curve=contrast_curve,
+                                     contrast_band=contrast_band)
             for row, placed in chosen}
 
 
@@ -1056,6 +1069,11 @@ def main(arguments=None):
     parser.add_argument("--seed", type=int, help="Random seed recorded with the result.")
     parser.add_argument("--prepare", action="store_true",
                         help="Acquire the light curves and scene only; a later run computes the probabilities.")
+    parser.add_argument("--contrast-curve", type=Path, metavar="FILE",
+                        help="High-resolution imaging limit of the star: separation [arcsec] and magnitude difference, "
+                             "or a Gemini speckle table from ExoFOP.")
+    parser.add_argument("--contrast-band", metavar="BAND",
+                        help="Filter of that curve, e.g. Gemini/Zorro.EO_832, Keck/NIRC2.Brgamma or TESS.")
     own = parser.add_argument_group("a signal without a TOI number (the first four together)")
     own.add_argument("--period", type=float, dest="period_days", help="Orbital period [days].")
     own.add_argument("--epoch", type=float, dest="epoch_btjd", help="One mid-transit time [BJD - 2457000].")
@@ -1070,7 +1088,8 @@ def main(arguments=None):
         parser.error("your own signal needs --period, --epoch, --duration and --depth together")
     try:
         stars = run_toi(options.tic_id, options.directory, toi=options.toi, draws=options.draws,
-                        random_seed=options.seed, prepare_only=options.prepare, signal=signal or None)
+                        random_seed=options.seed, prepare_only=options.prepare, signal=signal or None,
+                        contrast_curve=options.contrast_curve, contrast_band=options.contrast_band)
     except KeyboardInterrupt:
         print("interrupted; retained files are kept; rerun the same command to resume",
               file=sys.stderr, flush=True)
@@ -1087,6 +1106,10 @@ def main(arguments=None):
             if star.trex_result.status != "ok":
                 exit_code = 3
             print(f"{label}: status={star.trex_result.status} FPP={star.FPP} NFPP={star.NFPP}", flush=True)
+            pixels = star.trex_result.pixel_evidence
+            if "fpp_without_pixels" in pixels:
+                print(f"{label}: without the pixel evidence (not calibrated), estimated "
+                      f"FPP={pixels['fpp_without_pixels']:.3g} NFPP={pixels['nfpp_without_pixels']:.3g}", flush=True)
             for item in star.trex_result.diagnostics:
                 if item.name == "unsampled-support" and item.status == "warn":
                     print(f"{label}: {item.message}", flush=True)

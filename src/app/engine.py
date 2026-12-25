@@ -51,7 +51,7 @@ from trex.app.observation_vetting import run_observation_vetting as run_observat
 from trex.evidence.evidence_escalation import evidence_needs_escalation, residual_could_flip_decision, run_nested_escalation
 from trex.evidence.nested_evidence import NestedCheckpointPaused, _selected_nested_estimator
 from trex.evidence.mc_target import _any_orbit_fits
-from trex.evidence.marginal_likelihoods import _SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, NEIGHBOR_SCENARIO_NAMES, calc_target_evidences, resolved_neighbor_host
+from trex.evidence.marginal_likelihoods import _SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, NEIGHBOR_SCENARIO_NAMES, SCENARIO_DTP, SCENARIO_PTP, SCENARIO_TP, calc_target_evidences, resolved_neighbor_host
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION, PARTS_PER_MILLION
 from trex.foundation._numerics import phase_bin_widths
 from trex.evidence.monte_carlo_state import _monte_carlo_state_record as _monte_carlo_state_record, _publish_mc_ldc_provenance, _restore_importance as _restore_importance, _restore_monte_carlo_state as _restore_monte_carlo_state, _summarize_mc_ldc_events
@@ -447,6 +447,31 @@ def _require_hosted_image_position(scene, nearby_stars, hosts) -> None:
         "check its classification, aperture share and allowed orbits",
         diagnostics={"image_position": {"source_id": best, "separation_arcsec": float(separations[best]),
                                         "log_likelihood_over_target": float(weights[best])}})
+
+
+def _pixel_evidence(result, nearby_stars) -> dict:
+    """How much of the FPP and NFPP rests on the difference image, which is not calibrated.
+
+    The image weight is taken out of the finished probabilities, so a neighbour that the image ruled out
+    keeps its unrefined Monte Carlo evidence: the values without pixels are estimates.
+    """
+    neighbors = list(nearby_stars or ())
+    weights = np.array([neighbor.get("log_prior", 0.0) for neighbor in neighbors], dtype=float)
+    if not weights.any():
+        return {"status": "unavailable", "reason": "no difference-image weight on any neighbour"}
+    best = int(np.argmax(weights))
+    record = {"status": "available", "calibrated": False, "strongest_neighbor": {
+        "source_id": str(neighbors[best]["source_id"]), "log_likelihood_over_target": float(weights[best])}}
+    if result.probs is None or result.fpp is None or not math.isfinite(result.fpp):
+        return record
+    with np.errstate(divide="ignore"):
+        logs = np.log(np.asarray(result.probs, dtype=float))
+    logs[N_TARGET_SCENARIOS:] -= np.repeat(weights, N_NEIGHBOR_SCENARIOS)
+    without = np.exp(logs - np.max(logs))
+    without /= without.sum()
+    return {**record,
+            "fpp_without_pixels": float(np.delete(without, [SCENARIO_TP, SCENARIO_PTP, SCENARIO_DTP]).sum()),
+            "nfpp_without_pixels": float(without[N_TARGET_SCENARIOS:].sum())}
 
 
 def _excluded_scene_scenario_records(scene, nearby_stars) -> list:
@@ -1195,6 +1220,7 @@ def run_trex_vetting(
     }
     def _finished(value: TrexResult) -> TrexResult:
         value.prior_robustness = prior_robustness(value)
+        value.pixel_evidence = _pixel_evidence(value, nearby_stars)
         return value
 
     if deferred_escalation:

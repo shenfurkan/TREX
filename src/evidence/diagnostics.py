@@ -146,6 +146,8 @@ class TrexResult:
     # Single-family scenario-prior leverage on this FPP and on the competing
     # follow-up actions. An additional diagnostic, never a decision.
     prior_robustness: Dict[str, Any] = field(default_factory=dict)
+    # How much of the FPP rests on the uncalibrated difference image: the same result without its weight.
+    pixel_evidence: Dict[str, Any] = field(default_factory=dict)
     diagnostics: List[TrexDiagnostic] = field(default_factory=list)
     degenerate: bool = False
 

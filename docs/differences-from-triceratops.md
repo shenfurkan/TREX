@@ -284,7 +284,13 @@ matched-input comparison reports joint differences rather than a single cause.
   Bryson & Morton (2017, KSCI-19108) did it for Kepler difference images and
   Hadjigeorghiou & Armstrong (2024, MNRAS 527, 4018, DOI 10.1093/mnras/stad3286)
   for TESS photometric centroids. TREX puts it into the same evidence as the
-  light curve.
+  light curve. The weight is not calibrated, so `pixel_evidence` in
+  `summary.json` also gives an estimate of FPP and NFPP without it.
+- **Timing of the transits.** TRICERATOPS takes a light curve that the user has
+  folded. `trex.toi` folds it itself: it times the transit in every sector and
+  replaces the listed period and epoch when the sectors drift apart. Sectors
+  folded minutes apart smear the ingress into a shape that no circular orbit
+  has, which wrongly rules out an eclipsing binary.
 - **Missing data and approximations.** A missing target metallicity, parallax
   or background population is not replaced by a solar default. An unavailable
   TRILEGAL query inside the LSST-simulation footprint can use that recorded

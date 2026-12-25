@@ -1453,11 +1453,17 @@ def _parse_contrast_curve_text(text):
 
     Named headers and comment lines are skipped. Numeric rows require exactly
     two finite columns; prose containing numbers is never converted into data.
+    The Gemini speckle tables on ExoFOP, whose header names an annulus range and
+    centre before the limit, give the centre and the limit. Their second block is
+    a curve fitted to those limits, reaching inside the innermost one; it is not read.
     File order is retained so the scene can refuse an unsorted curve.
     """
     separations, magnitudes = [], []
+    annuli = "annulus range&center vs. measured relative mag. limit" in text
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
+        if annuli and stripped.startswith("# fit of angular separation"):
+            break
         if not stripped or stripped.startswith(("#", "//")):
             continue
         stripped = stripped.split("#", 1)[0].split("//", 1)[0].strip()
@@ -1466,8 +1472,10 @@ def _parse_contrast_curve_text(text):
             float(tokens[0])
         except (ValueError, IndexError):
             continue
-        if len(tokens) != 2:
+        if len(tokens) != (4 if annuli else 2):
             raise ValueError(f"contrast curve row is misaligned: {stripped!r}")
+        if annuli:
+            tokens = tokens[2:]
         try:
             numbers = [float(token) for token in tokens]
         except ValueError as exc:

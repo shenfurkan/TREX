@@ -960,6 +960,7 @@ status is `ok`, `3` when the demonstration ran but its status is not `ok`, and
 
 ```text
 python -m trex.toi TIC DIRECTORY [--toi 5960.01] [--draws N] [--seed S] [--prepare]
+                   [--contrast-curve FILE --contrast-band BAND]
 ```
 
 Runs every TOI of the star (or only `--toi`) from its TIC number:
@@ -981,8 +982,11 @@ the listed transit, is refused with that reason instead of a probability. A reru
 its retained TOI table (`toi_table.json`), light curves and scene without a new
 archive query. `--prepare`
 stops before `calc_probs`, so a host without a GPU can acquire everything and a
-GPU host can compute the probabilities later from the same directory. In Python,
-`run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False, signal=None)`
+GPU host can compute the probabilities later from the same directory. `--contrast-curve` takes a high-resolution imaging
+limit of the star (two columns, or a Gemini speckle table as ExoFOP holds it, of which only the measured annuli are read)
+and `--contrast-band` its filter, as in `from_scene`; it limits the unseen companions. Give both again when you rerun the
+folder; one prepared without a curve cannot take it later. In Python,
+`run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False, signal=None, contrast_curve=None, contrast_band=None)`
 returns `{toi: target}`. `signal` runs a signal of your own instead of a listed TOI: a mapping with
 `period_days`, `epoch_btjd`, `duration_hours` and `depth_ppm`, and optionally `period_error_days` and
 `epoch_error_days` (on the command line `--period`, `--epoch`, `--duration`, `--depth`, `--period-error`,

@@ -8,6 +8,7 @@ from trex.runtime.logging import host_logger
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from functools import partial
+import gc
 import math
 import time as _time
 from pathlib import Path
@@ -65,6 +66,7 @@ from trex.evidence.nested_controls import (
     _selected_nested_estimator,
 )
 from trex.runtime.hardware import resolve_n_jobs
+from trex.runtime.hardware_resources import is_memory_exhaustion
 
 
 def _record_numerical_failure(outcome, name, exc):
@@ -102,6 +104,14 @@ def _ensemble_extra_runs(plan, call_inputs, extra_seeds, n_live_points):
         ]
         for future in futures:
             yield future.result()
+
+
+def _release_card_memory() -> None:
+    import jax
+
+    gc.collect()
+    jax.clear_caches()
+    gc.collect()
 
 
 @_bounded_escalation
@@ -316,11 +326,19 @@ def run_nested_escalation(
         started = _time.monotonic()
         first = None
         if auto_gpu:
+            on_card = partial(_nested_call, plan, **call_inputs, random_seed=scenario_seed,
+                              n_live_points=n_live_points, estimator="blackjax", checkpoint_suffix="nested-gpu")
             try:
-                candidate = _nested_call(
-                    plan, **call_inputs, random_seed=scenario_seed, n_live_points=n_live_points,
-                    estimator="blackjax", checkpoint_suffix="nested-gpu",
-                )
+                try:
+                    candidate = on_card()
+                except Exception as exc:
+                    if not is_memory_exhaustion(exc):
+                        raise
+                    candidate = None
+                if candidate is None:
+                    # The earlier stages' compiled kernels fill a small card; dynesty is far slower.
+                    _release_card_memory()
+                    candidate = on_card()
             except NestedCheckpointPaused:
                 raise
             except (RuntimeError, MemoryError, ArithmeticError, np.linalg.LinAlgError, TrexEvidenceUnavailableError) as exc:
@@ -333,6 +351,9 @@ def run_nested_escalation(
                         and math.isfinite(candidate.log_evidence)
                         and _blackjax_accepts_stated_error(candidate)):
                     first = candidate
+            if first is None:
+                host_logger("trex").warning("TREX nested %s continues on the processor", name,
+                                            extra={"event": "trex.nested.processor", "scenario": name})
         if first is None:
             try:
                 first = _nested_call(
