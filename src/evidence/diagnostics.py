@@ -59,6 +59,9 @@ ALIGNED_FIT_ARRAY_NAMES: Tuple[str, ...] = (
 # or guarantee that a routing threshold cannot be crossed.
 FPP_THRESHOLD: float = 0.01  # dimensionless probability
 NFPP_THRESHOLD: float = 0.001  # dimensionless probability
+# Residual variance above this multiple of the calibrated noise variance is stated
+# explicitly: the winning explanation's own best draw contradicts the light curve.
+WINNING_EXPLANATION_FIT_LIMIT: float = 2.0
 
 
 @dataclass
@@ -441,6 +444,7 @@ def generate_diagnostics(
     *,
     period_days: Optional[float] = None,
     shared_period_draws: bool = False,
+    n_observations: Optional[int] = None,
 ) -> TrexResult:
     """Generate diagnostic interpretations from scenario log-evidences.
 
@@ -784,6 +788,34 @@ def generate_diagnostics(
             diags.append(TrexDiagnostic(
                 name=f"scenario-{name}", status="info",
                 message=f"P({name}) = {prob:.4f}", value=prob,
+            ))
+
+    if (n_observations is not None and n_observations > 0
+            and result.status == "ok" and result.probs is not None
+            and len(result.scenario_fits) == len(result.probs)):
+        index = int(np.argmax(result.probs))
+        entry = result.scenario_fits[index]
+        draw = entry.get("representative_draw") or {}
+        max_ln_l = draw.get("max_lnL")
+        if (isinstance(max_ln_l, (int, float)) and not isinstance(max_ln_l, bool)
+                and math.isfinite(max_ln_l)):
+            reduced = -2.0 * float(max_ln_l) / int(n_observations)
+            label = entry.get("diagnostic_key") or entry.get("scenario") or str(index)
+            bad = reduced > WINNING_EXPLANATION_FIT_LIMIT
+            diags.append(TrexDiagnostic(
+                name="winning-explanation-fit",
+                status="warn" if bad else "info",
+                message=(
+                    "the winning explanation ({0}) fits the folded light curve badly: "
+                    "its best draw leaves reduced chi-square {1:.2f} over {2} bins "
+                    "(calibrated errors; limit {3:.1f})".format(
+                        label, reduced, int(n_observations), WINNING_EXPLANATION_FIT_LIMIT)
+                    if bad else
+                    "the winning explanation ({0}) leaves reduced chi-square {1:.2f} "
+                    "over {2} bins".format(label, reduced, int(n_observations))
+                ),
+                value=reduced,
+                threshold=WINNING_EXPLANATION_FIT_LIMIT,
             ))
 
     overall = (

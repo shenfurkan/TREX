@@ -180,7 +180,10 @@ cadence_days = {56: 120.0 / 86400.0}        # each sector's FITS-header exposure
 ```
 
 The download and concatenation loop fills the native `time_btjd`, `flux`,
-`sigma_native` and `sectors` arrays and the per-sector `weights`.
+`sigma_native` and `sectors` arrays and the per-sector `weights`. With SPOC's
+`PDCSAP_FLUX`, first put the other stars' light back: after normalization,
+`flux = c * flux + (1 - c)` and `sigma = c * sigma`, with `c` the sector's
+`CROWDSAP` header value ([why](inputs.md#flux-and-its-uncertainty)).
 
 ### Noise calibration
 

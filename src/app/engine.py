@@ -901,6 +901,9 @@ def run_trex_vetting(
     if ldc_provenance is not None:
         _publish_mc_ldc_provenance(ldc_provenance, mc_ldc_provenance)
 
+    observation_count = (
+        None if period_outcome is not None or baseline is not None or joint_observations is not None
+        else int(np.asarray(time).size))
     result = generate_diagnostics(
         lnZ,
         verbose=True,
@@ -908,6 +911,7 @@ def run_trex_vetting(
         scenario_fits=scenario_fits,
         period_days=(None if period_outcome is not None else period_days),
         shared_period_draws=period_posterior is not None and period_posterior.periods_days.size > 1,
+        n_observations=observation_count,
     )
     result.input_identity = input_identity
     result.scene_excluded_scenarios = list(excluded_scene_scenarios)
@@ -1133,6 +1137,7 @@ def run_trex_vetting(
                     importance_provenance=importance["records"],
                     scenario_fits=scenario_fits,
                     period_days=period_days,
+                    n_observations=observation_count,
                 )
                 result.input_identity = input_identity
                 result.scene_excluded_scenarios = list(excluded_scene_scenarios)

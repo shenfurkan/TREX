@@ -159,6 +159,7 @@ class CharacterizedHostIntegrand:
             raise ValueError("characterized hosts currently require the reference light model")
         self.base = base
         self.time, self.nsamples = base.time, base.nsamples
+        self.bin_integration_days = getattr(base, "bin_integration_days", 0.0)
         self.measure = HostMeasure(record, base.target_feh)
         if self.measure.marginals is None:
             self.measure.coefficients()
@@ -167,9 +168,11 @@ class CharacterizedHostIntegrand:
         self.target_feh = base.target_feh
         self.hosted = base.hosted
         self.baseline_likelihood = base.baseline_likelihood
-        if self.population is not None:
-            # The fixed-population JAX callback cannot bind M/R/Teff and the
-            # companion occurrence to this point's common primary quantile.
+        if self.population is not None and (
+            self.measure.marginals is not None
+            or getattr(base, "joint_observations", None) is not None
+        ):
+            # These population/scene combinations keep the declared scalar path.
             self.jax_unit_integrand = None
         if self.measure.initial_feh_dex is not None:
             self.jax_unit_integrand = None
@@ -223,5 +226,22 @@ class CharacterizedHostIntegrand:
 
     def jax_unit_integrand(self, *, device):
         from trex.evidence._jax_host_integrand import CharacterizedHostUnitIntegrand
+        from trex.evidence.nested_population import _BackgroundStarPopulation
 
+        if self.population is not None:
+            from trex.evidence._jax_host_population_integrand import (
+                CharacterizedBackgroundEclipsingPairUnitIntegrand,
+                CharacterizedBackgroundPlanetUnitIntegrand,
+                CharacterizedBoundPopulationUnitIntegrand,
+            )
+            if isinstance(self.population, _BoundCompanionPopulation):
+                return CharacterizedBoundPopulationUnitIntegrand(
+                    self.base, self.measure, device=device,
+                    planet=hasattr(self.base, "period_days"))
+            if isinstance(self.population, _BackgroundStarPopulation):
+                if hasattr(self.base, "period_days"):
+                    return CharacterizedBackgroundPlanetUnitIntegrand(
+                        self.base, self.measure, device=device)
+                return CharacterizedBackgroundEclipsingPairUnitIntegrand(
+                    self.base, self.measure, device=device)
         return CharacterizedHostUnitIntegrand(self, device=device)

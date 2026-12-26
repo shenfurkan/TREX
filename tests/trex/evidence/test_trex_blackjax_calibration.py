@@ -4,7 +4,7 @@ The seed set and acceptance criteria were fixed before any of these seeds ran.
 Synthetic controls only: they test bias and reported-error coverage, not TREX
 scene calibration.
 
-The calibrated configuration is 3,200 live points with the derived call ceiling
+The calibrated configuration is 3,200 live points with the call ceiling of its time
 (4,000,000 at 4-D and 12 inner steps), the registered 0.05-nat stopping
 tolerance and the unchanged 0.1-nat/48-of-50 C4 bar; it passed at 48-49/50 in
 four independent 50-seed cohorts (2026-11-10). The historical

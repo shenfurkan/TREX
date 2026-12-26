@@ -144,6 +144,13 @@ FLAME, or from the GSP-Phot log g and radius, or from the TIC v8 mass. A row
 lacking log g falls to the complete TIC v8 set. Acquisition raises if no source
 supplies all three quantities; nothing is defaulted.
 
+When the selected values carry positive finite 1σ mass, radius and temperature
+intervals, the scene also records an independent five-node Gauss-Hermite grid
+over all three (`target_stellar_measure` in `scene_acquisition.json`) and
+passes it to the engine as `target_distribution`; missing or non-positive
+intervals leave the fixed host values in use. Catalogue covariances are not
+reported and not modelled, and formal intervals are not inflated.
+
 **Metallicity.** After the aperture shares are built, TREX uses the supplied
 target composition when valid. Otherwise it verifies an explicit
 `lamost_response` or searches in this order:
@@ -354,7 +361,8 @@ result; the record says so.
 
 ### 6. Contrast curve
 
-`from_tic` does not acquire high-resolution imaging. Without a measured curve,
+`from_tic` does not acquire high-resolution imaging itself; `python -m trex.toi` does look for a star's public
+ExoFOP measured sensitivity table when no `--contrast-curve` is given, unless `--no-contrast-lookup` is passed. Without a measured curve,
 unresolved companions are bounded by the Gaia DR2 close-pair resolution of 2.2
 arcsec (Giacalone et al. 2021, Section 1). You can supply a measured curve:
 
@@ -436,8 +444,11 @@ Acquisition and binding write no probability file. `write_outputs` writes
 
 ## Re-running and resuming
 
-A rerun in the same `output_dir` must repeat the same request exactly. For the
-example call, `scene_request.json` is:
+A rerun in the same `output_dir` must repeat the same scene data: TIC,
+sectors, depth, radius, population, and any supplied metadata, pixel file
+geometry (sector, mask, WCS, epoch and file name) or measured contrast curve
+values. File locations may change, so a prepared scene can be copied or moved
+to another folder. For the example call, `scene_request.json` is:
 
 ```json
 {
@@ -453,7 +464,7 @@ When a contrast curve was supplied, its separations, magnitudes, band and
 source are part of the request as well. A different request raises:
 
 ```text
-ValueError: scene request differs from the retained scene_request.json; use a new output_dir for a different request
+ValueError: scene request differs from the retained scene_request.json at <field>; use a new output_dir
 ```
 
 A non-empty directory without a `scene_request.json` cannot be resumed. This

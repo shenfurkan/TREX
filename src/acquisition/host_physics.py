@@ -223,7 +223,12 @@ def select_host_physics(target: Dict[str, Any], tic_row: Optional[Dict[str, Any]
         mass, mass_err, mass_source = resolve_target_mass(target, tic_mass)
         if mass is None:
             raise ValueError("Gaia DR3 host has no permitted mass source (FLAME, g R^2/G, TIC v8)")
-        return {"teff_k": teff, "radius_solar": radius, "mass_solar": mass, "mass_solar_err": mass_err,
+        return {"teff_k": teff, "radius_solar": radius, "mass_solar": mass,
+                "mass_solar_err": mass_err,
+                "radius_solar_err": _symmetric_error(
+                    target.get("radius_gspphot_lower_solar"), target.get("radius_gspphot_upper_solar")),
+                "teff_k_err": _symmetric_error(
+                    target.get("teff_gspphot_lower_k"), target.get("teff_gspphot_upper_k")),
                 "field_sources": {"teff_k": GAIA_GSPPHOT_SOURCE, "radius_solar": GAIA_GSPPHOT_SOURCE,
                                   "mass_solar": mass_source}}
     elif tic_physics is not None:
@@ -236,6 +241,9 @@ def select_host_physics(target: Dict[str, Any], tic_row: Optional[Dict[str, Any]
         if None not in (evolved_teff, evolved_radius, mass):
             return {"teff_k": evolved_teff, "radius_solar": evolved_radius, "mass_solar": mass,
                     "mass_solar_err": _symmetric_error(values.get("mass_lower_solar"), values.get("mass_upper_solar")),
+                    "radius_solar_err": _symmetric_error(
+                        values.get("radius_lower_solar"), values.get("radius_upper_solar")),
+                    "teff_k_err": _finite_positive(values.get("teff_err_k")),
                     "field_sources": {"teff_k": GAIA_GSP_SPEC_SOURCE,
                                       "radius_solar": GAIA_FLAME_SPEC_SOURCE,
                                       "mass_solar": GAIA_FLAME_SPEC_SOURCE}}
@@ -243,4 +251,56 @@ def select_host_physics(target: Dict[str, Any], tic_row: Optional[Dict[str, Any]
                          "and a GSP-Spec/FLAME-Spec solution")
     return {"teff_k": tic_physics["teff_k"], "radius_solar": tic_physics["radius_solar"],
             "mass_solar": tic_physics["mass_solar"], "mass_solar_err": tic_physics["mass_solar_err"],
+            "radius_solar_err": tic_physics["radius_solar_err"], "teff_k_err": tic_physics["teff_k_err"],
             "field_sources": dict.fromkeys(("teff_k", "radius_solar", "mass_solar"), source)}
+
+
+def target_stellar_measure(physics: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Joint five-node Gauss-Hermite grid over the selected host's mass, radius and Teff errors.
+
+    The independent normal grid is the smallest joint measure the engine's
+    target-grid route accepts while carrying all three selected catalogue
+    uncertainties. Missing or non-positive nodes leave the caller's fixed host
+    unchanged rather than clipping an interval or inventing an error.
+    """
+    axes = []
+    for name in ("mass_solar", "radius_solar", "teff_k"):
+        mean = physics.get(name)
+        error = physics.get(name + "_err")
+        if any(isinstance(value, bool) or not isinstance(value, (int, float))
+               or not math.isfinite(value) for value in (mean, error)):
+            return None
+        if mean <= 0.0 or error <= 0.0:
+            return None
+        axes.append((float(mean), float(error)))
+    import numpy as np
+
+    nodes, weights = np.polynomial.hermite.hermgauss(5)
+    standard = nodes * math.sqrt(2.0)
+    normal_weights = weights / math.sqrt(math.pi)
+    points = [[mean + error * value for value in standard] for mean, error in axes]
+    if any(value <= 0.0 for axis in points for value in axis):
+        return None
+    # One quantile picks the node, and the transit's shape follows the stellar density: in density order the
+    # likelihood is smooth along that quantile, which importance and nested sampling need. The sum is unchanged.
+    rows = sorted(((m, r, t, float(a * b * c)) for m, a in zip(points[0], normal_weights)
+                   for r, b in zip(points[1], normal_weights) for t, c in zip(points[2], normal_weights)),
+                  key=lambda row: (row[0] / row[1] ** 3, row[2]))
+    mass, radius, teff, node_weights = (list(column) for column in zip(*rows))
+    sources = physics.get("field_sources") or {}
+    labels = ", ".join(sorted({str(value) for value in sources.values() if value}))
+    return {
+        "mass_solar": mass,
+        "radius_solar": radius,
+        "teff_k": teff,
+        "weights": node_weights,
+        "method": (
+            "independent five-node Gauss-Hermite quadrature of the selected host catalogue "
+            "mass, radius and Teff 1-sigma intervals" + (f" ({labels})" if labels else "")
+        ),
+        "limitations": (
+            "Independent mass, radius and Teff marginals from the selected catalogue's "
+            "reported intervals; their covariance is not reported and not modelled. "
+            "Catalog formal errors can underestimate external systematics; no inflation is applied."
+        ),
+    }

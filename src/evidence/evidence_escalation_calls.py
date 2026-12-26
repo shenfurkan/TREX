@@ -78,8 +78,9 @@ _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN: int = 18
 # default and cap above.
 # A batched deletion reserves (N/2) * 3d * 111 logical calls before dispatch; at
 # N=3,200, d=4 that is 2,131,200, so the old 2,000,000 cap forced the scalar path.
-# Twice that reservation, rounded down to whole millions, is 4,000,000 here:
-# enough for the measured ~1.53M-call runs and a worst-case batch.
+# Four reservations rounded up to whole millions gives 12,000,000 here: enough
+# for the deletion batches needed to reach the evidence tolerance in every
+# dimension; reservations under one million get twice themselves.
 _BLACKJAX_SAMPLER_NAME: str = "blackjax-nss-experimental"
 
 

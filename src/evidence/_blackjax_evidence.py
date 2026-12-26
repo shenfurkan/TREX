@@ -534,6 +534,16 @@ def _integrate_positions(self, values, key, tolerance, ceiling, seed, *, checkpo
         batch_setup_ended = _host_clock()
         segment_seconds["live_preparation"] += batch_setup_ended - batch_setup_started
         last_stage_end = batch_setup_ended
+        if (self.batched and not batched
+                and self.integrand.device.platform not in ("cpu", "interpreter")):
+            # Scalar device slices synchronize every inner step on the host, so
+            # the remaining tail would cost far more wall time than the whole
+            # batched run; stop at the last complete batch as truncated instead.
+            failure, stop_reason = (
+                "accelerator likelihood budget is below one complete batched deletion batch",
+                "truncated",
+            )
+            break
         batched_record = replacement_stack = None
         if batched:
             padded = True

@@ -4,6 +4,26 @@ Format follows Keep a Changelog. Versions follow Semantic Versioning.
 Dates are release dates; the scenario framework and methods follow the cited
 literature and the pages under `docs/`.
 
+## [Unreleased]
+
+### Fixed
+
+- `trex.toi` removed the light of the other stars in the aperture twice: SPOC's PDCSAP flux already has it
+  subtracted, and the engine subtracts it again. Every transit looked deeper by one over the target's share of the
+  aperture (`CROWDSAP`): about 2 % for an isolated star, 77 % for TOI-1201. All `trex.toi` results of 1.0.4 and
+  earlier carry this error.
+- A prepared star continues after its folder was moved; a request that really differs names the field.
+- Nested sampling on the graphics card no longer falls into a very slow tail near its call limit, and the limit leaves
+  room to converge (TOI-482, TOI-1923, TOI-5374).
+- A sector whose transit lies off a constant period is folded on its own measured time.
+
+### Added
+
+- `trex.toi` carries the 1-sigma errors of the target's mass, radius and temperature through every scenario.
+- `trex.toi` finds and uses a public ExoFOP contrast table; `--no-contrast-lookup` turns that off. New bands:
+  WIYN/NESSI 562 and 832 nm, Keck/NIRC2 Kcont.
+- A warning when even the winning explanation fits the light curve badly.
+
 ## [1.0.4] - 2026-12-20
 
 ### Added

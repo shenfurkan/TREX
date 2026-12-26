@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trex"
-version = "1.0.4"
+version = "1.0.5.dev0"
 description = "GPU-accelerated false-positive probabilities for TESS planet candidates"
 readme = "README.md"
 authors = [{ name = "Furkan Şen" }]

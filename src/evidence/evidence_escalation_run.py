@@ -296,7 +296,7 @@ def run_nested_escalation(
     )
     requested_estimator = _nested_estimator_requested()
     auto_gpu = (requested_estimator is None and n_live_points is None
-                and baseline is None and target_distribution is None
+                and baseline is None
                 and joint_observations is None
                 and _accelerator_nested_estimator_available())
     fallback_estimator = "dynesty" if auto_gpu else None

@@ -206,6 +206,13 @@ def _tess_equivalent_curve(scene, band, separations, magnitudes, source):
 
     host_teff = scene.Teff_K
     host_radius = scene.R_s_Rsun
+    if (host_teff is None or host_radius is None) and scene.target_distribution is not None:
+        from trex.evidence.host_measure import HostMeasure
+
+        measure = HostMeasure(scene.target_distribution, scene.feh_dex)
+        if measure.marginals is None:
+            host_teff = measure.marginal_median("teff_k")
+            host_radius = measure.marginal_median("radius_solar")
     if host_teff is None or host_radius is None:
         raise ValueError(
             "a {0}-band contrast curve needs the measured host effective temperature "

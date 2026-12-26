@@ -1,5 +1,5 @@
 """MC-pilot defensive importance, before the existing nested escalation."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import contextvars
 from contextvars import ContextVar
 import hashlib
@@ -213,6 +213,25 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
     ordered = sorted(failures, key=lambda index: (index in required, float(weighted[index])), reverse=True)
     probs, _ = escalation._normalize_probabilities(weighted)
 
+    plans = {}
+
+    def scenario_plan(index):
+        if index not in plans:
+            if index < escalation.N_TARGET_SCENARIOS:
+                distribution = inputs.get("target_distribution")
+                plan = escalation._target_plan_entry(
+                    index, **({"target_distribution": distribution} if distribution is not None else {}))
+            else:
+                plan = _neighbor_plan_entry(
+                    index, inputs.get("nearby_stars"), inputs["target_feh"],
+                    (inputs.get("folded") or {}).get("host_depth_ppm", inputs["depth_ppm"])
+                    * escalation.FRACTION_PER_PART_PER_MILLION,
+                    inputs.get("stellar_light"),
+                    **({"joint_observations": inputs["joint_observations"]} if inputs.get("joint_observations") is not None else {}),
+                )
+            plans[index] = plan
+        return plans[index]
+
     def refine(index):
         """One scenario's refinement record, sampled a second time when a scenario that matters is refused.
 
@@ -241,18 +260,7 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
         points = state["centres"].get(str(index))
         if points is None:
             return {"status": "unavailable", "reason": "no finite MC pilot centres"}
-        if index < escalation.N_TARGET_SCENARIOS:
-            distribution = inputs.get("target_distribution")
-            plan = escalation._target_plan_entry(
-                index, **({"target_distribution": distribution} if distribution is not None else {}))
-        else:
-            plan = _neighbor_plan_entry(
-                index, inputs.get("nearby_stars"), inputs["target_feh"],
-                (inputs.get("folded") or {}).get("host_depth_ppm", inputs["depth_ppm"])
-                * escalation.FRACTION_PER_PART_PER_MILLION,
-                inputs.get("stellar_light"),
-                **({"joint_observations": inputs["joint_observations"]} if inputs.get("joint_observations") is not None else {}),
-            )
+        plan = scenario_plan(index)
         if plan is None:
             return {"status": "unavailable", "reason": "scenario plan unavailable"}
         seed = int(np.random.SeedSequence([state["seed"], index, attempt]).generate_state(1, dtype=np.uint32)[0])
@@ -304,9 +312,15 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
         record.update(status="accepted" if reason is None else "unresolved", reason=reason)
         return record
 
-    # Required scenarios after the current one start early to keep the accelerators
-    # busy; records are committed in order, so the stopping rule sees what the
-    # sequential loop saw.
+    # A scenario with a continuous host distribution compiles a much larger
+    # kernel; running it beside another refinement shares one device and slows both.
+    def continuous_host(index):
+        if state["centres"].get(str(index)) is None:
+            return False
+        plan = scenario_plan(index)
+        distribution = None if plan is None else plan.get("host_distribution")
+        return distribution is not None and HostMeasure(distribution, None).marginals is not None
+
     workers = concurrent_scenarios()
     pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
     futures = {}
@@ -318,13 +332,16 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
                     and sum(float(probs[key]) for key in waiting) <= escalation.MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY
                     and not escalation.residual_could_flip_decision(outcome["lnZ"], waiting, period_days=period_days)):
                 break
-            if pool is None:
+            isolated = pool is not None and continuous_host(index)
+            if pool is None or isolated:
+                if isolated and futures:
+                    wait(tuple(futures.values()))
                 record = refine(index)
             else:
                 for ahead in ordered[position:position + workers]:
-                    if ahead not in futures and (ahead == index or ahead in required):
+                    if (ahead == index or ahead in required) and not continuous_host(ahead) and ahead not in futures:
                         futures[ahead] = pool.submit(contextvars.copy_context().run, refine, ahead)
-                record = futures.pop(index).result()
+                record = futures.pop(index).result() if index in futures else refine(index)
             name = escalation._scenario_name(index)
             outcome["attempts"][name] = record
             if record["status"] == "accepted":

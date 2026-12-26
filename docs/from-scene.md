@@ -384,9 +384,10 @@ Requirements:
   passed to `from_scene`.
 
 TREX evaluates companion contrasts in the TESS band. A curve measured in a
-retained native band (`Keck/NIRC2.Brgamma`, `Keck/NIRC2.J`,
+retained native band (`Keck/NIRC2.Brgamma`, `Keck/NIRC2.J`, `Keck/NIRC2.Kcont`,
 `Gemini/Zorro.EO_562`, `Gemini/Zorro.EO_832`, `Gemini/Alopeke.EO_562`,
-`Gemini/Alopeke.EO_832`, `GAIA/GAIA3.G`) is converted once, at binding, to a
+`Gemini/Alopeke.EO_832`, `WIYN/NESSI.NB562`, `WIYN/NESSI.NB832`,
+`GAIA/GAIA3.G`) is converted once, at binding, to a
 conservative TESS-equivalent curve through that band's retained photon response
 and the scene's measured host Teff and radius; the native curve is kept under
 `contrast_provenance.native_curve`. A scene without a measured host Teff or

@@ -149,10 +149,11 @@ Acquire the scene for TIC `ID` from public archives, then bind it.
 | `contrast_curve`, `contrast_band` | none | Optional measured curve, as in `from_scene` |
 | `**binding` | none | Remaining `bind_scene` arguments; `depth_ppm` is already bound by the named argument |
 
-`output_dir` must be empty or an exact repeat of the same `scene_request.json`.
-A different request raises, so two scenes never mix in one directory. Every
-stage whose retained record is `"available"` is reused on a rerun; target-pixel
-products are revalidated on every rerun.
+`output_dir` must be empty or repeat the same `scene_request.json` by data
+identity (file locations may differ). A different request raises and names the
+field, so two scenes never mix in one directory. Every stage whose retained
+record is `"available"` is reused on a rerun; target-pixel products are
+revalidated on every rerun.
 
 Returns a bound `target`. See [From a TIC ID](from-tic.md).
 
@@ -960,17 +961,23 @@ status is `ok`, `3` when the demonstration ran but its status is not `ok`, and
 
 ```text
 python -m trex.toi TIC DIRECTORY [--toi 5960.01] [--draws N] [--seed S] [--prepare]
-                   [--contrast-curve FILE --contrast-band BAND]
+                   [--contrast-curve FILE --contrast-band BAND] [--no-contrast-lookup]
 ```
 
 Runs every TOI of the star (or only `--toi`) from its TIC number:
 NASA Exoplanet Archive TOI ephemeris, duration and depth with their published
-uncertainties; every SPOC 2-minute PDCSAP sector, its slow trend divided out
+uncertainties; every SPOC 2-minute PDCSAP sector, put back into the light of the whole aperture with its
+`CROWDSAP` (`F = c F_pdc + (1 - c)`, `σ = c σ_pdc`), because the engine removes the other stars' light itself;
+its slow trend divided out
 (Savitzky-Golay, window max(3 T14, 1 d), every TOI transit and this TOI's
 half-phase window masked); the other TOIs' transits removed (a TOI without a period loses only its
 listed transit, and beside your own signal a TOI without an epoch or duration stays in; both are warned about);
 `calibrate_trex_noise` on the native cadences; whole-orbit phase bins;
-`target.from_tic`; `calc_probs` at `--draws` (default 1,000,000). TOIs without
+`target.from_tic`; `calc_probs` at `--draws` (default 1,000,000). When the
+scene's selected host carries finite positive 1σ mass, radius and temperature
+intervals, the acquired scene includes their joint Gauss-Hermite
+`target_distribution` and the calculation marginalizes over it; otherwise the
+fixed target values are used. TOIs without
 a published period are not run; `not_run.json` names every listed TOI without a result and why. When the catalogue mid-transit
 uncertainty exceeds a tenth of T14 in a sector, the transit is looked for in the light curve within 3 sigma,
 best-placed sector first; each sector where it is seen at 7.1 sigma corrects the period and epoch for the next
@@ -984,9 +991,16 @@ archive query. `--prepare`
 stops before `calc_probs`, so a host without a GPU can acquire everything and a
 GPU host can compute the probabilities later from the same directory. `--contrast-curve` takes a high-resolution imaging
 limit of the star (two columns, or a Gemini speckle table as ExoFOP holds it, of which only the measured annuli are read)
-and `--contrast-band` its filter, as in `from_scene`; it limits the unseen companions. Give both again when you rerun the
-folder; one prepared without a curve cannot take it later. In Python,
-`run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False, signal=None, contrast_curve=None, contrast_band=None)`
+and `--contrast-band` its filter, as in `from_scene`; it limits the unseen companions. Without `--contrast-curve`,
+`trex.toi` reads the star's ExoFOP target page, keeps its measured sensitivity tables whose facility, instrument and filter
+map to a retained photon response, prefers the band nearest the TESS passband (832 nm over 562 nm, then J, Brγ and
+Kcont) and then the newest ExoFOP file within a band, saves the table under `contrast_curves/` with `exofop.json`,
+and prints the file name, band, observation date and download address it used; when ExoFOP lists none it says so and
+applies no measured curve. `--no-contrast-lookup` turns that lookup off and keeps the scene curve-free. A rerun reuses that saved table without querying ExoFOP again. A folder whose retained
+scene was prepared without a
+measured curve keeps that request and does not acquire one later. Give both values again when you rerun a folder
+prepared with an explicit curve; one prepared without a curve cannot take it later. In Python,
+`run_toi(tic_id, output_dir, *, toi=None, draws=1_000_000, random_seed=None, cache_dir=None, prepare_only=False, signal=None, contrast_curve=None, contrast_band=None, contrast_lookup=True)`
 returns `{toi: target}`. `signal` runs a signal of your own instead of a listed TOI: a mapping with
 `period_days`, `epoch_btjd`, `duration_hours` and `depth_ppm`, and optionally `period_error_days` and
 `epoch_error_days` (on the command line `--period`, `--epoch`, `--duration`, `--depth`, `--period-error`,

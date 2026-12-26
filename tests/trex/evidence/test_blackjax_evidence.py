@@ -727,25 +727,39 @@ def test_batched_ceiling_falls_back_to_scalar_without_overshoot(device, budget):
     expected = scalar.integrate(positions, key, **controls)
     actual = batched.integrate(positions, key, **controls)
     _batch_counts(actual)
-    assert actual.n_likelihood_calls == expected.n_likelihood_calls == budget
+    if device.platform in ("cpu", "interpreter"):
+        assert actual.n_likelihood_calls == expected.n_likelihood_calls == budget
+        assert actual.stop_reason == expected.stop_reason == "truncated"
+        assert actual.budget_exhausted and actual.stopped_short
+        assert actual.log_evidence == expected.log_evidence
+        assert actual.likelihood_call_breakdown == expected.likelihood_call_breakdown
+        assert actual.batches[-1].batched_slices is None
+        assert actual.batches[-1].calls_after == budget
+        assert actual.batches[-1].slices
+        for batch in actual.batches:
+            reserve = batch.dead_indices.size * actual.num_inner_steps * SLICE_CALL_BOUND
+            assert (batch.batched_slices is not None) == (budget - batch.calls_before >= reserve)
+        if budget == 5000:
+            assert any(batch.batched_slices is not None for batch in actual.batches)
+            assert actual.physical_likelihood_calls is None
+        else:
+            assert actual.slice_execution == "scalar-device-loop"
+            assert actual.physical_likelihood_calls == budget
+        np.testing.assert_array_equal(actual.final_state.particles.position, expected.final_state.particles.position)
+        np.testing.assert_array_equal(actual.dead_log_volumes, expected.dead_log_volumes)
+        return
+    # On an accelerator the scalar tail would synchronize every inner step;
+    # stop at the last complete batched deletion instead of dispatching it.
     assert actual.stop_reason == expected.stop_reason == "truncated"
     assert actual.budget_exhausted and actual.stopped_short
-    assert actual.log_evidence == expected.log_evidence
-    assert actual.likelihood_call_breakdown == expected.likelihood_call_breakdown
-    assert actual.batches[-1].batched_slices is None
-    assert actual.batches[-1].calls_after == budget
-    assert actual.batches[-1].slices
-    for batch in actual.batches:
-        reserve = batch.dead_indices.size * actual.num_inner_steps * SLICE_CALL_BOUND
-        assert (batch.batched_slices is not None) == (budget - batch.calls_before >= reserve)
+    assert actual.n_likelihood_calls <= budget
+    assert "complete batched deletion batch" in actual.failure_reason
+    assert all(batch.batched_slices is not None for batch in actual.batches)
     if budget == 5000:
-        assert any(batch.batched_slices is not None for batch in actual.batches)
+        assert actual.batches
         assert actual.physical_likelihood_calls is None
     else:
-        assert actual.slice_execution == "scalar-device-loop"
-        assert actual.physical_likelihood_calls == budget
-    np.testing.assert_array_equal(actual.final_state.particles.position, expected.final_state.particles.position)
-    np.testing.assert_array_equal(actual.dead_log_volumes, expected.dead_log_volumes)
+        assert not actual.batches and actual.n_likelihood_calls == 32
 
 
 def test_batched_invalid_numerics_fail_whole_batch_without_committing_deaths(device):

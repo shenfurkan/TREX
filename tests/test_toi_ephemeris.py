@@ -36,9 +36,10 @@ def _depth(row, curves):
 def test_a_drifted_period_is_corrected_and_every_sector_kept():
     row, curves = _row(PERIOD + 1.8e-4), _curves([2475.0, 3210.0, 3800.0])
     drifted = _depth(row, {2: curves[2]})
-    refined, kept, dropped, shifts = _placed_sectors(row, [row], curves)
+    refined, kept, dropped, shifts, alignment = _placed_sectors(row, [row], curves)
     assert drifted[0] < 0.25e6 * DEPTH, f"the drift must hide the transit for this test to mean anything: {drifted}"
     assert sorted(kept) == [1, 2, 3] and not dropped, f"kept {sorted(kept)}, dropped {dropped}"
+    assert not alignment
     assert refined["pl_orbper"] == pytest.approx(PERIOD, abs=0.1 * DURATION / 600), f"shifts {shifts}"
     measured, error = _depth(refined, kept)
     assert measured == pytest.approx(1e6 * DEPTH, rel=0.05), f"{measured} +- {error} ppm"
@@ -46,13 +47,13 @@ def test_a_drifted_period_is_corrected_and_every_sector_kept():
 
 def test_a_precise_ephemeris_is_left_alone():
     row, curves = _row(PERIOD, 1e-6), _curves([2475.0, 3210.0])
-    refined, kept, dropped, shifts = _placed_sectors(row, [row], curves)
-    assert refined is row and sorted(kept) == [1, 2] and not dropped and not shifts
+    refined, kept, dropped, shifts, alignment = _placed_sectors(row, [row], curves)
+    assert refined is row and sorted(kept) == [1, 2] and not dropped and not shifts and not alignment
 
 
 def test_a_sector_without_a_visible_transit_is_left_out():
     row, curves = _row(PERIOD), _curves([2475.0, 3210.0], depth=0.0)
-    _, kept, dropped, _ = _placed_sectors(row, [row], curves)
+    _, kept, dropped, _, _ = _placed_sectors(row, [row], curves)
     assert sorted(kept) == [1] and sorted(dropped) == [2], f"kept {sorted(kept)}, dropped {dropped}"
 
 

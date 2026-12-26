@@ -132,17 +132,17 @@ def _captured_nested_call(monkeypatch):
 
 def test_blackjax_route_default_matches_the_calibrated_known_z_configuration(monkeypatch):
     """The escalation route passes the calibrated 3,200-live controls and the
-    derived 4,000,000-call ceiling from the production contract."""
+    derived 12,000,000-call ceiling from the production contract."""
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "blackjax")
     escalation, kwargs = _captured_nested_call(monkeypatch)
 
     assert kwargs["n_live_points"] == escalation._BLACKJAX_CALIBRATED_LIVE_POINTS == 3200
-    assert kwargs["max_likelihood_calls"] == 4_000_000
+    assert kwargs["max_likelihood_calls"] == 12_000_000
     assert kwargs["max_likelihood_calls"] == escalation._blackjax_likelihood_call_cap(3200)
     assert kwargs["evidence_tolerance"] == 0.05
 
 
-@pytest.mark.parametrize("live,cap", [(3200, 4_000_000), (5000, 6_000_000)])
+@pytest.mark.parametrize("live,cap", [(3200, 12_000_000), (5000, 16_000_000)])
 def test_blackjax_explicit_live_count_is_honoured(monkeypatch, live, cap):
     from trex.evidence import evidence_escalation as escalation
     from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
@@ -320,7 +320,7 @@ def test_blackjax_low_level_default_is_the_calibrated_configuration(monkeypatch,
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "blackjax")
     controls = _entry_controls(monkeypatch, entry, case)
     assert controls.n_live_points == 3200
-    assert controls.max_likelihood_calls == 4_000_000
+    assert controls.max_likelihood_calls == 12_000_000
     assert controls.max_likelihood_calls == nested._blackjax_call_ceiling(3200, 1600, 12)
 
 

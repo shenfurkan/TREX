@@ -17,6 +17,7 @@ from trex.evidence._jax_unit_integrand import FixedHostPlanetUnitIntegrand, Unit
 from trex.foundation.constants import G, Msun, Rsun
 from trex.foundation import physical_constants as physical
 from trex.populations import priors
+from trex.populations.mass_ratio_priors import _stellar_mass_ratio_floors, broken_power_law_coefficients
 
 
 class CharacterizedHostUnitIntegrand:
@@ -40,10 +41,31 @@ class CharacterizedHostUnitIntegrand:
                      else FixedHostEclipsingPairUnitIntegrand(reference.base, device=device))
         self.cdf = models.jax.device_put(self.measure.cdf, device)
         if self.measure.marginals is None:
+            values = self.measure.values
+            masses = np.asarray(values["mass_solar"], dtype=np.float64)
+            radii = np.asarray(values["radius_solar"], dtype=np.float64)
+            teffs = np.asarray(values["teff_k"], dtype=np.float64)
             u1, u2 = self.measure.coefficients()
             self.rows = tuple(models.jax.device_put(value, device) for value in (
-                self.measure.values["mass_solar"], self.measure.values["radius_solar"],
-                self.measure.values["teff_k"], u1, u2))
+                masses, radii, teffs, u1, u2))
+            if self.planet:
+                period_days = float(reference.base.period_days)
+                axis = (physical.GRAVITATIONAL_CONSTANT_CGS * masses * Msun
+                        * (period_days * physical.SECONDS_PER_DAY) ** 2
+                        / (4.0 * math.pi ** 2)) ** (1.0 / 3.0) / (radii * Rsun)
+                self.node_axis = models.jax.device_put(axis, device)
+                self.node_high_mass = models.jax.device_put(
+                    masses > priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, device)
+            else:
+                q_masses = np.maximum(masses, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
+                q_floor = _stellar_mass_ratio_floors(q_masses)
+                lower, _twin_lower, a1, a2, i1, i2, i3 = broken_power_law_coefficients(
+                    q_floor, np.full(q_floor.shape, priors.MOE2017_Q_SLOPE_HIGH),
+                    np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION))
+                self.q_rows = tuple(models.jax.device_put(value, device) for value in (
+                    q_floor, lower, a1, a2, i1, i2, i3))
+                self.node_support = models.jax.device_put(
+                    masses >= priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR, device)
 
     def _view(self, point):
         jax, jnp = models.jax, models.jnp
@@ -52,6 +74,17 @@ class CharacterizedHostUnitIntegrand:
             index = jnp.minimum(jnp.searchsorted(self.cdf, point[-1], side="left"), self.cdf.shape[0] - 1)
             mass, radius, teff, u1, u2 = (row[index] for row in self.rows)
             valid, clamped = jnp.asarray(True), jnp.asarray(False)
+            view = copy.copy(self.base)
+            view.host_mass, view.host_radius, view.host_teff = mass, radius, teff
+            view.u_coeffs = jnp.stack((u1, u2))
+            if self.planet:
+                view.a_rs = self.node_axis[index]
+                view.high_mass_radius_prior = self.node_high_mass[index]
+                return view, jnp.asarray(True), valid, clamped
+            view.q_floor, view.steep_lower, view.a1, view.a2, view.i1, view.i2, view.i3 = (
+                row[index] for row in self.q_rows)
+            view.s = priors.MOE2017_Q_SLOPE_HIGH + 1.0
+            return view, self.node_support[index], valid, clamped
         else:
             p = self.measure.marginals
             unit = point[-3:]

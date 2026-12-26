@@ -825,9 +825,10 @@ BlackJAX nested slice sampling is tried first on a GPU, as described above.
 `TREX_NESTED_ESTIMATOR=dynesty` turns it off. Its status in this version:
 
 - It runs at 3,200 live points, with a logical-call ceiling derived from the live
-  count and dimension: 4,000,000 at 3,200 live in four dimensions. A lower
-  explicit live count is refused; a higher one is honoured but is not labelled
-  calibrated.
+  count and dimension: four reservations rounded up to whole millions (12,000,000
+  in four and five dimensions, 16,000,000 in six or seven, 20,000,000 in eight).
+  A lower explicit live count is refused; a higher one is honoured but is not
+  labelled calibrated.
 - It passed preregistered synthetic controls with a known answer: a
   four-parameter Gaussian met 48/50 within 0.1 nat in each of two independent
   50-seed runs, and a one-parameter exponential met 100/100 within 0.1 nat. The
@@ -944,11 +945,17 @@ whether the result applies to a given signal.
 - **Stellar relations are not a characterization.** The mass–radius–temperature
   spline is used to build scenario models. The cool-dwarf node vector is
   retained as an uncalibrated scenario grid, not as a measured stellar
-  posterior. The target's mass and radius are fixed scene inputs and their
-  uncertainties are not marginalized. A resolved neighbour may supply a
-  characterized stellar measure, in which case the evidence integrates over it;
-  otherwise its mass and radius are fixed. Limb-darkening coefficient
-  uncertainty is not marginalized.
+  posterior. A scene may supply a joint `target_distribution` (the `trex.toi`
+  TIC acquisition supplies a finite 125-node Gauss-Hermite grid whenever the
+  selected host carries finite positive 1σ mass, radius and temperature
+  intervals); its evidence integrates over the target nodes, assuming
+  independent catalogue intervals without covariance or error inflation.
+  Without a target distribution the target's mass and radius are fixed scene
+  inputs. A resolved neighbour may supply a characterized stellar measure, in
+  which case the evidence integrates over it; otherwise its mass and radius
+  are fixed. Limb-darkening coefficient uncertainty is not marginalized
+  independently; coefficients follow each target-distribution node's
+  temperature, mass and radius.
 - **The aperture model is approximate and uncalibrated.** `target.from_tic`
   derives aperture flux shares from catalogue TESS magnitudes through a fixed
   0.75-pixel circular Gaussian PSF on the SPOC aperture mask. The real TESS

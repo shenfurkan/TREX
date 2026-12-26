@@ -233,9 +233,10 @@ TESS band. [From a scene](from-scene.md).
 ### Why is my contrast curve's band refused?
 
 TREX evaluates companion contrasts in the TESS band. A curve measured in a
-retained native band (Keck/NIRC2 Br-gamma or J, Gemini Zorro or 'Alopeke 562 or
-832 nm, Gaia G) is converted conservatively to the TESS band through that
-filter's retained photon response and the measured host Teff and radius. Any
+retained native band (Keck/NIRC2 Br-gamma, J or Kcont, Gemini Zorro or 'Alopeke
+562 or 832 nm, WIYN NESSI 562 or 832 nm, Gaia G) is converted conservatively to
+the TESS band through that filter's retained photon response and the measured
+host Teff and radius. Any
 other band has no retained response, and converting it with a neighbouring
 filter would add an unvalidated step to every companion decision, so it is
 refused.
@@ -416,7 +417,7 @@ read the scenario's status and reason.
 | `contrast_band is required with contrast_curve and must name the band the curve was measured in` | Curve supplied without its band | Name the band the curve was measured in |
 | `contrast curve separations must be positive and strictly increasing` | Malformed curve | Fix the table; separations must be positive and increase, with at least two finite points |
 | `TRILEGAL population has no simulated star fainter than the target` | Population and target are inconsistent | Re-acquire the population for this field and target |
-| `scene request differs from the retained scene_request.json` | A new acquisition reused an old output directory with different settings | Use a new output directory |
+| `scene request differs from the retained scene_request.json at <field>` | A new acquisition reused an old output directory with different settings or data | Use a new output directory; the message names the differing field |
 | `checkpoint inputs or calculation controls changed` | A resume used different draws, inputs or estimator | Use the original settings or start a new checkpoint |
 | `unknown TREX nested estimator '...'; select dynesty or blackjax` | Invalid `TREX_NESTED_ESTIMATOR` | Use `dynesty` or `blackjax` |
 | `native Gaussian baseline requires dynesty; BlackJAX baseline escalation is unsupported` | A `baseline` was supplied with BlackJAX selected | Select dynesty or omit the baseline |

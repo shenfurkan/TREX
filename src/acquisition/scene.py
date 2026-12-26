@@ -26,8 +26,8 @@ from astropy.coordinates import SkyCoord
 from trex.app.scene import TargetScene, _metallicity_record, measured_contrast_curve, with_measured_contrast_curve
 from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC
 
-from .aperture import (_catalog_aperture_reach, acquire_catalog_aperture, colourless_aperture_upper_fraction,
-                       load_catalog_aperture_geometry)
+from .aperture import (_catalog_aperture_reach, acquire_catalog_aperture, catalog_tess_magnitudes,
+                       colourless_aperture_upper_fraction, load_catalog_aperture_geometry)
 from .difference_image import locate_event
 from .tpf import acquire_tpf_products
 from .field import FIELD_CONTEXT_FILE, TIC_NEIGHBORS_QUERY_FILE, acquire_field_context
@@ -35,7 +35,7 @@ from .gaia_sources import GAIA_CONE_QUERY_FILE
 from .identity import exact_identifier
 from .tic import TIC_TARGET_QUERY_FILE
 from .evolved_host import acquire_evolved_host_parameters
-from .host_physics import needs_evolved_host_rung, select_host_physics
+from .host_physics import needs_evolved_host_rung, select_host_physics, target_stellar_measure
 from .metallicity import acquire_metallicity, local_population_metallicity, neighbor_feh_prior
 from .lamost_dr4 import read_lamost_dr4
 from .host_distributions import neighbor_parameter_entry
@@ -282,6 +282,46 @@ def _separations_from_target(target, neighbors):
     return [{**neighbor, "separation_arcsec": float(value)} for neighbor, value in zip(neighbors, separations)]
 
 
+def _scene_request_identity(request):
+    """Request with file locations reduced to names, leaving the data identity."""
+    identity = dict(request)
+    for key in ("trilegal_population", "lamost_response"):
+        if identity.get(key) is not None:
+            identity[key] = Path(identity[key]).name
+    if isinstance(identity.get("aperture_inputs"), list):
+        identity["aperture_inputs"] = [
+            {**item, "path": Path(item["path"]).name} if isinstance(item, dict) and "path" in item else item
+            for item in identity["aperture_inputs"]]
+    contrast = identity.get("contrast_curve")
+    if isinstance(contrast, dict) and "source" in contrast:
+        identity["contrast_curve"] = {**contrast, "source": Path(str(contrast["source"])).name}
+    return identity
+
+
+def _scene_request_difference(retained, requested, field=None):
+    """Name the first field where two scene requests differ, or None when equal."""
+    if isinstance(retained, dict) and isinstance(requested, dict):
+        for key in sorted(set(retained) | set(requested)):
+            name = key if field is None else f"{field}.{key}"
+            if key not in retained or key not in requested:
+                return name
+            difference = _scene_request_difference(retained[key], requested[key], name)
+            if difference is not None:
+                return difference
+        return None
+    if isinstance(retained, list) and isinstance(requested, list):
+        if len(retained) != len(requested):
+            return field
+        for index, (left, right) in enumerate(zip(retained, requested)):
+            difference = _scene_request_difference(left, right, f"{field}[{index}]")
+            if difference is not None:
+                return difference
+        return None
+    if isinstance(retained, bool) != isinstance(requested, bool) or retained != requested:
+        return field
+    return None
+
+
 def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=None, policy=None,
                          search_radius_arcsec=DEFAULT_SEARCH_RADIUS_ARCSEC, trilegal_population=None,
                          contrast_curve=None, contrast_band=None, target_metallicity=None, lamost_response=None,
@@ -378,8 +418,14 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             raise ValueError(
                 "output_dir is non-empty without a scene_request.json; it cannot be resumed "
                 "and every retained file must belong to one scene")
-        if {**existing, "depth_ppm": request["depth_ppm"]} != request:
-            raise ValueError("scene request differs from the retained scene_request.json; use a new output_dir")
+        retained_identity = _scene_request_identity(existing)
+        request_identity = _scene_request_identity(request)
+        retained_identity.pop("depth_ppm", None)
+        request_identity.pop("depth_ppm", None)
+        difference = _scene_request_difference(retained_identity, request_identity)
+        if difference is not None:
+            raise ValueError(
+                f"scene request differs from the retained scene_request.json at {difference}; use a new output_dir")
         # The depth only selects which retained neighbours are characterized further.
         write_json(request_path, request)
     else:
@@ -417,6 +463,9 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     target_id = target["source_id"]
     neighbor_ids = [neighbor["source_id"] for neighbor in neighbors]
     source_ids = [target_id, *neighbor_ids]
+    # A missing Gaia brightness refuses the catalog aperture; check it before
+    # requesting the expensive host tables and waiting on their archives.
+    catalog_tess_magnitudes([target, *neighbors])
     cone = gaia_field_cone(target, neighbors)
     host = _find_available(output / "host", "host_tables_*.json", source_ids)
     if host is None:
@@ -436,6 +485,7 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             raise AcquisitionError("Gaia GSP-Spec/FLAME-Spec host parameters unavailable: "
                                    + str(evolved_host.get("reason")))
     physics = select_host_physics(target, tic, evolved_host=None if evolved_host is None else evolved_host["fields"])
+    target_measure = target_stellar_measure(physics)
     if target.get("parallax_mas") is None:
         raise AcquisitionError("Gaia DR3 host lacks the parallax a scene requires")
 
@@ -568,7 +618,10 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         tic_id, target, neighbors, output / "difference-image", transport, **event)
     scene = TargetScene(
         tic_id=int(tic["ID"]), ra_deg=target["ra_deg"], dec_deg=target["dec_deg"],
-        M_s_Msun=physics["mass_solar"], R_s_Rsun=physics["radius_solar"], Teff_K=physics["teff_k"],
+        M_s_Msun=None if target_measure is not None else physics["mass_solar"],
+        R_s_Rsun=None if target_measure is not None else physics["radius_solar"],
+        Teff_K=None if target_measure is not None else physics["teff_k"],
+        target_distribution=target_measure,
         Tmag=tess_mag, plx_mas=target["parallax_mas"], sectors=sectors,
         contrast_separations=None, contrast_values=None, resolved_neighbors=resolved,
         target_aperture_flux_fractions=fractions[target_id], N_background=int(background["star_count"]),
@@ -591,6 +644,9 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         "depth_ppm": depth_ppm, "aperture_method": aperture["method"],
         "host_field_sources": {**physics["field_sources"], "tess_mag": tess_relation,
                                "parallax_mas": "gaia-dr3-astrometry"},
+        **({"target_stellar_measure": {
+            "method": target_measure["method"], "limitations": target_measure["limitations"]}}
+           if target_measure is not None else {}),
         "minimum_capable_aperture_flux_fraction": threshold,
         "gaia_cone_radius_arcsec": cone_radius, "aperture_reach_arcsec": reach,
         "limitations": [

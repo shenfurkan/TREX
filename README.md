@@ -42,9 +42,11 @@ star = stars["5960.01"]
 print(star.FPP, star.NFPP)
 ```
 
-TREX runs on Linux and WSL with Python 3.12-3.14. Without an NVIDIA GPU the same code runs on
-the processor, but a full run then takes hours; a smaller install without CUDA is
-described under [Installation](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/installation.md).
+The star needs TESS 2-minute light curves, and a known TOI needs a published period; otherwise TREX says so and stops.
+
+TREX needs Linux and Python 3.12-3.14. Without an NVIDIA GPU the same code runs on the processor, but a full run
+then takes hours. [Installation](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/installation.md) covers other
+systems and a smaller install without CUDA.
 There is also an [example notebook](https://github.com/shenfurkan/TREX/blob/v1.0.4/examples/toi.ipynb),
 and `python -m trex.example trex-demo` checks your install
 offline: about half a minute on a laptop GPU, about four minutes without one.
@@ -178,9 +180,11 @@ FPP. If we have misread something, please tell us. Equations and sources are on 
 |---|---|---|
 | Neighbour stars | TESS Input Catalog positions | Gaia DR3, moved to the date of the observation |
 | Light-collecting aperture | a 5×5 pixel square when none is given | the aperture of the TESS pipeline, required |
+| Light of other stars in the aperture | the user must supply a curve that still contains it | `trex.toi` puts back what the TESS pipeline subtracted, so it is removed once, not twice |
 | Combining sectors | equal weight | weighted by each sector's measured noise |
 | Timing of the transits | the user supplies the folded light curve | `trex.toi` measures the transit time in every sector and corrects the period and epoch when the sectors drift apart |
 | Neighbour without mass, radius or temperature | estimated from its colours, then solar values | other catalogues or a stellar model; otherwise it is reported, never set to solar |
+| Target mass, radius and temperature uncertainty | one fixed value per star | `trex.toi` carries the selected host's reported 1σ intervals as a joint grid when all three exist |
 | Background stars | Gaia by default; the TRILEGAL option (the only source in 1.0.x) sends right ascension in degrees where hours are expected, so a star at 100 degrees is simulated at 60 | TRILEGAL at the star's own position |
 | Dust in the TRILEGAL field | the server's default everywhere | read from a dust map for that field |
 | Chance of a background star | star density times separation squared, at most one | expected number of stars in the circle, density times πr², at most one |
@@ -203,6 +207,7 @@ FPP. If we have misread something, please tell us. Equations and sources are on 
 | Repeating a run | draws follow the global random state | the same seed gives the same draws |
 | Hardware | CPU, optionally parallel | NVIDIA GPU by default, one or several; CPU as the fallback |
 | Getting the data | light curve supplied by the user | one command for a known TOI, with alternative archives for several inputs |
+| High-resolution imaging | a contrast curve supplied by the user | `trex.toi` takes a supplied curve or finds the star's ExoFOP public measured sensitivity table and names the table it used |
 
 </details>
 
@@ -214,21 +219,22 @@ visible-band imaging and a companion table from MOLUSC, and it lets you leave ex
 
 ## Ten known TOIs, measured
 
-These measurements precede the final review repairs. One command per star, 1,000,000 draws per explanation, TESS data and public catalogues only. No star was
-left out or replaced because of its result.
+One command per star, 1,000,000 draws per explanation, TESS data and public catalogues only. No star was
+left out or replaced because of its result. The four stars dated 25 December were measured while 1.0.4 was being finished; the
+others before its last repairs.
 
-| TOI | Known as | FPP | NFPP | Time | GPU |
-|---|---|---|---|---|---|
-| 5960.01 | planet | < 1e-15 | < 1e-15 | 6.4 min | RTX 3050 Ti |
-| 5793.01 | planet | < 1e-15 | < 1e-15 | 8.1 min | RTX 3050 Ti |
-| 834.01 | planet | < 1e-15 | < 1e-15 | 11.9 min | RTX 3050 Ti |
-| 490.01 | planet | 0.0007 | < 1e-15 | 16.1 min | T4, shared |
-| 7058.01 | planet | 0.0032 | < 1e-15 | 10.6 min | T4, shared |
-| 1201.01 * | planet | 0.013 | 3e-13 | 9.0 min | RTX 3050 Ti |
-| 620.01 | planet | 0.078 | < 1e-15 | 17.0 min | RTX 3050 Ti |
-| 1432.01 * | planet | 0.115 | 2e-13 | 18.9 min | T4, shared |
-| 390.01 | false positive | 1.000 | 0.066 | 11.9 min | T4, shared |
-| 2541.01 * | false positive | 1.000 | 1.000 | 24.5 min | T4, shared |
+| TOI | Known as | FPP | NFPP | Time | GPU | Measured |
+|---|---|---|---|---|---|---|
+| 5960.01 | planet | < 1e-15 | < 1e-15 | 6.4 min | RTX 3050 Ti | 22-23 December |
+| 5793.01 | planet | 0.00005 | < 1e-15 | 13.4 min | T4, shared | 25 December |
+| 834.01 | planet | < 1e-15 | < 1e-15 | 11.9 min | RTX 3050 Ti | 22-23 December |
+| 490.01 | planet | 0.0007 | < 1e-15 | 16.1 min | T4, shared | 22-23 December |
+| 7058.01 | planet | 0.0032 | < 1e-15 | 10.6 min | T4, shared | 22-23 December |
+| 1201.01 * | planet | 0.013 | 2e-12 | 7.5 min | RTX 3050 Ti | 25 December |
+| 620.01 | planet | 0.11 - 0.12 in five runs | < 1e-15 | 11.3 - 14.8 min | T4, shared | 25 December |
+| 1432.01 * | planet | 0.066 | 9e-13 | 24.2 min | RTX 3050 Ti | 25 December |
+| 390.01 | false positive | 1.000 | 0.066 | 11.9 min | T4, shared | 22-23 December |
+| 2541.01 * | false positive | 1.000 | 1.000 | 24.5 min | T4, shared | 22-23 December |
 
 "Shared" means that two or three stars ran at once on a pair of T4 cards. Downloads come on top and took
 5-25 minutes per star where we timed them, depending on the archives. The runs used 3.0-5.4 GB of memory,
@@ -275,14 +281,6 @@ few for a rate, and TREX also used the images in and out of transit, which TRICE
 
 \* The sectors of these two stars disagree by several minutes. TREX aligned them; the light curve given to TRICERATOPS was
 not aligned.
-
-## Good to know
-
-- TREX does not search for transits, and it does not confirm planets.
-- It weighs a fixed list of explanations. Something outside that list gets no probability.
-- The one-command route uses TESS 2-minute light curves. A star without them, or a known TOI without a
-  published period, is not run.
-- A star much closer than one pixel, or a companion too close to see, can stay ambiguous.
 
 ## Documentation
 

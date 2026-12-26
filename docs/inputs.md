@@ -29,7 +29,7 @@ under slightly different argument names:
 | `calc_probs` / `run_trex_vetting` | Shape | Unit | Enforced rule |
 |---|---|---|---|
 | `time` | 1-D, at least 2 points | days from the transit midpoint | real, finite; same length as the flux array |
-| `flux_0` / `flux` | same shape as `time` | normalized relative flux | real, finite |
+| `flux_0` / `flux` | same shape as `time` | normalized relative flux of the whole aperture ([below](#flux-and-its-uncertainty)) | real, finite |
 | `flux_err_0` / `sigma` | scalar, or same shape as `flux` | normalized relative flux | real, finite, strictly positive |
 | `P_orb` / `period_days` | scalar | days | finite, positive; a period interval is refused |
 | `depth_ppm` | scalar | ppm | finite, positive; binding also requires `< 10⁶` |
@@ -92,6 +92,15 @@ must be the native TDB days.
 `flux` is normalized relative flux; out of transit it should be approximately
 1. TREX does not renormalize the curve, so any out-of-transit offset you leave
 in is seen by every scenario.
+
+It must be the light of the whole aperture, other stars included. TREX removes
+the other stars' constant light itself, for each possible host, with the
+scene's aperture shares. SPOC's `PDCSAP_FLUX` already has it removed for the
+target, so passing that column as it is removes it twice and makes every
+transit too deep. Put it back sector by sector with the `CROWDSAP` value `c` of
+the light-curve header, after dividing by the median: `F = c F_pdc + (1 − c)`,
+`σ = c σ_pdc`. `SAP_FLUX` needs no change. `depth_ppm` is the depth in that same
+curve. `python -m trex.toi` does this for you.
 
 `sigma` is one fixed uncertainty for the whole run: a scalar shared by every
 point (the TRICERATOPS convention) or one propagated value per point. Calibrate
@@ -634,8 +643,9 @@ Rules:
 - no monotonicity requirement on the delta magnitudes; a non-monotonic measured
   curve is used as measured,
 - the band must be TESS or a retained native band (`Keck/NIRC2.Brgamma`,
-  `Keck/NIRC2.J`, `Gemini/Zorro.EO_562`, `Gemini/Zorro.EO_832`,
-  `Gemini/Alopeke.EO_562`, `Gemini/Alopeke.EO_832`, `GAIA/GAIA3.G`); TESS is
+  `Keck/NIRC2.J`, `Keck/NIRC2.Kcont`, `Gemini/Zorro.EO_562`,
+  `Gemini/Zorro.EO_832`, `Gemini/Alopeke.EO_562`, `Gemini/Alopeke.EO_832`,
+  `WIYN/NESSI.NB562`, `WIYN/NESSI.NB832`, `GAIA/GAIA3.G`); TESS is
   matched case-insensitively,
 - a native-band curve is converted once, at binding, to a conservative
   TESS-equivalent curve through the band's retained photon response and the

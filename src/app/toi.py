@@ -46,6 +46,7 @@ from scipy.optimize import least_squares
 
 from trex import __version__
 from trex.acquisition.transport import DEFAULT_USER_AGENT, sleep_before_retry
+from trex.app.contrast_lookup import public_contrast_curve
 from trex.app.scene import measured_contrast_curve
 from trex.app.target import target
 from trex.foundation.errors import TrexEvidenceUnavailableError
@@ -263,6 +264,23 @@ def _light_curves(search, download_dir):
     return _curves_by_sector(downloaded)
 
 
+def _aperture_total(curve, sector):
+    """Normalized PDCSAP flux put back into the light of the whole aperture.
+
+    PDCSAP already has the other stars' constant light, a share ``1 - CROWDSAP``, subtracted (NASA TESS GI,
+    "Understanding Crowding", section 5; Stumpe et al. 2012, Sec. X). The engine removes that light itself,
+    for each possible host with the scene's own shares, so leaving it out here would remove it twice.
+    """
+    share = curve.meta.get("CROWDSAP")
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0.0 < share <= 1.0:
+        raise ValueError(f"the SPOC light curve of sector {sector} has no valid CROWDSAP; its flux cannot be "
+                         "put into the frame of the whole aperture")
+    framed = curve.copy()
+    framed.flux = share * curve.flux + (1.0 - share)
+    framed.flux_err = share * curve.flux_err
+    return framed
+
+
 def _curves_by_sector(downloaded):
     curves = {}
     for curve in downloaded:
@@ -272,7 +290,7 @@ def _curves_by_sector(downloaded):
                 f"sector {sector} has more than one SPOC 2-minute light curve; "
                 "inspect the MAST search results for duplicate products"
             )
-        curves[sector] = curve.remove_nans().normalize()
+        curves[sector] = _aperture_total(curve.remove_nans().normalize(), sector)
     if not curves:
         raise RuntimeError(
             "MAST returned no SPOC 2-minute light curves; retry the query or report missing archive products"
@@ -358,7 +376,7 @@ def _tpf_paths(search, download_dir):
 
 
 def spoc_light_curves(tic_id, download_dir):
-    """Every sector's SPOC 2-minute PDCSAP light curve, normalized, keyed by sector."""
+    """Every sector's SPOC 2-minute PDCSAP light curve, as relative flux of the whole aperture, keyed by sector."""
     return _light_curves(_spoc_search(tic_id), download_dir)
 
 
@@ -499,8 +517,8 @@ def _placed_sectors(row, rows, curves):
               for sector, curve in curves.items()}
     limit = TIMING_WARNING_DURATION_FRACTION * duration
     if not timing or None in timing.values() or max(timing.values()) <= limit:
-        refined, shifts = _aligned(row, row, rows, curves, {}) if curves else (row, {})
-        return refined, dict(curves), {}, shifts
+        refined, shifts, alignment = _aligned(row, row, rows, curves, {}) if curves else (row, {}, {})
+        return refined, dict(curves), {}, shifts, alignment
     time_btjd, flux, sigma, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
     free = _outside_transits(time_btjd, [other for other in rows if other is not row], max(cadence_days.values()))
     correction = np.zeros(2)  # epoch and period [d]
@@ -526,9 +544,10 @@ def _placed_sectors(row, rows, curves):
             covariance = covariance - np.outer(gain, gain) * (spread ** 2 - error ** 2)
             shifts[int(sector)] = shift
     refined = {**row, "pl_tranmid": row["pl_tranmid"] + float(correction[0]), "pl_orbper": period + float(correction[1])}
+    alignment = {}
     if kept:
-        refined, shifts = _aligned(row, refined, rows, kept, shifts)
-    return refined, kept, dropped, shifts
+        refined, shifts, alignment = _aligned(row, refined, rows, kept, shifts)
+    return refined, kept, dropped, shifts, alignment
 
 
 def _timing_uncertainty_days(row, time, period, epoch):
@@ -660,7 +679,8 @@ def _aligned(listed, row, rows, curves, shifts):
     The box search places an event to minutes, and a catalogue ephemeris can be wrong by more than its error. The
     models hold mid-transit at the fold's zero, so a common offset skews the fitted shape, and a drift between sectors
     smears the ingress into one that no circular orbit has. A common offset moves the epoch; a drift is replaced by
-    the straight line through the sector times, only when that line keeps every sector placed.
+    the straight line through the sector times, only when that line keeps every sector placed. When the sectors still
+    lie off that line, each measured sector offset is returned so the sector can be folded at its own mid-transit time.
     """
     period, epoch, duration = _runnable_ephemeris(row)[:3]
     rows = [row if other is listed else other for other in rows]
@@ -676,29 +696,30 @@ def _aligned(listed, row, rows, curves, shifts):
             if found is not None:
                 timed[sector] = found
     if not timed:
-        return row, shifts
+        return row, shifts, {}
     orbit = np.array([orbits[sector] for sector in timed])
     offset, error = np.array(list(timed.values())).T
     common = float(np.average(offset, weights=error ** -2.0))
+    alignment = {}
     if np.max(np.abs(offset - common) / error) > 3.0 and np.unique(orbit).size > 1:
         line, covariance = np.polyfit(orbit, offset, 1, w=1.0 / error, cov="unscaled")
         placed = np.column_stack((list(orbits.values()), np.ones(len(orbits))))
         if np.sqrt(np.einsum("ij,jk,ik->i", placed, covariance, placed)).max() > TIMING_WARNING_DURATION_FRACTION * duration:
-            return row, shifts
+            return row, shifts, {}
         scatter = offset - np.polyval(line, orbit)
         if np.max(np.abs(scatter) / error) > 5.0:
             print(f"warning: {_label(row)}: the sector transit times lie up to {np.max(np.abs(scatter)) * 1440.0:.0f} min off any "
-                  "constant period; one fold smears the transit, and a planet can look like a false positive",
-                  file=sys.stderr, flush=True)
+                  "constant period; each sector is folded on its own measured mid-transit time", file=sys.stderr, flush=True)
+            alignment = {int(sector): float(value) for sector, value in zip(timed, scatter)}
     elif abs(common) > 3.0 / math.sqrt(np.sum(error ** -2.0)):
         line = (0.0, common)
     else:
-        return row, shifts
+        return row, shifts, {}
     listed_period, listed_epoch = _runnable_ephemeris(listed)[:2]
     measured = {int(sector): float(epoch - listed_epoch + orbits[sector] * (period - listed_period) + timed[sector][0])
                 for sector in timed}
     return ({**row, "pl_tranmid": row["pl_tranmid"] + float(line[1]), "pl_orbper": period + float(line[0])},
-            {**shifts, **measured})
+            {**shifts, **measured}, alignment)
 
 
 def _event_depths_ppm(row, catalogue, measured, error):
@@ -812,7 +833,7 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
     """Prepare one TOI's folded light curve and scene, then compute its probabilities."""
     configure_host_allocator()
     started = time.monotonic()
-    row, curves, unplaced, shifts = placed
+    row, curves, unplaced, shifts, alignment = placed
     rows = [row if other is listed else other for other in rows]
     period, epoch, duration, depth = _runnable_ephemeris(row)
     if unplaced:
@@ -842,6 +863,10 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
         raise ValueError(f"most of this signal's transits are those of a known TOI of the star ({known}); "
                          "run that one with --toi")
     time_btjd, flux, sigma_native, sectors = (array[keep] for array in (time_btjd, flux, sigma_native, sectors))
+    if alignment:
+        time_btjd = time_btjd.copy()
+        for sector, residual in alignment.items():
+            time_btjd[sectors == sector] -= residual
     observed = sorted(int(sector) for sector in np.unique(sectors))
     noise = calibrate_trex_noise(time_btjd, flux, sigma_native, sectors, period_days=period,
                                  epoch_btjd=epoch, duration_days=duration,
@@ -854,22 +879,28 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
     weights = {sector: float(np.sum(sigma[sectors == sector] ** -2.0)) for sector in observed}
     folded_time, folded_flux, folded_sigma, widths, bin_weights = _folded(
         time_btjd, flux, sigma, sectors, period, epoch, duration, exposure)
-    listed_depth, (shown_depth, shown_error) = depth, _event_depth_ppm(folded_time, folded_flux, folded_sigma,
-                                                                       period, duration)
-    depth, depth_sigma, least_depth = _event_depths_ppm(row, listed_depth, shown_depth, shown_error)
+    shown_depth, shown_error = _event_depth_ppm(folded_time, folded_flux, folded_sigma, period, duration)
+    # A listed depth is the target's own; the light curve's is a share of the whole aperture's light.
+    share = float(np.average([curves[sector].meta["CROWDSAP"] for sector in observed],
+                             weights=[weights[sector] for sector in observed]))
+    framed = {**row, **{key: share * row[key] for key in ("pl_trandep", "pl_trandeperr1") if _positive(row, key)}}
+    listed_depth, depth = depth, framed["pl_trandep"]
+    depth, depth_sigma, least_depth = _event_depths_ppm(framed, depth, shown_depth, shown_error)
     if timing is None:
         host_logger(__name__).warning(
             "%s: the ephemeris has no errors, so the fold may smear ingress and egress", _label(row))
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "inputs.json").write_text(json.dumps({
         "toi": listed, "sectors": observed, "event_shift_days_by_sector": shifts,
+        "fold_alignment_days_by_sector": alignment,
         "unplaced_sector_timing_uncertainty_days": unplaced,
         "masked_sibling_tois": [other["toi"] for other in siblings],
         "trend_window_days": max(TREND_WINDOW_DURATIONS * duration, MINIMUM_TREND_WINDOW_DAYS),
         "farthest_transit_timing_uncertainty_days": timing,
         "cadences_kept": int(time_btjd.size), "noise": noise,
         "depth": {"used_ppm": depth, "listed_ppm": listed_depth, "light_curve_ppm": shown_depth,
-                  "light_curve_error_ppm": shown_error, "least_for_a_host_ppm": least_depth},
+                  "light_curve_error_ppm": shown_error, "least_for_a_host_ppm": least_depth,
+                  "target_share_of_aperture_light": share},
     }, indent=1, allow_nan=False, default=str) + "\n", encoding="utf-8")
     np.savetxt(directory / "folded_light_curve.csv", np.column_stack([folded_time, folded_flux, folded_sigma, widths]),
                delimiter=",", comments="", header="days_from_mid_transit,flux,flux_error,bin_width_days")
@@ -937,7 +968,7 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
 
 
 def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed=None, cache_dir=None,
-            prepare_only=False, signal=None, contrast_curve=None, contrast_band=None):
+            prepare_only=False, signal=None, contrast_curve=None, contrast_band=None, contrast_lookup=True):
     """Run every TOI of TIC ``tic_id`` (or only ``toi``, e.g. "181.01") into ``output_dir``.
 
     Returns ``{toi: target}``; each target carries ``FPP``, ``NFPP`` and
@@ -956,6 +987,8 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
     ``contrast_curve`` is a measured high-resolution imaging limit of the star and
     ``contrast_band`` the filter it was taken in, as in ``target.from_scene``; it
     limits the unseen companions. A folder prepared without it cannot take it later.
+    When ``contrast_curve`` is omitted, a public ExoFOP table in a retained response
+    band is used unless ``contrast_lookup`` is false.
     """
     if isinstance(tic_id, bool) or not isinstance(tic_id, (int, np.integer)) or tic_id <= 0:
         raise ValueError("tic_id must be a positive integer; pass the star's TIC number as the first argument")
@@ -1027,6 +1060,29 @@ def run_toi(tic_id, output_dir, *, toi=None, draws=PRODUCTION_DRAWS, random_seed
         _runnable_ephemeris(row)
         if not prepare_only:
             _refuse_symlink_result(output / _folder(row) / "result")
+    retained_contrast_free = False
+    if contrast_curve is None:
+        for request_path in output.glob("*/scene/scene_request.json"):
+            try:
+                request = json.loads(request_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(request, dict) and not request.get("contrast_curve"):
+                retained_contrast_free = True
+                break
+    if contrast_curve is None and contrast_lookup and not retained_contrast_free:
+        found = public_contrast_curve(int(tic_id), output)
+        if found is None:
+            print(f"TIC {tic_id}: no ExoFOP public contrast table in a retained band; "
+                  "no measured contrast curve is applied", file=sys.stderr, flush=True)
+        else:
+            contrast_curve, contrast_band, table = found
+            details = [table["band"]]
+            if table.get("observed_utc"):
+                details.append(f"observed {table['observed_utc']}")
+            details.append(table["download_url"])
+            print(f"TIC {tic_id}: using the ExoFOP public contrast table {table['filename']} "
+                  f"({'; '.join(details)})", file=sys.stderr, flush=True)
     if draws == PRODUCTION_DRAWS and not prepare_only and _cpu_only():
         print(CPU_PRODUCTION_WARNING, file=sys.stderr, flush=True)
     started = time.monotonic()
@@ -1074,6 +1130,8 @@ def main(arguments=None):
                              "or a Gemini speckle table from ExoFOP.")
     parser.add_argument("--contrast-band", metavar="BAND",
                         help="Filter of that curve, e.g. Gemini/Zorro.EO_832, Keck/NIRC2.Brgamma or TESS.")
+    parser.add_argument("--no-contrast-lookup", action="store_false", dest="contrast_lookup", default=True,
+                        help="Do not apply a public ExoFOP contrast table automatically.")
     own = parser.add_argument_group("a signal without a TOI number (the first four together)")
     own.add_argument("--period", type=float, dest="period_days", help="Orbital period [days].")
     own.add_argument("--epoch", type=float, dest="epoch_btjd", help="One mid-transit time [BJD - 2457000].")
@@ -1089,7 +1147,8 @@ def main(arguments=None):
     try:
         stars = run_toi(options.tic_id, options.directory, toi=options.toi, draws=options.draws,
                         random_seed=options.seed, prepare_only=options.prepare, signal=signal or None,
-                        contrast_curve=options.contrast_curve, contrast_band=options.contrast_band)
+                        contrast_curve=options.contrast_curve, contrast_band=options.contrast_band,
+                        contrast_lookup=options.contrast_lookup)
     except KeyboardInterrupt:
         print("interrupted; retained files are kept; rerun the same command to resume",
               file=sys.stderr, flush=True)
@@ -1111,7 +1170,7 @@ def main(arguments=None):
                 print(f"{label}: without the pixel evidence (not calibrated), estimated "
                       f"FPP={pixels['fpp_without_pixels']:.3g} NFPP={pixels['nfpp_without_pixels']:.3g}", flush=True)
             for item in star.trex_result.diagnostics:
-                if item.name == "unsampled-support" and item.status == "warn":
+                if item.name in {"unsampled-support", "winning-explanation-fit"} and item.status == "warn":
                     print(f"{label}: {item.message}", flush=True)
     if not options.prepare and (options.directory / NOT_RUN_FILE).is_file():
         not_run = json.loads((options.directory / NOT_RUN_FILE).read_text(encoding="utf-8"))

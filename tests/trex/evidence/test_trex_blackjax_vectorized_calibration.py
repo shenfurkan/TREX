@@ -1,6 +1,6 @@
 """Fresh known-evidence assessment of the vectorized production NSS route.
 
-The calibrated configuration is 3,200 live points with the derived call ceiling
+The calibrated configuration is 3,200 live points with the call ceiling of its time
 (4,000,000 at 4-D, 12 inner steps), deletion=1600, 0.05-nat stopping and the
 unchanged 0.1-nat/48-of-50 C4 bar. It passed at 48-49/50 in four independent
 50-seed cohorts (2026-11-10).

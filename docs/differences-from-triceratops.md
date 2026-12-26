@@ -57,8 +57,9 @@ On an admitted GPU an eligible scenario is tried first with the BlackJAX
 nested-slice route and falls back to dynesty; a CPU run uses dynesty.
 `TREX_NESTED_ESTIMATOR` selects one of them explicitly. The
 escalation route runs BlackJAX at 3,200 live points, with a logical-call
-ceiling derived from the run's live count and dimension (4,000,000 at 3,200
-live in four dimensions). The preregistered 4-D Gaussian known-Z control met
+ceiling derived from the run's live count (four reservations rounded up to
+whole millions: 12,000,000 at 3,200 live in four or five dimensions, 16,000,000
+in six or seven, 20,000,000 in eight). The preregistered 4-D Gaussian known-Z control met
 48/50 within 0.1 nat in each of two independent 50-seed cohorts (fresh local
 and remote); the 1-D exponential control met 100/100 within 0.1 nat. The
 reported error in the pooled Gaussian control was about 10% below the observed
@@ -322,17 +323,24 @@ matched-input comparison reports joint differences rather than a single cause.
   host parameters; this does not remove a resolved Gaia source from the
   aperture scene. A caller-built scene can mark a source as dilution-only
   with `eclipse_host_eligible: false`.
-- **Target without catalogue physics.** A scene can carry a
-  `target_distribution` (mass, radius and Teff) instead of fixed target values.
-  The same per-draw target sample then enters the target, bound-companion and
-  diluted scenarios. It requires the reference TESS light, dynesty escalation
-  and support inside the bound-companion mass domain. The target metallicity
-  is still required.
+- **Target stellar uncertainty.** A TIC scene whose selected host carries
+  reported 1σ mass, radius and temperature intervals also supplies a joint
+  125-node Gauss-Hermite `target_distribution` instead of one fixed target
+  point (`trex.toi` records this measure under `target_stellar_measure`). The
+  same per-draw target sample then enters the target, bound-companion and
+  diluted scenarios. It requires the reference TESS light and support inside
+  the bound-companion mass domain; the target metallicity is still required.
+  The grid assumes independent catalogue intervals; covariance is not
+  reported or modelled and no inflation of formal errors is applied. Missing
+  or non-positive intervals keep the fixed target values.
 - **Contrast-curve band.** TREX evaluates companion contrasts in the TESS band.
+  Without a curve the scene states the catalog resolution limit; `python -m trex.toi` also looks up the star's public
+  ExoFOP measured sensitivity tables in a retained band when no explicit curve is supplied.
   `target.from_tic` and `target.from_scene` accept a measured TESS-band curve
   directly, or a curve in a retained native band (`Keck/NIRC2.Brgamma`,
-  `Keck/NIRC2.J`, `Gemini/Zorro.EO_562`, `Gemini/Zorro.EO_832`,
-  `Gemini/Alopeke.EO_562`, `Gemini/Alopeke.EO_832`, `GAIA/GAIA3.G`), converted
+  `Keck/NIRC2.J`, `Keck/NIRC2.Kcont`, `Gemini/Zorro.EO_562`,
+  `Gemini/Zorro.EO_832`, `Gemini/Alopeke.EO_562`, `Gemini/Alopeke.EO_832`,
+  `WIYN/NESSI.NB562`, `WIYN/NESSI.NB832`, `GAIA/GAIA3.G`), converted
   once at acquisition or scene binding to a conservative TESS-effective limit
   using the retained photon response and measured host Teff/R; any other band
   is refused.
@@ -439,7 +447,9 @@ the likelihood (`docs/inputs.md`).
   effect on FPP has no fixed sign.
 - The M-dwarf eclipsing-binary q law is the solar-type Moe & Di Stefano law;
   it is uncalibrated for M dwarfs.
-- Limb-darkening coefficient uncertainty is not marginalized.
+- Limb-darkening coefficient uncertainty is not marginalized independently
+  of the host parameters; coefficients follow each target-distribution node's
+  temperature, mass and radius.
 - The background-imaging mask cannot exclude companions inside the inner
   working angle or beyond the measured contrast curve.
 - Background stars have no retained sky positions, so an individual simulated
