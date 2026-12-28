@@ -942,6 +942,11 @@ whether the result applies to a given signal.
 - **The scenario inventory is fixed.** Explanations outside it receive no
   probability mass. The net effect of an omitted population on FPP has no fixed
   sign.
+- **A transit does not weigh the object.** Eclipsing stars start at 0.1 solar
+  masses, so a brown dwarf or a lighter star of planetary size counts as a planet.
+  A Jupiter-sized candidate needs a mass measurement.
+- **Mixed exposure times.** The route that weighs observations with different
+  exposure times together has not yet given a final FPP on a real star.
 - **Priors are population assumptions.** The radius, eccentricity, multiplicity
   and background distributions are not fitted to the target. The M-dwarf
   eclipsing-binary mass-ratio law is the solar-type Moe & Di Stefano law,

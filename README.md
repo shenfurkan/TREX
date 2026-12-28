@@ -63,11 +63,13 @@ real one. There are 15 explanations for the target and three more for every neig
 cause the dip, each with at least a million systems. The systems do not depend on each other, which is
 exactly the work a GPU is good at: it calculates thousands of them at the same time.
 
-| How long it takes | |
-|---|---|
-| 40 known stars, two stars at a time sharing two NVIDIA T4 cards | half were done within **12 minutes**; average 13, shortest 5, longest 32 |
-| TOI-1201 b: those cards, then four processor cores only | 7 minutes, then **3.1 hours** |
-| TOI-2541.01, the same way | 5 minutes, then **1.8 hours** |
+Half of 40 known stars finished within **12 minutes** on two NVIDIA T4 cards, two stars at a time. The average
+was 13 minutes, the shortest 5 and the longest 32. Without a GPU the same calculation takes hours:
+
+| Star | Two T4 cards, shared with a second star | Four processor cores |
+|---|---|---|
+| TOI-1201 b | 7 minutes | 3.1 hours |
+| TOI-2541.01 | 5 minutes | 1.8 hours |
 
 Downloading a star's data comes on top, 5-25 minutes where we timed it. A single TRICERATOPS run is
 shorter: 2-8 minutes on four processor cores for eleven of the twelve stars it finished in the
@@ -165,9 +167,8 @@ dominate. `result/scenarios.csv` lists every explanation with its own probabilit
 can see *what* TREX suspects and which observation would settle it: imaging for a hidden
 companion, radial velocities for a second star, a ground-based transit for a neighbour.
 
-If the evidence is missing or the calculation has not settled, leave both
-probabilities unavailable. Read the reason and next action in
-`result/failure.json` when present. If the run stopped before writing a
+If the evidence is missing or the calculation has not settled, TREX gives neither
+probability. The reason and the next step are in `result/failure.json` when present. If the run stopped before writing a
 result, check the command's error message. [Reading the output](docs/outputs.md)
 explains how to distinguish a refusal, a failed calculation and a pause.
 
@@ -288,7 +289,7 @@ The two it missed have neighbours 3 and 7 arcseconds away, well inside one 21-ar
 
 We gave both programs the same fourteen known stars, fresh 1.0.5 prepared
 workspaces, a light curve folded from the same sectors and one million draws
-per scenario, with the aperture light removed once. TRICERATOPS 1.0.20 ran
+per scenario, with the aperture light removed once. TRICERATOPS 1.1.0 ran
 five times with different random numbers, TREX once. The cells show FPP,
 with NFPP where it changes the reading. TOI-1358 and 1536 stopped in TRICERATOPS
 itself (`lnZ_SEB`).
@@ -319,21 +320,10 @@ establish a population rate.
 \* The sectors of these two stars disagree by several minutes. TREX aligned them; the light curve given to TRICERATOPS was
 not aligned.
 
-## What it cannot do yet
+## Where we are heading
 
-- **It does not confirm planets.** A low FPP is strong support. Confirmation takes other observations.
-- **It cannot weigh anything.** A brown dwarf or a very small star can be the size of a giant planet, and
-  its dip looks the same. TREX's eclipsing stars start at 0.1 solar masses, so a lighter object counts as
-  a planet. For anything the size of Jupiter, measure the mass.
-- **Its limits are borrowed.** How often TREX's 1% is really 1% needs a much larger test on stars it has
-  never seen. We have not done that.
-- **The odds cover the explanations on its list.** Something nobody thought of gets no probability.
-- **The one-command route needs TESS 2-minute data.** Other light curves have to be prepared first.
-- **Mixed exposure times are new ground.** TREX can weigh observations with different exposure times
-  together, but no real star has yet given a final FPP that way.
-
-**Where we are heading:** most stars under 15 minutes (30 of the 40 above already are), a proper
-calibration, and other telescopes. The physics of a transit is the same whoever is watching.
+We want most stars to finish in under 15 minutes (30 of the 40 above already do), a proper
+calibration on many more stars, and support for other telescopes. The physics of a transit is the same whoever is watching.
 TESS is today's data; Roman is the next we have in mind.
 
 ## Documentation
