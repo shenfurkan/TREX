@@ -13,7 +13,6 @@ import pytest
 
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.models.noise import calibrate_trex_noise
-from trex.models.red_noise import out_of_transit_mask
 
 PERIOD_DAYS = 2.0
 DURATION_DAYS = 0.1
@@ -57,12 +56,11 @@ def _calibrate(series, **kwargs):
 def test_default_mask_still_excludes_only_the_circular_half_phase():
     time, *_ = _series()
     record = _calibrate(_series())
-    expected = np.count_nonzero(
-        out_of_transit_mask(time, period_days=PERIOD_DAYS, epoch_btjd=EPOCH_BTJD,
-                            duration_days=DURATION_DAYS, exclusion_factor=(DURATION_DAYS + CADENCE_DAYS) / DURATION_DAYS)
-        & out_of_transit_mask(time, period_days=PERIOD_DAYS, epoch_btjd=EPOCH_BTJD + PERIOD_DAYS / 2,
-                              duration_days=DURATION_DAYS, exclusion_factor=(DURATION_DAYS + CADENCE_DAYS) / DURATION_DAYS)
-    )
+    half_window = 0.5 * (DURATION_DAYS + CADENCE_DAYS)
+    primary = np.abs((time - EPOCH_BTJD + PERIOD_DAYS / 2) % PERIOD_DAYS - PERIOD_DAYS / 2)
+    secondary = np.abs(
+        (time - (EPOCH_BTJD + PERIOD_DAYS / 2) + PERIOD_DAYS / 2) % PERIOD_DAYS - PERIOD_DAYS / 2)
+    expected = int(np.count_nonzero((primary > half_window) & (secondary > half_window)))
     assert record["secondary_mask"] == "circular-half-phase-window"
     assert record["sectors"]["1"]["out_of_transit_sample_count"] == expected
     assert [window["role"] for window in record["event_windows"]] == ["primary", "circular-half-phase"]

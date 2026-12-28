@@ -1,9 +1,10 @@
 # TREX documentation index
 
-For a new or returning reader: this page is the entry point to every TREX
-documentation page, in reading order. TREX `1.0.4` estimates conditional
-false-positive probabilities for TESS transit signals using the scenario
-framework of Giacalone et al. (2021). It does not validate or confirm planets.
+TREX estimates conditional false-positive probabilities for detected signals
+using the scenario framework of Giacalone et al. (2021). It does not validate
+or confirm planets. These pages include [development changes](../CHANGELOG.md).
+Check the installed version and the [aperture correction](inputs.md#flux-and-its-uncertainty)
+when interpreting earlier `trex.toi` results.
 
 TREX implements the TRICERATOPS scenario framework (Giacalone et al. 2021) for
 TESS light curves, with differences listed on the
@@ -16,10 +17,9 @@ In one comparison on two targets (LHS 3844 b and TOI-1333.01), shared prepared
 inputs, seed 1729 and 1,000,000 initial draws per scenario, TREX's isolated
 target-planet effective sample size was 17.7 and 16.5 times that of parallel
 TRICERATOPS 1.1.0; this is one scenario on two targets, not a speed measurement
-at matched accuracy. Batched likelihood evaluation runs on NVIDIA GPUs by
-default and on the CPU otherwise; a no-CUDA install of the same package uses
-`requirements-nocuda.txt` and `pip install --no-deps trex`. On CPU, 1,000,000
-draws per scenario take hours.
+at matched accuracy. Batched likelihood evaluation uses a visible NVIDIA GPU
+by default and runs on the CPU otherwise. A [no-CUDA installation](installation.md#without-cuda)
+is available. On CPU, 1,000,000 draws per scenario take hours.
 
 ## Reading order
 

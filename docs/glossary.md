@@ -27,9 +27,10 @@ BJD minus 2457000; and barycentric dynamical time, a barycentric timescale that
 runs uniformly apart from small relativistic corrections. BJD and BTJD both count
 in it and differ only by that offset.
 
-**BlackJAX**: a JAX library for Bayesian inference. TREX can use its
-nested-slice sampler as an experimental opt-in estimator. It keeps its own
-native checkpoint, is not the default and is not calibrated on real scenes.
+**BlackJAX** is a JAX library for Bayesian inference. For supported nested
+sampling TREX tries BlackJAX first on a GPU and falls back to dynesty.
+On a CPU the default is dynesty. Check the actual estimator and its checkpoint
+before resuming. See [estimator settings](api.md#environment-variables).
 
 **Blend**: light from more than one source entering the same aperture. A blend
 can dilute a transit and make it look shallower, or produce a dip from a source
@@ -43,18 +44,20 @@ paused refinement. For `python -m trex.run` it holds `monte-carlo.json` plus the
 nested-sampler state files. See
 [Outputs](outputs.md#4-checkpoints-and-resume).
 
-**Contrast curve**: a measured detection limit versus angular separation, given
-as separation in arcsec and limiting Δmag in mag. TREX accepts TESS-band curves
-only.
+**Contrast curve** gives the faintest detectable companion relative to a
+star, in magnitudes, at each measured angular separation in arcseconds.
+For a TESS light curve, TREX uses a TESS curve or converts a supported native
+band once at binding. See [contrast curves](inputs.md#4-contrast-curves).
 
 **Convergence**: the condition that a numerical estimate has enough effective
 samples, and enough agreement between independent estimators, to be reported.
 TREX routes on ESS and on nested-sampling acceptance checks. See
 [How TREX works](how-trex-works.md#9-convergence-refinement-and-deferral).
 
-**Deferral**: a refusal to publish FPP/NFPP because the evidence set did not
-converge. A deferral is not a probability of zero. See
-[How TREX works](how-trex-works.md#9-convergence-refinement-and-deferral).
+**Deferral** means TREX withholds FPP and NFPP because required evidence
+is missing, insufficient or unconverged. Read the recorded reason and next
+action. A deferral gives no probability. A paused calculation can instead
+continue from a compatible checkpoint. See [run outcomes](outputs.md#7-exit-codes).
 
 **Dilution**: the reduction of an observed transit depth when the eclipsed
 source is not the only source in the aperture. If a fraction of the light comes

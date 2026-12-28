@@ -1,8 +1,10 @@
 # Installation
 
-For anyone installing TREX: supported platforms, the NVIDIA (default) and
-without-CUDA installs, and checks that show an installation is intact. The
-package metadata declares `trex` version `1.0.4` and Python `>=3.12,<3.15`.
+TREX supports Python 3.12 through 3.14. Choose the default NVIDIA installation
+or the no-CUDA installation below. Check the installed version with
+`python -m pip show trex`. These pages describe 1.0.5; for another version use
+the matching tag's documentation and requirements. Before using `trex.toi`
+results from 1.0.4 or earlier, check the [aperture correction](inputs.md#flux-and-its-uncertainty).
 
 ## Requirements and support status
 
@@ -47,18 +49,10 @@ The distribution and import name are both `trex`. Install it from PyPI:
 pip install trex            # NVIDIA GPU (CUDA 12), the default; with no visible GPU the same code runs on the CPU
 ```
 
-Without CUDA, install the same package's non-CUDA requirements from this
-release, then the package without dependencies:
-
-```bash
-pip install -r https://raw.githubusercontent.com/shenfurkan/TREX/v1.0.4/requirements-nocuda.txt
-pip install --no-deps trex
-```
-
-The requirements URL requires the `v1.0.4` tag. Without a visible GPU, trex
-runs the same code on the CPU. `trex[cuda12]` is accepted and equals the
-default `trex` install. The unrelated pre-1.0 releases on PyPI have been
-yanked.
+For a smaller installation without NVIDIA dependencies, follow the
+[no-CUDA instructions](#without-cuda). With the default installation, TREX
+also runs on the CPU when no GPU is visible. `trex[cuda12]` is equivalent to
+`trex`. The unrelated pre-1.0 releases on PyPI have been yanked.
 
 There are no console-script entry points. Run the installed modules with
 `python -m`.
@@ -160,18 +154,24 @@ code runs on the CPU. `trex[cuda12]` is accepted and equals the default install.
 
 ### Without CUDA
 
-Install the same `trex` package without CUDA by installing its non-CUDA
-requirements from this release and then the package without dependencies:
+Use the same release for the non-CUDA requirements and the standalone PyPI
+package. Install the requirements first. The second command skips dependency
+resolution so that it does not pull in CUDA.
+
+The following example installs a pinned release; substitute the same
+version in both places. Check the
+[aperture correction](inputs.md#flux-and-its-uncertainty) before interpreting
+any `trex.toi` results from earlier releases.
 
 ```bash
-pip install -r https://raw.githubusercontent.com/shenfurkan/TREX/v1.0.4/requirements-nocuda.txt
-pip install --no-deps trex
+python -m pip install -r https://raw.githubusercontent.com/shenfurkan/TREX/v<version>/requirements-nocuda.txt
+python -m pip install --no-deps "trex==<version>"
+python -m pip show trex
 ```
 
-The requirements URL requires the `v1.0.4` tag. It installs the dependencies
-without CUDA, and `trex` is then installed without re-resolving them. System
-requirement: the supported Python and platform in the table above; no GPU is
-needed. On CPU, 1,000,000 draws per scenario take hours.
+For a source installation, use the [files from the same checkout](#from-a-clone).
+The platform requirements above still apply. On CPU, 1,000,000 draws per
+scenario take hours.
 
 ### Check what JAX sees
 

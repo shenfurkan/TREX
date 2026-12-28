@@ -331,28 +331,25 @@ def resolved_neighbor_host(
         )
     require_joint_stellar_light(joint_observations, stellar_light)
     fraction_basis = "point"
-    if joint_observations is None:
-        # A colorless neighbour's point Eq. (2) share can be smaller than its
-        # Eq. (1) colour-domain bright-end share. Excluding it on the point
-        # comparison would make a possible host vanish and can force NFPP=0;
-        # admit it only up to the recorded domain bound, and use that bound as
-        # the conservative host normalization when the point share cannot
-        # supply the observed depth. A host whose bound is also below the
-        # depth stays excluded.
-        capability_fraction = neighbor_fraction
-        upper_raw = neighbor.get("aperture_flux_fraction_upper_95")
-        if (isinstance(upper_raw, (int, float)) and not isinstance(upper_raw, bool)
-                and math.isfinite(float(upper_raw)) and 0.0 <= float(upper_raw) <= 1.0):
-            capability_fraction = max(capability_fraction, float(upper_raw))
-        if capability_fraction == 0.0 or observed_depth_fraction > capability_fraction:
-            return None
-        if observed_depth_fraction > neighbor_fraction:
-            neighbor_fraction = capability_fraction
-            fraction_basis = "stassun-eq1-colour-domain-upper-bound"
-    else:
+    if joint_observations is not None:
         neighbor_fraction = joint_observations.proposal_fraction(neighbor.get("source_id", index))
-        if neighbor_fraction == 0.0 or observed_depth_fraction > neighbor_fraction:
-            return None
+    # A colorless neighbour's point Eq. (2) share can be smaller than its
+    # Eq. (1) colour-domain bright-end share. Excluding it on the point
+    # comparison would make a possible host vanish and can force NFPP=0;
+    # admit it only up to the recorded domain bound, and use that bound as
+    # the conservative host normalization when the point share cannot
+    # supply the observed depth. A host whose bound is also below the
+    # depth stays excluded.
+    capability_fraction = neighbor_fraction
+    upper_raw = neighbor.get("aperture_flux_fraction_upper_95")
+    if (isinstance(upper_raw, (int, float)) and not isinstance(upper_raw, bool)
+            and math.isfinite(float(upper_raw)) and 0.0 <= float(upper_raw) <= 1.0):
+        capability_fraction = max(capability_fraction, float(upper_raw))
+    if capability_fraction == 0.0 or observed_depth_fraction > capability_fraction:
+        return None
+    if observed_depth_fraction > neighbor_fraction:
+        neighbor_fraction = capability_fraction
+        fraction_basis = "stassun-eq1-colour-domain-upper-bound"
     composition_context = neighbor_metallicity_context(neighbor, target_feh, physical_light=stellar_light is not None)
     neighbor_feh = composition_context["host_metallicity_dex"]
     if stellar_light is None and (neighbor_feh is None or not math.isfinite(float(neighbor_feh))):
@@ -430,6 +427,7 @@ def resolved_neighbor_host(
         "point_shares": neighbor.get("aperture_flux_fractions_by_point" if fraction_basis == "point"
                                      else "aperture_flux_fractions_upper_95_by_point"),
         "aperture_flux_fraction_basis": fraction_basis,
+        "dataset_shares": None if fraction_basis == "point" else neighbor.get("dataset_shares_upper_95"),
         "log_prior": float(neighbor_log_prior),
         **({"aperture_flux_fraction_limitation": neighbor["aperture_flux_fraction_limitation"]}
            if neighbor.get("aperture_flux_fraction_limitation") else {}),
@@ -1029,7 +1027,8 @@ def calc_target_evidences(
                         odd_even_apart=folded.get("odd_even_apart"),
                         **({"baseline_likelihood": neighbor_baseline} if neighbor_baseline is not None else {}),
                         **({"joint_observations": joint_observations.for_host(
-                            neighbor_source_id, av_mag=host["stellar_light"].target_av_mag)}
+                            neighbor_source_id, av_mag=host["stellar_light"].target_av_mag,
+                            shares=host["dataset_shares"])}
                            if joint_observations is not None else {}),
                         target_feh=host.get("target_feh", target_feh),
                         **({"stellar_light": host["stellar_light"], "target_teff_k": host["target_teff_k"]} if stellar_light is not None else {}),

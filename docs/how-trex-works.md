@@ -788,14 +788,17 @@ carries the factor `ln(1 − band_low)` to restore the excluded prior mass. The 
 is computed from the closest approach of the full Kepler orbit, so the excluded
 inclinations have no transit and the integral is unchanged.
 
-The estimator depends on the device. On an admitted GPU, with
-`TREX_NESTED_ESTIMATOR` unset, no explicit live count, no fitted baseline, no
-supplied target population and no joint observations, a scenario is first run once
-with **BlackJAX** nested slice sampling. That result is accepted when the run
-finished and its stated error is at most 0.1 nat; no ensemble checks it.
-Otherwise, and always on a CPU, TREX uses **dynesty** (Speagle 2020), a dynamic nested sampler
-using random slice sampling, with 400 live points and an evidence tolerance of
-0.05 nat. A scenario's dynesty estimate is not accepted on a single run's
+With `TREX_NESTED_ESTIMATOR` unset, an eligible GPU scenario first uses
+**BlackJAX** nested slice sampling. The automatic route excludes an explicit
+live count, a fitted baseline and joint observations. In the development
+version a target distribution can use this route when its integrand has a
+native callback. Check the installed version and the estimator recorded for
+the scenario. BlackJAX can accept one completed run with stated error at
+most 0.1 nat. No ensemble checks that estimate.
+
+The default CPU route and GPU fallback use **dynesty** (Speagle 2020), a
+dynamic nested sampler with random slice sampling, 400 live points and an
+evidence tolerance of 0.05 nat. A scenario's dynesty estimate is not accepted on a single run's
 reported error. TREX runs an ensemble of three independent nested runs and
 requires the ensemble's standard error to meet 0.1 nat. A scenario whose
 estimated probability is at most one tenth of the unconverged allowance
@@ -825,8 +828,10 @@ BlackJAX nested slice sampling is tried first on a GPU, as described above.
 `TREX_NESTED_ESTIMATOR=dynesty` turns it off. Its status in this version:
 
 - It runs at 3,200 live points, with a logical-call ceiling derived from the live
-  count and dimension: four reservations rounded up to whole millions (12,000,000
-  in four and five dimensions, 16,000,000 in six or seven, 20,000,000 in eight).
+  count and dimension: four rounded-up whole-million reservations in four to six
+  dimensions (12,000,000 in four and five, 16,000,000 in six), and five in seven
+  and eight (20,000,000 and 25,000,000), so those runs keep one complete deletion
+  batch available after four oversized reservations.
   A lower explicit live count is refused; a higher one is honoured but is not
   labelled calibrated.
 - It passed preregistered synthetic controls with a known answer: a
@@ -835,9 +840,9 @@ BlackJAX nested slice sampling is tried first on a GPU, as described above.
   reported error in the pooled Gaussian control was about 10% below the observed
   run-to-run scatter, and the route used about eight times the logical likelihood
   calls of the lower-live control.
-- It is **not calibrated** for real scenes, multimodal likelihoods or GPU
-  execution. The default dynesty route's controls, results and timing are not
-  evidence for this route's calibration, acceleration or scientific accuracy.
+- Calibration on real scenes, multimodal likelihoods and GPU execution is
+  still open. Dynesty controls, results and timings cannot establish the
+  calibration, speed or scientific accuracy of BlackJAX.
 - It supports characterized resolved hosts through the native
   `CharacterizedHostIntegrand` and its `_jax_host_integrand` callback, the same
   stellar measure the Monte Carlo and dynesty paths integrate. Only the native
@@ -925,8 +930,9 @@ On a successful run, `summary.json` and the result object carry:
 The diagnostic names a reader will see most often are `fpp`, `nfpp`,
 `overall`, `scenario-*`, `evidence-effective-sample-size`,
 `scenario-input-unavailable`, `scenario-numerical-failure`,
-`numerical-stability`, `all-neginf`, `mc-pilot-importance-substitution` and
-`evidence-estimator-substitution`. [Outputs](outputs.md) lists their meaning.
+`numerical-stability`, `all-neginf`, `mc-pilot-importance-substitution`,
+`evidence-estimator-substitution`, `winning-explanation-fit` and `transit-not-detected`.
+[Outputs](outputs.md) lists their meaning.
 
 ## 11. Assumptions and limits
 

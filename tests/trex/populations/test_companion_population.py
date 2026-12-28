@@ -107,8 +107,8 @@ def test_cumulative_companion_frequency_starts_at_the_domain_minimum():
     """
     mass = 1.0
     log10_mass = math.log10(mass)
-    c0, c1, c2 = priors.MOE2017_COMPANION_FRACTION_F1_COEFFS
-    f1 = c0 + c1 * log10_mass + c2 * log10_mass ** 2
+    # Moe & Di Stefano (2017) Eq. 20: f1(M1) = 0.020 + 0.04 log10 M1 + 0.07 log10^2 M1.
+    f1 = 0.020 + 0.04 * log10_mass + 0.07 * log10_mass ** 2
 
     at_minimum = priors.moe2017_cumulative_companion_frequency(mass, np.array([0.2]))
     at_first_break = priors.moe2017_cumulative_companion_frequency(mass, np.array([1.0]))
@@ -164,6 +164,20 @@ def test_cumulative_companion_frequency_is_monotone_and_bounded():
     assert 0.0 < float(values[-1]) < 1.0
 
 
+def _solar_slope(log_period):
+    """MDS17 Eq. 9 at 1 Msun: -0.5 below logP=5, -0.5 - 0.3(logP-5) above."""
+    return -0.5 if log_period <= 5.0 else -0.5 - 0.3 * (log_period - 5.0)
+
+
+def _solar_twin_fraction(log_period):
+    """MDS17 Eqs. 6-7 at 1 Msun: 0.30 plateau below logP=1, linearly to zero at 7."""
+    if log_period <= 1.0:
+        return 0.30
+    if log_period < 7.0:
+        return 0.30 * (1.0 - (log_period - 1.0) / 6.0)
+    return 0.0
+
+
 def _solar_q_support_correction(log_period):
     """Companions with q > 0.1 per companion with q > 0.3 at one solar mass.
 
@@ -174,24 +188,20 @@ def _solar_q_support_correction(log_period):
     """
     from scipy.integrate import quad
 
-    gamma = float(priors.moe2017_largeq_slope(np.array([log_period]))[0])
-    twins = float(priors.moe2017_twin_fraction(1.0, np.array([log_period]))[0])
+    gamma = _solar_slope(log_period)
+    twins = _solar_twin_fraction(log_period)
     small = quad(lambda q: q ** 0.3, 0.1, 0.3)[0]
     large = quad(lambda q: 0.3 ** 0.3 * (q / 0.3) ** gamma, 0.3, 1.0)[0]
     return 1.0 + (1.0 - twins) * small / large
 
 
 def _solar_supported_companion_frequency(upper_log_period):
-    """Integral of the Eq. 23 q > 0.3 rate times the q-support correction from log P = 0.2."""
+    """Integral of the published Eq. 23 density times the q-support correction from log P = 0.2."""
     from scipy.integrate import quad
 
-    def rate(m, h=1e-6):  # dN/dlogP from the paper's own cumulative (Eq. 23 integral)
-        values = priors.moe2017_cumulative_companion_frequency(1.0, np.array([m - h, m + h]))
-        return float(values[1] - values[0]) / (2.0 * h)
-
     breaks = [b for b in (1.0, 2.0, 3.4, 5.0, 5.5, 20.0 / 3.0, 7.0) if 0.2 < b < upper_log_period]
-    return quad(lambda m: rate(m) * _solar_q_support_correction(m), 0.2, upper_log_period,
-                points=breaks or None, limit=400)[0]
+    return quad(lambda m: _eqn23_density(m, 1.0) * _solar_q_support_correction(m),
+                0.2, upper_log_period, points=breaks or None, limit=400)[0]
 
 
 def test_sampled_companion_periods_reproduce_the_frequency_distribution():
@@ -618,10 +628,13 @@ def test_measured_curve_outer_edge_does_not_truncate_unresolved_companions(monke
     log_separation_au = np.log10(
         angular_separations * MILLIARCSECONDS_PER_ARCSECOND / (parallax_mas * projection)
     )
-    # Kepler's law uses both masses; a circular sky projection gives the specified separations.
-    log_periods = priors._companion_log_period_from_log_separation(
-        1.5 * host_mass, log_separation_au
-    )
+    # Kepler's third law with both masses; independent of the production period helper.
+    from astropy import constants as const
+    semi_major_au = 10.0 ** log_separation_au
+    period_seconds = 2.0 * math.pi * np.sqrt(
+        (semi_major_au * const.au.cgs.value) ** 3
+        / (const.G.cgs.value * 1.5 * host_mass * const.M_sun.cgs.value))
+    log_periods = np.log10(period_seconds / 86400.0)
     monkeypatch.setattr(
         mc_population,
         "sample_companion_log_period",

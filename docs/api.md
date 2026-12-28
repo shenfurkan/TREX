@@ -964,6 +964,10 @@ python -m trex.toi TIC DIRECTORY [--toi 5960.01] [--draws N] [--seed S] [--prepa
                    [--contrast-curve FILE --contrast-band BAND] [--no-contrast-lookup]
 ```
 
+The following describes the development workflow. For results from
+earlier `trex.toi` releases, see the [aperture correction](inputs.md#flux-and-its-uncertainty).
+Check the installed package before assuming an option or correction is present.
+
 Runs every TOI of the star (or only `--toi`) from its TIC number:
 NASA Exoplanet Archive TOI ephemeris, duration and depth with their published
 uncertainties; every SPOC 2-minute PDCSAP sector, put back into the light of the whole aperture with its

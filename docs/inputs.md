@@ -99,8 +99,18 @@ scene's aperture shares. SPOC's `PDCSAP_FLUX` already has it removed for the
 target, so passing that column as it is removes it twice and makes every
 transit too deep. Put it back sector by sector with the `CROWDSAP` value `c` of
 the light-curve header, after dividing by the median: `F = c F_pdc + (1 − c)`,
-`σ = c σ_pdc`. `SAP_FLUX` needs no change. `depth_ppm` is the depth in that same
-curve. `python -m trex.toi` does this for you.
+`σ = c σ_pdc`. Normalized `SAP_FLUX` already includes the other stars' light.
+Use `depth_ppm` in that same frame. Never apply this conversion twice or
+assume a missing target share is one.
+
+**Version check for `trex.toi`.** Version 1.0.5 restores aperture
+light before inference. In version 1.0.4 and earlier, this command passed
+target-corrected PDCSAP to a model that accounted for neighbouring light
+again. This made the transit too deep. For affected runs, return to the
+original sector photometry and recheck depth, uncertainty and all dependent
+inferences with the corrected preparation. Changing the inference engine
+alone leaves a shared input error in place. For independently supplied
+curves, verify their actual light reference. See the [changelog](../CHANGELOG.md).
 
 `sigma` is one fixed uncertainty for the whole run: a scalar shared by every
 point (the TRICERATOPS convention) or one propagated value per point. Calibrate
@@ -513,12 +523,14 @@ Rules:
 - A resolved source may also carry
   `aperture_flux_fractions_upper_95` and `aperture_flux_fraction_limitation`:
   a source-specific upper share and its interpretation. The host scenario
-  uses that share while the nominal share stays in the joint flux budget.
+  uses that share only when the nominal one cannot supply the depth; the nominal
+  share stays in the scene's flux budget. With joint observations each dataset takes
+  the limit of the sector whose shares it carries.
   For a colourless source from `from_tic`, the limit is the bright end of the
   TIC v8 colour domain, not a statistical 95% limit.
 
 A neighbour that can host the observed depth (positive aperture fraction and
-`depth_ppm <= fraction × 10⁶`) but lacks mass or radius refuses the calculation
+`depth_ppm <= fraction × 10⁶`, with the upper share where one is recorded) but lacks mass or radius refuses the calculation
 with `TrexEvidenceUnavailableError`; dropping a possible host would bias FPP
 low. A neighbour that cannot host the depth keeps its three scenario slots with
 `-inf` evidence and a recorded status (`host-excluded`); see

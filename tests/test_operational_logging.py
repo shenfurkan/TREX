@@ -240,13 +240,24 @@ def test_exception_notes_keep_reviewed_reason_and_mark_unrecognized_note(monkeyp
     assert "sample-secret" not in captured and "101.2" not in captured
 
 
-def test_non_scalar_exception_argument_does_not_break_logging():
+def test_non_scalar_exception_argument_does_not_break_logging(monkeypatch, capfd):
+    from trex.app import run
+
     class NonScalar:
         def __ne__(self, other):
             raise ValueError("non-scalar comparison")
 
-    exception = trex_logging._exception_frames(ValueError(NonScalar()))
-    assert exception["message_omitted"] is True and "message" not in exception
+    def broken(arguments):
+        raise ValueError(NonScalar())
+
+    monkeypatch.setattr(run, "main", broken)
+    monkeypatch.setattr(trex_logging, "_prime_warning_hook", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["trex.run", "--no-log-file"])
+    assert trex_logging.standalone_cli("trex.app.run") == 1
+    rows = [json.loads(line) for line in capfd.readouterr().err.splitlines()
+            if line.startswith("{")]
+    stopped = next(row for row in rows if row["event"] == "trex.cli.stopped")
+    assert stopped["exception"]["message_omitted"] is True and "message" not in stopped["exception"]
 
 
 def test_dynamic_budget_reason_keeps_only_its_reviewed_meaning():
@@ -496,24 +507,27 @@ def test_engine_fields_and_chained_traceback_survive_without_payloads(tmp_path):
     assert (metrics["phase"], metrics["budget"], metrics["elapsed_seconds"]) == ("nested", 1000, 2.5)
 
 
-@pytest.mark.parametrize("field", sorted(trex_logging._METRIC_FIELDS))
-@pytest.mark.parametrize("payload", ["value 12.34", "unreviewedcontext"])
-def test_structured_fields_never_copy_unreviewed_text(field, payload):
-    record = logging.makeLogRecord({"name": "trex", "msg": "probe", "event": "trex.engine.phase", field: payload})
-    row = json.loads(trex_logging._JsonFormatter(_INVOCATION).format(record))
-    assert row["fields"][field] == "<omitted>"
-    assert payload not in json.dumps(row["fields"])
+def test_structured_fields_never_copy_unreviewed_text():
+    for field in sorted(trex_logging._METRIC_FIELDS):
+        for payload in ("value 12.34", "unreviewedcontext"):
+            record = logging.makeLogRecord(
+                {"name": "trex", "msg": "probe", "event": "trex.engine.phase", field: payload})
+            row = json.loads(trex_logging._JsonFormatter(_INVOCATION).format(record))
+            assert row["fields"][field] == "<omitted>", (field, payload)
+            assert payload not in json.dumps(row["fields"]), (field, payload)
 
 
-def test_metadata_and_warning_location_keep_lines_without_copying_private_text():
-    record = logging.LogRecord("trex.value12.34", logging.WARNING, "/private/sample-secret/value12.34.py", 73,
-                               "probe", (), None, "value12.34")
+def test_formatter_sanitizes_metadata_and_keeps_reviewed_values():
+    record = logging.LogRecord(
+        "trex.value12.34", logging.WARNING, "/private/sample-secret/value12.34.py", 73,
+        "probe", (), None, "value12.34")
     record.levelname = "sample-secret"
     record.created = "value 12.34"
     record.process = "value 12.34"
     record.warning_location = "/private/sample-secret/value12.34.py:81"
     record.phase = "unreviewedcontext"
     record.error_type = "unreviewedcontext"
+    record.event = {"token": "sample-secret"}
     row = json.loads(trex_logging._JsonFormatter("sample-secret").format(record))
     assert row["logger"] == "<omitted>" and row["invocation_id"] == "<omitted>"
     assert row["source"] == {"file": "<external>", "line": 73, "function": "<omitted>"}
@@ -522,50 +536,71 @@ def test_metadata_and_warning_location_keep_lines_without_copying_private_text()
     assert row["level"] == "WARNING" and row["process"] is None and row["timestamp_utc"] is None
     assert all(value not in json.dumps(row) for value in ("12.34", "sample-secret", "unreviewedcontext"))
 
-
-def test_reviewed_function_keeps_name_when_its_external_path_is_private():
-    assert trex_logging._source("/private/sample-secret/value12.34.py", 73, "calc") == {
-        "file": "<external>", "line": 73, "function": "calc",
-    }
-
-
-def test_structural_names_accept_new_trex_code_without_allowlist_edits():
-    """New modules, functions and exception types are code identities, not payloads."""
-    class NewEvidenceError(RuntimeError):
-        pass
-
-    new_module = Path(trex_logging.__file__).with_name("new_evidence.py")
-    assert trex_logging._source(str(new_module), 7, "new_evidence_step") == {
-        "file": "trex/runtime/new_evidence.py", "line": 7, "function": "new_evidence_step",
-    }
-    assert trex_logging._source("trex/evidence/new_evidence.py", 7, "new_evidence_step") == {
-        "file": "trex/evidence/new_evidence.py", "line": 7, "function": "new_evidence_step",
-    }
-    assert trex_logging._source("/private/token=sample-secret/new.py", 7, "new_evidence_step")["file"] == "<external>"
-    assert trex_logging._source(str(new_module), 7, "value12.34")["function"] == "<omitted>"
-    assert trex_logging._exception_frames(NewEvidenceError("token=sample-secret"))["type"] == "NewEvidenceError"
-    assert trex_logging._field("error_type", "FutureImportedError") == "FutureImportedError"
-    assert trex_logging._field("error_type", "unreviewedcontext") == "<omitted>"
-
-
-def test_reviewed_source_and_diagnostic_values_remain_useful():
-    record = logging.LogRecord("trex.engine", logging.ERROR, trex_logging.__file__, 123, "probe", (), None,
-                               "standalone_cli")
-    record.event = "trex.engine.stopped"
-    record.warning_location = str(trex_logging.__file__) + ":456"
-    record.stage, record.phase, record.status = "full", "nested", "failed"
-    record.category, record.error_type = "numerical-failure", "NumericalLikelihoodError"
-    record.next_action = "Repair the failed supported likelihood; retain every scenario."
-    record.stop_reason, record.n_draws, record.wall_seconds = "truncated", 73, 0.5
-    row = json.loads(trex_logging._JsonFormatter(_INVOCATION).format(record))
+    useful = logging.LogRecord(
+        "trex.engine", logging.ERROR, trex_logging.__file__, 123, "probe", (), None, "standalone_cli")
+    useful.event = "trex.engine.stopped"
+    useful.warning_location = str(trex_logging.__file__) + ":456"
+    useful.stage, useful.phase, useful.status = "full", "nested", "failed"
+    useful.category, useful.error_type = "numerical-failure", "FutureImportedError"
+    useful.next_action = "Repair the failed supported likelihood; retain every scenario."
+    useful.stop_reason, useful.n_draws, useful.wall_seconds = "truncated", 73, 0.5
+    row = json.loads(trex_logging._JsonFormatter(_INVOCATION).format(useful))
     assert row["source"] == {"file": "trex/runtime/logging.py", "line": 123, "function": "standalone_cli"}
     assert row["fields"]["warning_location"] == "trex/runtime/logging.py:456"
     assert row["logger"] == "trex.engine" and row["invocation_id"] == _INVOCATION
+    assert row["event"] == "trex.engine.stopped"
     assert (row["fields"]["stage"], row["fields"]["phase"], row["fields"]["status"]) == ("full", "nested", "failed")
     assert (row["fields"]["category"], row["fields"]["error_type"], row["fields"]["stop_reason"]) == (
-        "numerical-failure", "NumericalLikelihoodError", "truncated",
+        "numerical-failure", "FutureImportedError", "truncated",
     )
     assert (row["fields"]["n_draws"], row["fields"]["wall_seconds"]) == (73, 0.5)
+
+    # New TREX modules/functions are code identities without allowlist edits;
+    # unreviewed function names are omitted.
+    new_module = logging.LogRecord(
+        "trex.engine", logging.INFO, str(Path(trex_logging.__file__).with_name("new_evidence.py")),
+        7, "probe", (), None, "new_evidence_step")
+    row = json.loads(trex_logging._JsonFormatter(_INVOCATION).format(new_module))
+    assert row["source"] == {
+        "file": "trex/runtime/new_evidence.py", "line": 7, "function": "new_evidence_step"}
+    new_module.funcName = "value12.34"
+    row = json.loads(trex_logging._JsonFormatter(_INVOCATION).format(new_module))
+    assert row["source"]["function"] == "<omitted>"
+
+
+@pytest.mark.parametrize(("event", "expected_event"), [
+    ("trex.engine.start", "trex.engine.start"),
+    ("trex.device_pilot", "trex.device_pilot"),
+    ("warning.transport.lost", "warning.transport.lost"),
+    ("value 12.34", "<omitted>"),
+    ("unknown.event", "<omitted>"),
+    (None, None),
+])
+def test_event_only_keeps_reviewed_identifiers(event, expected_event):
+    record = logging.makeLogRecord({"name": "trex", "msg": "probe", "event": event})
+    row = json.loads(trex_logging._JsonFormatter("event-probe").format(record))
+    assert row["event"] == expected_event
+
+
+def test_chosen_and_pilot_device_fields_keep_reviewed_ids_only():
+    cases = [
+        ("cpu:0", "cpu:0"), ("gpu:1", "gpu:1"), ("cuda:0", "cuda:0"), ("rocm:0", "rocm:0"),
+        ("tpu:0", "tpu:0"), ("TFRT_CPU_0", "TFRT_CPU_0"), ("cpu", "cpu"),
+        ("value 12.34", "<omitted>"), ("cpu:12.34", "<omitted>"),
+        ("cuda:0 token=sample-secret", "<omitted>"), (12.34, "<omitted>"),
+    ]
+    for device, expected in cases:
+        record = logging.makeLogRecord({"name": "trex", "msg": "probe", "event": "trex.device_pilot",
+                                        "chosen": [device], "pilot": [{"device": device, "draws": 73}]})
+        fields = json.loads(trex_logging._JsonFormatter("device-probe").format(record))["fields"]
+        assert fields["chosen"] == [expected] and fields["pilot"][0]["device"] == expected
+        assert fields["pilot"][0]["draws"] == 73
+        assert "12.34" not in json.dumps(fields) and "sample-secret" not in json.dumps(fields)
+    for value in ("value 12.34", 12.34, {"token": "sample-secret"}):
+        record = logging.makeLogRecord({"name": "trex", "msg": "probe", "event": "trex.device_pilot",
+                                        "chosen": value, "pilot": value})
+        fields = json.loads(trex_logging._JsonFormatter("device-probe").format(record))["fields"]
+        assert fields["chosen"] == "<omitted>" and fields["pilot"] == "<omitted>"
 
 
 def test_warning_capture_sanitizes_source_before_worker_transport(capfd):
@@ -597,56 +632,21 @@ def test_remote_traceback_hides_unreviewed_filename_and_function_but_keeps_line(
     assert "sample-secret" not in json.dumps(summary) and "12.34" not in json.dumps(summary)
 
 
-def test_json_decode_traceback_retains_reviewed_standard_library_location():
-    try:
+def test_json_decode_traceback_retains_reviewed_standard_library_location(monkeypatch, capfd):
+    from trex.app import run
+
+    def broken(arguments):
         json.loads('{"value":')
-    except json.JSONDecodeError as error:
-        frames = trex_logging._exception_frames(error)["frames"]
+
+    monkeypatch.setattr(run, "main", broken)
+    monkeypatch.setattr(trex_logging, "_prime_warning_hook", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["trex.run", "--no-log-file"])
+    assert trex_logging.standalone_cli("trex.app.run") == 1
+    rows = [json.loads(line) for line in capfd.readouterr().err.splitlines()
+            if line.startswith("{")]
+    stopped = next(row for row in rows if row["event"] == "trex.cli.stopped")
     assert any(frame["file"] == "json/decoder.py" and frame["function"] == "raw_decode"
-               and isinstance(frame["line"], int) for frame in frames)
-
-
-@pytest.mark.parametrize(("event", "expected"), [
-    ("trex.engine.start", "trex.engine.start"),
-    ("trex.device_pilot", "trex.device_pilot"),
-    ("warning.transport.lost", "warning.transport.lost"),
-    ("value 12.34", "<omitted>"),
-    ("trex.engine.start.value.12.34", "<omitted>"),
-    ("unknown.event", "<omitted>"),
-    ({"token": "sample-secret"}, "<omitted>"),
-    (None, None),
-])
-def test_event_only_keeps_reviewed_identifiers(event, expected):
-    record = logging.makeLogRecord({"name": "trex", "msg": "probe", "event": event})
-    output = trex_logging._JsonFormatter("event-probe").format(record)
-    row = json.loads(output)
-    assert row["event"] == expected
-    row.pop("timestamp_utc")
-    assert "12.34" not in json.dumps(row) and "sample-secret" not in json.dumps(row)
-
-
-@pytest.mark.parametrize(("device", "expected"), [
-    ("cpu:0", "cpu:0"), ("gpu:1", "gpu:1"), ("cuda:0", "cuda:0"), ("rocm:0", "rocm:0"),
-    ("tpu:0", "tpu:0"), ("TFRT_CPU_0", "TFRT_CPU_0"), ("cpu", "cpu"),
-    ("value 12.34", "<omitted>"), ("cpu:12.34", "<omitted>"),
-    ("cuda:0 token=sample-secret", "<omitted>"), (12.34, "<omitted>"),
-])
-def test_chosen_and_pilot_device_only_keep_recognized_ids(device, expected):
-    record = logging.makeLogRecord({"name": "trex", "msg": "probe", "event": "trex.device_pilot",
-                                    "chosen": [device], "pilot": [{"device": device, "draws": 73}]})
-    output = trex_logging._JsonFormatter("device-probe").format(record)
-    fields = json.loads(output)["fields"]
-    assert fields["chosen"] == [expected] and fields["pilot"][0]["device"] == expected
-    assert fields["pilot"][0]["draws"] == 73
-    assert "12.34" not in json.dumps(fields) and "sample-secret" not in json.dumps(fields)
-
-
-@pytest.mark.parametrize("value", ["value 12.34", 12.34, {"token": "sample-secret"}])
-def test_malformed_chosen_and_pilot_containers_do_not_fall_through(value):
-    record = logging.makeLogRecord({"name": "trex", "msg": "probe", "event": "trex.device_pilot",
-                                    "chosen": value, "pilot": value})
-    fields = json.loads(trex_logging._JsonFormatter("device-probe").format(record))["fields"]
-    assert fields["chosen"] == "<omitted>" and fields["pilot"] == "<omitted>"
+               and isinstance(frame["line"], int) for frame in stopped["exception"]["frames"])
 
 
 @pytest.mark.parametrize("durable", [True, False])

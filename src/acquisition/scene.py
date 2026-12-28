@@ -254,6 +254,19 @@ def _load_field(directory, tic_id):
     }
 
 
+def _trilegal_magnitude_limit(record):
+    """The retained TRILEGAL query's declared faint magnitude limit, when it records one."""
+    form = record.get("submitted_form") if isinstance(record, dict) else None
+    if not isinstance(form, list):
+        return None
+    try:
+        raw = dict(form).get("mag_lim")
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0.0 else None
+
+
 def _load_trilegal(directory):
     """Return retained background when its record is available and digest-bound."""
     query_path = Path(directory) / "trilegal_query.json"
@@ -582,6 +595,7 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
     gaia_record = _gaia_neighbor_record(host, neighbor_ids)
     threshold = SUPPLEMENTAL_DEPTH_SAFETY_FACTOR * depth_ppm * 1e-6
     resolved, evaluations = [], {}
+    trilegal_limit = _trilegal_magnitude_limit(background)
     for neighbor in neighbors:
         source_id = neighbor["source_id"]
         upper_rows = upper_fractions.get(source_id)
@@ -589,7 +603,8 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             {**neighbor, "aperture_flux_fractions_by_sector": [
                 item["fraction"] for item in (upper_rows if upper_rows is not None else fractions[source_id])]},
             source_id, tic_record, gaia_record, threshold, mist_loader=mist, population_loader=host_population,
-            feh_prior=neighbor_feh_prior(neighbor, metallicity["sources"][source_id]))
+            feh_prior=neighbor_feh_prior(neighbor, metallicity["sources"][source_id]),
+            trilegal_magnitude_limit=trilegal_limit)
         if "stellar_parameter_evaluations" in properties:
             evaluations[source_id] = properties["stellar_parameter_evaluations"]
         entry = metallicity["sources"][source_id]

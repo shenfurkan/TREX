@@ -13,15 +13,69 @@
 
 TESS finds thousands of stars that dim a little, again and again. Some have a planet
 crossing in front of them. Others are two stars eclipsing each other, or a faint
-neighbour whose light falls on the same pixels. TREX weighs these explanations against
-each other and tells you how likely it is that your signal is *not* a planet.
+neighbour whose light falls on the same pixels. From the light curve alone they can look the same.
 
-- **Built for NVIDIA GPUs.** Thousands of trial systems are calculated at the same time.
-- **Many samples, well placed.** 1,000,000 draws for every explanation, partly aimed by the measured
-  depth and duration, and up to 1,000,000 more where the good solutions are.
-- **Repeatable draws.** Set the random seed to repeat a calculation on the same inputs.
-- **Honest about uncertainty.** If the calculation has not settled, you get the reason, not a number.
-- **One command** from a TESS target to a result.
+TREX takes one such signal and weighs every explanation it knows against the data. It answers with a
+probability: how likely is it that this is **not** a planet crossing this star? One command does
+it, from the star's catalogue number to the result. Once the data are downloaded, a typical star takes
+about 12 minutes on two shared NVIDIA T4 cards.
+
+## What we are trying to do
+
+Checking a candidate costs nights on large telescopes, and there are far more candidates than
+nights. A false-positive probability helps decide who gets one. We want that number to be:
+
+- **The same tomorrow.** It should depend on the star, not on the luck of the random numbers.
+- **Built on everything already known.** The TESS images, every sector's own noise, the neighbours Gaia sees
+  and the star's own measured properties, not only the folded light curve.
+- **Honest.** When the data or the calculation cannot support a number, TREX gives the reason instead.
+- **Within anyone's reach.** One command, public data, open code.
+
+We did not start from zero. [TRICERATOPS](https://github.com/stevengiacalone/triceratops)
+(Giacalone et al. 2021) asked the right question: list everything that could make this dip, and
+weigh each explanation. TREX keeps that idea and its list of explanations, and reworks how the
+weighing is done.
+
+## Why a GPU
+
+**The problem was luck.** For some stars the answer changed every time the calculation was run. The same
+planet and the same light curve could look promising in one run and hopeless in the next:
+
+| TOI-620 b, a confirmed planet, five runs each | FPP |
+|---|---|
+| TRICERATOPS 1.1.0, 1,000,000 draws | 0.03, 0.15, 0.15, 0.44, 0.74 |
+| TRICERATOPS 1.1.0, 5,000,000 draws | 0.10, 0.12, 0.14, 0.18, 0.31 |
+| TREX, an earlier version (one run today gives 0.064) | 0.078, 0.078, 0.078, 0.078, 0.078 |
+
+**Where the luck comes in.** Imagine throwing a million darts at a wall with your eyes closed.
+Only the few that land on the target tell you anything. For a difficult star, with very precise
+data or an unusual orbit, perhaps four of them hit, and those four decide the result. Throw
+again, and four others decide.
+
+**What TREX does about it.** The depth and duration of the dip already say roughly how big the
+planet and how tilted the orbit must be, so TREX aims part of its darts there and weights every
+one so that aiming favours no answer. If too few still hit, it looks at where the hits are
+and throws up to a million more at that spot. If even that is not enough, it switches to a slower method
+that closes in on the target step by step (nested sampling).
+
+**That is a lot of darts.** Every dart is a made-up star system with its own light curve, compared with the
+real one. There are 15 explanations for the target and three more for every neighbour bright enough to
+cause the dip, each with at least a million systems. The systems do not depend on each other, which is
+exactly the work a GPU is good at: it calculates thousands of them at the same time.
+
+| How long it takes | |
+|---|---|
+| 40 known stars, two stars at a time sharing two NVIDIA T4 cards | half were done within **12 minutes**; average 13, shortest 5, longest 32 |
+| TOI-1201 b: those cards, then four processor cores only | 7 minutes, then **3.1 hours** |
+| TOI-2541.01, the same way | 5 minutes, then **1.8 hours** |
+
+Downloading a star's data comes on top, 5-25 minutes where we timed it. A single TRICERATOPS run is
+shorter: 2-8 minutes on four processor cores for eleven of the twelve stars it finished in the
+[comparison below](#beside-triceratops), and 48 minutes for the other. The GPU does not make TREX
+quicker than that. It pays for the extra work that makes the answer steady.
+
+A steady answer is not automatically a right one. For TOI-4603 b, a confirmed planet, both codes gave an
+FPP near one.
 
 ## Quick start
 
@@ -45,11 +99,15 @@ print(star.FPP, star.NFPP)
 The star needs TESS 2-minute light curves, and a known TOI needs a published period; otherwise TREX says so and stops.
 
 TREX needs Linux and Python 3.12-3.14. Without an NVIDIA GPU the same code runs on the processor, but a full run
-then takes hours. [Installation](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/installation.md) covers other
+then takes hours. [Installation](docs/installation.md) covers other
 systems and a smaller install without CUDA.
-There is also an [example notebook](https://github.com/shenfurkan/TREX/blob/v1.0.4/examples/toi.ipynb),
+There is also an [example notebook](https://github.com/shenfurkan/TREX/blob/main/examples/toi.ipynb),
 and `python -m trex.example trex-demo` checks your install
-offline: about half a minute on a laptop GPU, about four minutes without one.
+offline: about half a minute on a laptop GPU, up to about four minutes without one.
+
+**Upgrading from 1.0.4 or earlier?** Run your stars again.
+There `trex.toi` removed the light of neighbouring stars twice, which made transits look too deep. The [input guide](docs/inputs.md#flux-and-its-uncertainty)
+explains the error and the [changelog](CHANGELOG.md) lists what else changed.
 
 ## Test your own candidate
 
@@ -90,63 +148,31 @@ print(star.FPP, star.NFPP)
 ```
 
 This route needs a TESS 2-minute light curve of the star. If you only have your own light curve, for example
-from the full-frame images, the [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/tutorial.md) shows how to prepare it step by step. TREX can also
+from the full-frame images, the [Tutorial](docs/tutorial.md) shows how to prepare it step by step. TREX can also
 combine TESS with ground-based transits in other colours (following TRICERATOPS+, Gomez Barrientos et
-al. 2025) and use high-resolution imaging; see [Inputs](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/inputs.md) and
-[Prepared runs](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/prepared-runs.md).
+al. 2025) and use high-resolution imaging; see [Inputs](docs/inputs.md) and
+[Prepared runs](docs/prepared-runs.md).
 
 ## What you get
 
 | | Meaning |
 |---|---|
 | **FPP** | False-positive probability: how likely it is that the signal is anything other than a planet transiting the target star |
-| **NFPP** | The part of it that comes from known stars near the target |
+| **NFPP** | The part of FPP attributed to resolved neighbouring stars, including planets transiting those stars |
 
 0.01 means that about 1% of the weight lies on the other explanations, 0.9 that they
 dominate. `result/scenarios.csv` lists every explanation with its own probability, so you
 can see *what* TREX suspects and which observation would settle it: imaging for a hidden
 companion, radial velocities for a second star, a ground-based transit for a neighbour.
 
-If the calculation has not settled, there is no FPP: `result/failure.json` says why.
-[Reading the output](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/outputs.md) explains every file.
+If the evidence is missing or the calculation has not settled, leave both
+probabilities unavailable. Read the reason and next action in
+`result/failure.json` when present. If the run stopped before writing a
+result, check the command's error message. [Reading the output](docs/outputs.md)
+explains how to distinguish a refusal, a failed calculation and a pause.
 
 A low FPP is strong support, not a confirmation. A high one does not say "no planet"; it says
 that the TESS data alone leave another explanation open.
-
-## Why we wrote it
-
-For some stars, the answer changed every time the calculation was run. The same planet and the
-same light curve could look very promising in one run and hopeless in the next. Telescope time is
-planned with that number, so it should not depend on luck.
-
-[TRICERATOPS](https://github.com/stevengiacalone/triceratops) (Giacalone et al. 2021) asks the
-right question: list everything that could make this dip, and weigh each explanation. TREX keeps
-that idea and its list of explanations, and reworks how the weighing is done.
-
-**Where the luck comes in.** Imagine throwing a million darts at a wall with your eyes closed.
-Only the few that land on the target tell you anything. For a difficult star, with very precise
-data or an unusual orbit, perhaps four of them hit, and those four decide the result. Throw
-again, and four others decide.
-
-**What TREX does about it.** The depth and duration of the dip already say roughly how big the
-planet and how tilted the orbit must be, so TREX aims part of its darts there and weights every
-one so that aiming favours no answer. If too few still hit, it looks at where the hits are
-and throws up to a million more at that spot. A GPU is what makes this affordable.
-
-| Earlier TOI-620 b runs, five seeds per configuration | FPP |
-|---|---|
-| TRICERATOPS 1.1.0, 1,000,000 draws | 0.03, 0.15, 0.15, 0.44, 0.74 |
-| TRICERATOPS 1.1.0, 5,000,000 draws | 0.10, 0.12, 0.14, 0.18, 0.31 |
-| TREX before the companion-sampling and light-curve repairs | 0.078, 0.078, 0.078, 0.078, 0.078 |
-
-| Draws that counted, planet explanation | TRICERATOPS 1.1.0 | TREX |
-|---|---|---|
-| LHS 3844 b | 117 | 2,073 (aiming alone) |
-| TOI-1333.01 | 95 | 1,566 (aiming alone) |
-| TOI-4603.01 | 3.7 | 548,000 (with the second round) |
-
-The second table was measured with a prerelease of TREX, one run per star. A steady answer is not
-automatically a right one: for TOI-4603 b, a confirmed planet, both codes gave an FPP near one.
 
 ## What TREX does differently
 
@@ -167,6 +193,16 @@ automatically a right one: for TOI-4603 b, a confirmed planet, both codes gave a
 - **It trusts quiet data more than noisy data.** The noise of every TESS sector is measured separately.
 - **It does not make values up.** A missing mass or temperature is looked for in other catalogues. If
   none has it, TREX says so.
+- **It can be repeated.** The same seed on the same inputs gives the same draws.
+
+How much the aiming helps, counted in draws that actually carried weight for the planet explanation
+(a prerelease of TREX, one run per star):
+
+| | TRICERATOPS 1.1.0 | TREX |
+|---|---|---|
+| LHS 3844 b | 117 | 2,073 (aiming alone) |
+| TOI-1333.01 | 95 | 1,566 (aiming alone) |
+| TOI-4603.01 | 3.7 | 548,000 (with the second round) |
 
 <details>
 <summary><b>Every difference, step by step</b></summary>
@@ -174,7 +210,7 @@ automatically a right one: for TOI-4603 b, a confirmed planet, both codes gave a
 This is what each code does as we read it, against the TRICERATOPS 1.1.0 source. Some rows may be
 deliberate choices of its authors, and we have not measured how much each one alone changes an
 FPP. If we have misread something, please tell us. Equations and sources are on the
-[differences page](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/differences-from-triceratops.md).
+[differences page](docs/differences-from-triceratops.md).
 
 | Step | TRICERATOPS | TREX |
 |---|---|---|
@@ -219,32 +255,29 @@ visible-band imaging and a companion table from MOLUSC, and it lets you leave ex
 
 ## Ten known TOIs, measured
 
-One command per star, 1,000,000 draws per explanation, TESS data and public catalogues only. No star was
-left out or replaced because of its result. The four stars dated 25 December were measured while 1.0.4 was being finished; the
-others before its last repairs.
+Does it work on stars whose nature is already known? We ran one command per star, with 1,000,000 draws per
+explanation and only TESS data and public catalogues. No star was left out or replaced because of
+its result.
 
-| TOI | Known as | FPP | NFPP | Time | GPU | Measured |
-|---|---|---|---|---|---|---|
-| 5960.01 | planet | < 1e-15 | < 1e-15 | 6.4 min | RTX 3050 Ti | 22-23 December |
-| 5793.01 | planet | 0.00005 | < 1e-15 | 13.4 min | T4, shared | 25 December |
-| 834.01 | planet | < 1e-15 | < 1e-15 | 11.9 min | RTX 3050 Ti | 22-23 December |
-| 490.01 | planet | 0.0007 | < 1e-15 | 16.1 min | T4, shared | 22-23 December |
-| 7058.01 | planet | 0.0032 | < 1e-15 | 10.6 min | T4, shared | 22-23 December |
-| 1201.01 * | planet | 0.013 | 2e-12 | 7.5 min | RTX 3050 Ti | 25 December |
-| 620.01 | planet | 0.11 - 0.12 in five runs | < 1e-15 | 11.3 - 14.8 min | T4, shared | 25 December |
-| 1432.01 * | planet | 0.066 | 9e-13 | 24.2 min | RTX 3050 Ti | 25 December |
-| 390.01 | false positive | 1.000 | 0.066 | 11.9 min | T4, shared | 22-23 December |
-| 2541.01 * | false positive | 1.000 | 1.000 | 24.5 min | T4, shared | 22-23 December |
+| TOI | Known as | FPP | NFPP | Minutes |
+|---|---|---|---|---|
+| 5960.01 | planet | < 1e-15 | < 1e-15 | 9.4 |
+| 5793.01 | planet | 0.00025 | < 1e-15 | 14.1 |
+| 834.01 | planet | < 1e-15 | < 1e-15 | 12.3 |
+| 490.01 | planet | 0.0007 | < 1e-15 | 8.7 |
+| 7058.01 | planet | 0.0064 | < 1e-15 | 16.7 |
+| 1201.01 * | planet | 0.034 | 2e-12 | 6.8 |
+| 620.01 | planet | 0.064 | < 1e-15 | 14.9 |
+| 1432.01 * | planet | 0.043 | 1e-12 | 21.6 |
+| 390.01 | false positive | 1.000 | 0.002 | 11.6 |
+| 2541.01 * | false positive | 1.000 | 1.000 | 5.2 |
 
-"Shared" means that two or three stars ran at once on a pair of T4 cards. Downloads come on top and took
-5-25 minutes per star where we timed them, depending on the archives. The runs used 3.0-5.4 GB of memory,
-and up to 3.2 GiB on the RTX 3050 Ti.
+Measured on 27 December 2026 with the 1.0.5 development build, two stars at a time sharing two T4
+cards, downloads not included. Each run used 3.2-4.4 GB of memory.
 
 For comparison, Giacalone et al. (2021) call a signal validated when FPP < 0.015 and NFPP < 0.001,
 and a likely planet when FPP < 0.5 and NFPP < 0.001. Those limits were set for TRICERATOPS and have not
-been calibrated for TREX. On that scale six of the eight planets are in the first group and two, TOI-620 b and
-TOI-1432 b, in the second. What remains for them is mostly a planet around an unseen companion star and,
-for TOI-620 b, two similar stars grazing each other.
+been calibrated for TREX.
 
 \* The image comparison was developed on these three stars, so they are not independent evidence for
 it. We then tested it on thirty other TOIs with a close neighbour, drawn by a rule written beforehand: it pointed
@@ -253,48 +286,73 @@ The two it missed have neighbours 3 and 7 arcseconds away, well inside one 21-ar
 
 ### Beside TRICERATOPS
 
-We gave both programs the same fourteen known stars, a light curve folded from the same sectors and one million draws
-per scenario. TRICERATOPS 1.1.0 ran five times with different random numbers, TREX once. The cells show FPP;
-NFPP is given where it changes the reading.
+We gave both programs the same fourteen known stars, fresh 1.0.5 prepared
+workspaces, a light curve folded from the same sectors and one million draws
+per scenario, with the aperture light removed once. TRICERATOPS 1.0.20 ran
+five times with different random numbers, TREX once. The cells show FPP,
+with NFPP where it changes the reading. TOI-1358 and 1536 stopped in TRICERATOPS
+itself (`lnZ_SEB`).
 
 | TOI | Known as | TREX | TRICERATOPS, five runs |
 |---|---|---|---|
-| 6101.01 | planet | < 1e-11 | 0 in all |
-| 6434.01 | planet | 0.0019 | 0.0026 - 0.0064 |
-| 6546.01 * | planet | 0.017 | 0.025 - 0.10 |
-| 5797.01 | planet | 0.040 | 1 in four, 0 in one |
-| 2548.01 | planet | 0.047 | 0 - 0.0004 |
-| 7496.01 | planet | 0.35 | 0.26 - 0.31, NFPP 0.22 - 0.27 |
-| 5374.01 | planet | 0.48 | 0 - 0.058 |
-| 5820.01 | planet | 0.53 | 0.0003 - 0.27, NFPP up to 0.05 |
+| 6101.01 | planet | 0.0002 | 0 in all (max 1e-14) |
+| 6434.01 | planet | 0.0025 | 0.0011 - 0.0077, NFPP 5e-6 |
+| 6546.01 * | planet | 0.013 | 0.0077 - 0.081 |
+| 5797.01 | planet | 0.039 | 1 in three, 0 in two |
+| 2548.01 | planet | 0.027 | 0 in all (max 4e-9) |
+| 7496.01 | planet | 0.056, NFPP 4.7e-5 | 0.38 - 0.43, NFPP 0.36 - 0.42 |
+| 5374.01 | planet | 0.40 | 6e-11 - 0.99 |
+| 5820.01 | planet | 0.52 | 0.0047 - 0.999, NFPP up to 0.999 |
 | 1645.01 | false positive | 1.000 | 1 in all |
-| 4217.01 | false positive | 1.000 | 1 in all |
+| 4217.01 | false positive | 1.000 | ~1 in all, NFPP 0.998 |
 | 1358.01 | false positive | 1.000 | stopped with an error |
 | 1536.01 | false positive | 1.000 | stopped with an error |
-| 3217.01 * | false positive | 1.000 | 0.16 - 0.55 |
-| 5962.01 | false positive | 0.95 | 0.10 - 0.95 |
+| 3217.01 * | false positive | 1.000 | 0.24 - 0.73, NFPP 0.0006 - 0.0037 |
+| 5962.01 | false positive | 0.96 | 0.70 - 0.95, NFPP 0.10 - 0.85 |
 
-All six false positives got 0.95 or more from TREX. Seven of the eight planets are validated or likely planets on the
-scale above; TOI-5820 b just misses it. TRICERATOPS puts five planets there in all five runs. It is the more confident of the two on
-TOI-2548 b and TOI-5374 b, where TREX keeps a planet around an unseen companion star open. Fourteen stars are too
-few for a rate, and TREX also used the images in and out of transit, which TRICERATOPS does not take.
+All six false positives had TREX FPP of 0.96 or more. Of the eight planets with
+a completed 1.0.5 run, seven fell below the quoted likely-planet limits in TREX;
+TRICERATOPS did so in all five runs for four of them (TOI-6101, 6434, 6546, 2548).
+TREX also used in-transit and out-of-transit images. Fourteen stars cannot
+establish a population rate.
 
 \* The sectors of these two stars disagree by several minutes. TREX aligned them; the light curve given to TRICERATOPS was
 not aligned.
 
+## What it cannot do yet
+
+- **It does not confirm planets.** A low FPP is strong support. Confirmation takes other observations.
+- **It cannot weigh anything.** A brown dwarf or a very small star can be the size of a giant planet, and
+  its dip looks the same. TREX's eclipsing stars start at 0.1 solar masses, so a lighter object counts as
+  a planet. For anything the size of Jupiter, measure the mass.
+- **Its limits are borrowed.** How often TREX's 1% is really 1% needs a much larger test on stars it has
+  never seen. We have not done that.
+- **The odds cover the explanations on its list.** Something nobody thought of gets no probability.
+- **The one-command route needs TESS 2-minute data.** Other light curves have to be prepared first.
+- **Mixed exposure times are new ground.** TREX can weigh observations with different exposure times
+  together, but no real star has yet given a final FPP that way.
+
+**Where we are heading:** most stars under 15 minutes (30 of the 40 above already are), a proper
+calibration, and other telescopes. The physics of a transit is the same whoever is watching.
+TESS is today's data; Roman is the next we have in mind.
+
 ## Documentation
+
+The links below follow this checkout. For an installed release, use its matching
+tag from the [release tags](https://github.com/shenfurkan/TREX/tags),
+and check the [changelog](CHANGELOG.md) for subsequent corrections.
 
 | | |
 |---|---|
-| Start here | [Installation](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/installation.md), [Tutorial](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/tutorial.md), [Reading the output](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/outputs.md), [FAQ](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/faq.md) |
-| Understand it | [Concepts](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/concepts.md), [Scenarios](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/scenarios.md), [How TREX works](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/how-trex-works.md), [Differences from TRICERATOPS](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/differences-from-triceratops.md) |
-| Use it in depth | [From a TIC ID](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/from-tic.md), [From a scene](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/from-scene.md), [Inputs](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/inputs.md), [Background population](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/background-population.md), [Python API](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/api.md) |
-| Everything | [Index](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/index.md), [Modules](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/modules.md), [Glossary](https://github.com/shenfurkan/TREX/blob/v1.0.4/docs/glossary.md), [Changelog](https://github.com/shenfurkan/TREX/blob/v1.0.4/CHANGELOG.md) |
+| Start here | [Installation](docs/installation.md), [Tutorial](docs/tutorial.md), [Reading the output](docs/outputs.md), [FAQ](docs/faq.md) |
+| Understand it | [Concepts](docs/concepts.md), [Scenarios](docs/scenarios.md), [How TREX works](docs/how-trex-works.md), [Differences from TRICERATOPS](docs/differences-from-triceratops.md) |
+| Use it in depth | [From a TIC ID](docs/from-tic.md), [From a scene](docs/from-scene.md), [Inputs](docs/inputs.md), [Background population](docs/background-population.md), [Python API](docs/api.md) |
+| Everything | [Index](docs/index.md), [Modules](docs/modules.md), [Glossary](docs/glossary.md), [Changelog](CHANGELOG.md) |
 
 ## Citing
 
 Cite TREX as described in
-[CITATION.cff](https://github.com/shenfurkan/TREX/blob/v1.0.4/CITATION.cff).
+[CITATION.cff](https://github.com/shenfurkan/TREX/blob/main/CITATION.cff).
 The scenario framework is Giacalone et al. (2021), *AJ* 161, 24,
 <https://doi.org/10.3847/1538-3881/abc6af>. The multi-band ground-based transit
 support follows Gomez Barrientos et al. (2025), *AJ* 170, 148,
@@ -306,6 +364,6 @@ Something not working, or a mistake in the science?
 [Open an issue](https://github.com/shenfurkan/TREX/issues) with the command you ran and the message you got.
 
 TREX is licensed under GPL-3.0-or-later; see
-[LICENSE](https://github.com/shenfurkan/TREX/blob/v1.0.4/LICENSE). Thanks to
+[LICENSE](https://github.com/shenfurkan/TREX/blob/main/LICENSE). Thanks to
 [berrysauce](https://github.com/berrysauce/) for transferring the `trex`
 package name on PyPI.

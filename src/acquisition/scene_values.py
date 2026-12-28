@@ -448,7 +448,7 @@ def select_neighbor_properties(neighbor, source_id, tic_record=None, gaia_record
 RESIDUAL_TESS_MAG_BRIGHT_KEY = "residual_tess_mag_bright_95"
 
 
-def _residual_detection_host_measure(neighbor, population_loader, minimum_effective_rows):
+def _residual_detection_host_measure(neighbor, population_loader, minimum_effective_rows, magnitude_limit=None):
     """TRILEGAL host measure [mass, radius, Teff] for a Gaia source with neither G nor G_RP and no TIC row.
 
     ``residual_tess_mag_bright_95`` [mag] is the target TESS magnitude minus
@@ -467,7 +467,8 @@ def _residual_detection_host_measure(neighbor, population_loader, minimum_effect
             "limit T = {1:.3f}".format(bright, faint))
     distribution = trilegal_host_measure(
         population_loader(), 0.5 * (bright + faint), STASSUN_2019_RELATION_ACCURACY_MAG,
-        tess_mag_interval=(bright, faint), minimum_effective_rows=minimum_effective_rows)
+        tess_mag_interval=(bright, faint), minimum_effective_rows=minimum_effective_rows,
+        magnitude_limit=magnitude_limit)
     distribution["method"] += (
         " inside the interval from the TPF residual fit's marginal 95% upper TESS flux to Gaia's"
         " on-board detection limit (Riello et al. 2021, Sect. 'Sources with poor SSCs')")
@@ -479,7 +480,8 @@ def _residual_detection_host_measure(neighbor, population_loader, minimum_effect
     return distribution
 
 
-def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective_rows=0.0, tic_entry=None):
+def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective_rows=0.0, tic_entry=None,
+                               magnitude_limit=None):
     """Reconstruct a resolved host measure from its retained photometry and field.
 
     ``minimum_effective_rows`` is passed to :func:`trilegal_host_measure`; the
@@ -497,7 +499,8 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
     except ValueError:
         if neighbor.get(RESIDUAL_TESS_MAG_BRIGHT_KEY) is None:
             raise
-        return _residual_detection_host_measure(neighbor, population_loader, minimum_effective_rows)
+        return _residual_detection_host_measure(
+            neighbor, population_loader, minimum_effective_rows, magnitude_limit=magnitude_limit)
     if inputs["relation"] == "stassun2019-eq2-no-valid-color":
         # Eq. (2)'s 0.6 mag centre-and-width prefers a solar colour and suppresses red rows; Stassun
         # Sect. 2.3.1 excludes the reddest M dwarfs from it. Admit every T that Eq. (1) gives over
@@ -508,17 +511,18 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
         interval = (g - STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T, g - STASSUN_2019_EQ1_DOMAIN_MIN_G_MINUS_T)
         distribution = trilegal_host_measure(
             population_loader(), tmag, inputs["g_error"], tess_mag_interval=interval,
-            minimum_effective_rows=minimum_effective_rows)
+            minimum_effective_rows=minimum_effective_rows, magnitude_limit=magnitude_limit)
     elif inputs["relation"] == GAIA_RP_TESS_RELATION:
         # Measured T - G_RP 95% coverage interval, smoothed by the unclipped G_RP measurement error.
         rp = inputs["rp_mag"]
         interval = (rp + GAIA_RP_TESS_OFFSET_95_PERCENT[0], rp + GAIA_RP_TESS_OFFSET_95_PERCENT[1])
         distribution = trilegal_host_measure(
             population_loader(), tmag, inputs["rp_error"], tess_mag_interval=interval,
-            minimum_effective_rows=minimum_effective_rows)
+            minimum_effective_rows=minimum_effective_rows, magnitude_limit=magnitude_limit)
     else:
         distribution = trilegal_host_measure(
-            population_loader(), tmag, error, minimum_effective_rows=minimum_effective_rows)
+            population_loader(), tmag, error, minimum_effective_rows=minimum_effective_rows,
+            magnitude_limit=magnitude_limit)
     photometry_source = inputs.pop("photometry_source", "gaia-dr3")
     if inputs.get("relation") in (
         "stassun2019-eq1", "stassun2019-eq1-tic-extrapolated", "stassun2019-eq2-no-valid-color"
@@ -560,7 +564,7 @@ def gaia_trilegal_host_measure(neighbor, population_loader, *, minimum_effective
 def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_record=None,
                                 minimum_capable_fraction=None, *, missing_tic_guidance="no current TIC neighbour record",
                                 mist_loader=None, population_loader=None, minimum_photometric_rows=0.0,
-                                feh_prior=None):
+                                feh_prior=None, trilegal_magnitude_limit=None):
     """Use catalog physics, then MIST or a Gaia-photometry-conditioned field.
 
     A well-measured parallax (the MIST route's own domain) goes before SHBoost,
@@ -632,7 +636,7 @@ def resolve_neighbor_properties(neighbor, source_id, tic_record=None, gaia_recor
         try:
             properties["stellar_parameter_distribution"] = gaia_trilegal_host_measure(
                 neighbor, population_loader, minimum_effective_rows=minimum_photometric_rows,
-                tic_entry=tic_entry)
+                tic_entry=tic_entry, magnitude_limit=trilegal_magnitude_limit)
         except ValueError as exc:
             properties["stellar_parameter_unavailable_reason"] += f"; TRILEGAL: {exc}"
             evaluations.append({"source": "trilegal-gaia-photometry", "status": "refused", "reason": str(exc)})

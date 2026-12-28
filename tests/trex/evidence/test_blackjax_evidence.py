@@ -130,8 +130,8 @@ def test_constant_final_live_is_exact_and_has_no_slice_calls(device, deletion):
 @pytest.mark.parametrize("seed", [17, 29, 43])
 def test_exponential_known_z_joint_deletion_and_prefinal_stop(device, deletion, seed):
     # Precision allowance, not a tolerance relaxation: 128-live compression
-    # scatter exceeded the unchanged bar. See test_trex_blackjax_known_z_diagnosis
-    # for observed-volume decomposition, tighter-stop and fresh-seed controls.
+    # scatter exceeded the unchanged bar, so the known-exponential control uses
+    # the 1024-live configuration rather than changing the 0.1-nat accuracy bar.
     live = 1024
     kernel, positions, key = _case("exponential", device, deletion=deletion, seed=seed, live=live)
     result = _integrate(kernel, positions, key, budget=2_000_000, seed=seed)

@@ -1,5 +1,6 @@
 """Calibrated detector-response operations for target-pixel scenes."""
 
+import json
 import math
 from functools import lru_cache
 import re
@@ -259,6 +260,50 @@ def _catalog_aperture_reach(header, mask):
     return (farthest + 4.0 * float(GIACALONE_2021_PSF_SIGMA_PIXELS)) * scale_arcsec
 
 
+def _retained_official_prf(output, position, sector, camera, ccd):
+    """Reuse a validated PRF product retained for the same detector grid selection."""
+    for manifest in sorted(output.glob("prf_query_*.json")):
+        try:
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (not isinstance(record, dict) or record.get("status") != "available"
+                or record.get("sector") != sector or record.get("camera") != camera
+                or record.get("ccd") != ccd):
+            continue
+        listing = record.get("listing")
+        product = record.get("product")
+        if not isinstance(listing, dict) or not isinstance(product, dict):
+            continue
+        listing_name, product_name = listing.get("path"), product.get("path")
+        if (not isinstance(listing_name, str) or not isinstance(product_name, str)
+                or Path(listing_name).name != listing_name or Path(product_name).name != product_name):
+            continue
+        listing_path, product_path = output / listing_name, output / product_name
+        if not listing_path.is_file() or not product_path.is_file():
+            continue
+        try:
+            body = listing_path.read_bytes()
+        except OSError:
+            continue
+        grid = [(int(row), int(col)) for _name, cam, chip, row, col in
+                _GRID_FILE_PATTERN.findall(body.decode("utf-8", errors="replace"))
+                if int(cam) == camera and int(chip) == ccd]
+        if not grid:
+            continue
+        row, column = min(grid, key=lambda item: (item[0] - position["absolute_row"]) ** 2
+                          + (item[1] - position["absolute_column"]) ** 2)
+        field = product.get("field_position")
+        if not isinstance(field, dict) or field.get("row") != row or field.get("column") != column:
+            continue
+        try:
+            structure = validate_official_prf_fits(product_path)
+        except RuntimeError:
+            continue
+        return product_path, {**record, "product_structure": structure}
+    return None
+
+
 def acquire_official_prf(cube, output_dir, transport):
     """Retain the STScI listing and nearest validated detector PRF for a TPF."""
     position = target_detector_position(cube)
@@ -268,15 +313,20 @@ def acquire_official_prf(cube, output_dir, transport):
     camera, ccd = position["camera"], position["ccd"]
     if camera not in range(1, 5) or ccd not in range(1, 5):
         raise ValueError("TESS camera and CCD must be between 1 and 4")
+    output = Path(output_dir)
+    retained = _retained_official_prf(output, position, sector, camera, ccd)
+    if retained is not None:
+        return retained
     directory = "start_s0001" if sector <= 3 else "start_s0004"
     url = f"{PRF_BASE_URL}{directory}/cam{camera}_ccd{ccd}/"
     body = transport._http_get_bytes(url, "text/html")
     if body is None:
         failure = transport.transport_failures[-1] if transport.transport_failures else None
-        error = AcquisitionError("STScI PRF listing request failed", retryable=bool(failure and failure.retryable))
+        detail = getattr(failure, "reason", None)
+        reason = "STScI PRF listing request failed" + (f": {detail}" if detail else "")
+        error = AcquisitionError(reason, retryable=bool(failure and failure.retryable))
         error.network_failure = failure
         raise error
-    output = Path(output_dir)
     identifier = uuid4().hex
     listing = output / f"prf_grid_{identifier}.html"
     write_bytes(listing, body)
@@ -298,7 +348,9 @@ def acquire_official_prf(cube, output_dir, transport):
     downloaded = transport.download(url + name, product)
     if downloaded is None:
         failure = transport.transport_failures[-1] if transport.transport_failures else None
-        record.update(status="unavailable", reason="STScI PRF FITS download failed")
+        detail = getattr(failure, "reason", None)
+        record.update(status="unavailable", reason="STScI PRF FITS download failed"
+                      + (f": {detail}" if detail else ""))
         if failure is not None:
             record["network_failure"] = failure.to_manifest()
         write_json(manifest, record)

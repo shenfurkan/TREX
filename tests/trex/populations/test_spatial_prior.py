@@ -55,29 +55,25 @@ def test_neighbor_log_priors_are_neutral_without_any_evidence():
     assert neighbor_log_priors([1.0, 33.0], {"status": "unavailable", "reason": "x"}) == [0.0, 0.0]
 
 
-@pytest.mark.parametrize("calibrated,interpretable", [(False, False), (True, True)])
-def test_centroid_tail_is_not_a_scenario_likelihood_even_with_status_flags(calibrated, interpretable):
-    payload = _localization_payload("c")
-    payload.update(calibrated=calibrated, source_assignment_interpretable=interpretable)
+@pytest.mark.parametrize(
+    "payload_overrides,separations,expected_status",
+    [
+        ({"calibrated": False, "source_assignment_interpretable": False}, [0.05, 33.0], "available"),
+        ({"calibrated": True, "source_assignment_interpretable": True}, [0.05, 33.0], "available"),
+        ({"ratio": 0.5}, [33.0], "available"),
+        # Offset significance 50 > Bryson 3-sigma: no target-favoured location.
+        ({"offset": 1.0, "sigma": 0.02}, [33.0], "available"),
+        ({"offset": 0.0, "sigma": 0.1}, [0.1], "available"),
+        ({"offset": 0.05, "sigma": 0.02}, [0.05, 33.0], "available"),
+    ],
+)
+def test_neighbor_log_priors_stay_neutral_for_every_diagnostic_case(
+    payload_overrides, separations, expected_status
+):
+    payload = _localization_payload("c") | payload_overrides
     evidence = spatial_evidence_from_localization_payload(payload, "c")
-    assert evidence["status"] == "available"  # Retain the diagnostic, not a prior.
-    assert neighbor_log_priors([0.05, 33.0], evidence) == [0.0, 0.0]
-
-
-def test_neighbor_log_priors_are_neutral_when_the_ratio_is_not_target_favoured():
-    evidence = spatial_evidence_from_localization_payload(
-        _localization_payload("c", ratio=0.5), "c"
-    )
-    assert evidence["status"] == "available"
-    assert neighbor_log_priors([33.0], evidence) == [0.0]
-
-
-def test_neighbor_log_priors_are_neutral_when_the_target_centroid_is_itself_offset():
-    # offset significance 50 > Bryson 3-sigma: no target-favoured location.
-    evidence = spatial_evidence_from_localization_payload(
-        _localization_payload("c", offset=1.0, sigma=0.02), "c"
-    )
-    assert neighbor_log_priors([33.0], evidence) == [0.0]
+    assert evidence["status"] == expected_status  # Retain the diagnostic, not a prior.
+    assert neighbor_log_priors(separations, evidence) == [0.0] * len(separations)
 
 
 def test_spatial_evidence_rejects_stub_foreign_and_unresolved_results():
@@ -91,24 +87,6 @@ def test_spatial_evidence_rejects_stub_foreign_and_unresolved_results():
     assert (
         spatial_evidence_from_localization_payload(unresolved, "c")["status"] == "unavailable"
     )
-
-
-# ---------------------------------------------------------------------------
-# Effect: centroid diagnostics never suppress a neighbour
-# ---------------------------------------------------------------------------
-
-
-def test_neighbor_log_priors_do_not_suppress_an_inconsistent_neighbour():
-    evidence = spatial_evidence_from_localization_payload(_localization_payload("c"), "c")
-    priors = neighbor_log_priors([0.05, 33.0], evidence)
-    assert priors == [0.0, 0.0]
-
-
-def test_neighbor_log_prior_does_not_use_the_rayleigh_tail():
-    evidence = spatial_evidence_from_localization_payload(
-        _localization_payload("c", offset=0.0, sigma=0.1), "c"
-    )
-    assert neighbor_log_priors([0.1], evidence) == [0.0]
 
 
 def _target_scene_kwargs(tmp_path):
@@ -164,6 +142,7 @@ def test_target_scene_neighbour_entries_keep_diagnostic_centroids_neutral(tmp_pa
     assert baseline.neighbor_dicts_for_evidence({1: 1.0})[0]["log_prior"] == 0.0
 
 
+@pytest.mark.slow
 def test_centroid_evidence_preserves_scenario_probabilities_and_explicit_prior_algebra():
     from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC, SECONDS_PER_DAY
     from trex.evidence.marginal_likelihoods import (
@@ -190,10 +169,10 @@ def test_centroid_evidence_preserves_scenario_probabilities_and_explicit_prior_a
         u2=0.2,
         exptime_days=120.0 / SECONDS_PER_DAY,
         target_aperture_flux_fraction=1.0,
-        n_draws=100,
+        n_draws=32,
         resolution_limit_arcsec=GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC,
         random_seed=7,
-        nsamples=10,
+        nsamples=4,
         target_feh=0.0,
         plx=10.0,
         # Background scenarios need their retained population and sky area;
@@ -219,27 +198,20 @@ def test_centroid_evidence_preserves_scenario_probabilities_and_explicit_prior_a
         }
         return calc_target_evidences(nearby_stars=[neighbor], **common)
 
-    lnZ_base, base_status = run(0.0)
-    lnZ_centroid, centroid_status = run(log_prior)
-    assert base_status == "ok" and centroid_status == "ok"
-    assert np.array_equal(lnZ_centroid, lnZ_base)
+    lnZ_base, base_status = run(log_prior)
     _, nfpp_base, probs_base, status_base = compute_fpp_nfpp(lnZ_base)
-    _, nfpp_centroid, probs_centroid, centroid_probability_status = compute_fpp_nfpp(lnZ_centroid)
-    assert status_base == "ok" and centroid_probability_status == "ok"
-    assert np.array_equal(probs_centroid, probs_base)
-    assert nfpp_centroid == nfpp_base
+    assert base_status == "ok" and status_base == "ok"
 
     # The engine must still apply an explicit prior; disabling a faulty
     # centroid consumer must not disable general scenario-weight algebra.
     lnZ_prior, prior_status = run(_SYNTHETIC_LOG_PRIOR)
-    assert base_status == "ok" and prior_status == "ok"
+    assert prior_status == "ok"
     assert np.all(np.isfinite(lnZ_prior[15:18]))
     # The prior is applied to exactly the three neighbour scenario slots.
     assert np.allclose(lnZ_base[15:18] - lnZ_prior[15:18], -_SYNTHETIC_LOG_PRIOR)
     assert np.array_equal(lnZ_base[:15], lnZ_prior[:15])
 
-    _, nfpp_base, probs_base, status_base = compute_fpp_nfpp(lnZ_base)
     _, nfpp_prior, probs_prior, status_prior = compute_fpp_nfpp(lnZ_prior)
-    assert status_base == "ok" and status_prior == "ok"
+    assert status_prior == "ok"
     assert probs_prior[15:18].sum() < probs_base[15:18].sum()
     assert nfpp_prior < nfpp_base

@@ -21,10 +21,10 @@ TRICERATOPS+ benchmark has been run. In one comparison on two targets
 initial draws per scenario, TREX's isolated target-planet effective sample
 size was 17.7 and 16.5 times that of parallel TRICERATOPS 1.1.0; this is one
 scenario on two targets, not a speed measurement at matched accuracy.
-Batched likelihood evaluation runs on NVIDIA GPUs by default and on the CPU
-otherwise; a no-CUDA install of the same package uses `requirements-nocuda.txt`
-and `pip install --no-deps trex`. On CPU, 1,000,000 draws per scenario take
-hours. See the [differences page](differences-from-triceratops.md).
+TREX uses a visible NVIDIA GPU by default and runs on the CPU otherwise.
+You can [install the same release without CUDA](installation.md#without-cuda).
+On CPU, 1,000,000 draws per scenario take hours. See the
+[differences page](differences-from-triceratops.md).
 
 ## 1. Transits, candidates and false positives
 

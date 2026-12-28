@@ -3,8 +3,15 @@
 For a contributor or advanced user: this page maps the code that carries a run
 from inputs to outputs, which module owns which responsibility, and what that
 module must not be used for. Exact signatures and defaults are in the
-[Python API](api.md) and [Inputs](inputs.md); the mathematics is in
+[Python API](api.md) and [Inputs](inputs.md). The mathematics is in
 [How TREX works](how-trex-works.md).
+
+For contributors working across a paired checkout, the optional EXONYM
+skill index is `../EXONYM/AGENTS.md` §9 relative to the TREX root. Use
+`../EXONYM/.agents/skills/<name>/SKILL.md` for the relevant question.
+A local instructions file or a client's catalog may be absent in a fresh
+checkout. TREX has no runtime, installation or testing dependency on that
+checkout. Follow the rules of the repository being changed.
 
 Names starting with `_` are private helpers with no compatibility promise, and
 the `_jax_*`, `_blackjax_*` and other underscore-prefixed modules are

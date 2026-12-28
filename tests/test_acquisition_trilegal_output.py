@@ -40,13 +40,11 @@ def test_positioned_population_keeps_resolved_rows_out_of_anonymous_draws(tmp_pa
     before_prior, before = draw(unmatched)
     np.testing.assert_array_equal(absent_prior, before_prior)
     assert absent == before, (absent, before)
-    print(f"Resolved row draws before matching: {before}/4096")
 
     matched, count = trilegal_output_to_csv(body, resolved_sources=[("gaia-neighbor", 0.0, 0.0)])
     path.write_text(matched)
     table = load_trilegal_population(path, 11.0)
     after_prior, after = draw(table)
-    print(f"Resolved row draws after matching: {after}/4096")
     assert count == 2, count
     assert before > 0 and after == 0, (before, after)
     np.testing.assert_array_equal(table["resolved_match"], [True, False])

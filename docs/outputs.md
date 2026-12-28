@@ -330,7 +330,7 @@ was regenerated.
 ### `diagnostics`
 
 Each entry is an object with `name`, `status`, `message`, `value` and
-`threshold`. A diagnostic `status` is `pass`, `fail` or `info`; `value` and
+`threshold`. A diagnostic `status` is `pass`, `fail`, `warn` or `info`; `value` and
 `threshold` may be null. The `fpp`, `nfpp` and `overall` entries are a display
 threshold screen using `FPP < 0.01` and `NFPP < 0.001`. A pass makes no planet
 claim, and a fail does not reject the candidate; both remain conditional on the
@@ -348,6 +348,8 @@ The diagnostic names that indicate a problem are:
 | `all-neginf` | Every scenario had zero sampled weight; FPP would be a failed computation |
 | `mc-pilot-importance-substitution` | A defensive-importance estimate replaced the Monte Carlo one |
 | `evidence-estimator-substitution` | Nested estimates replaced Monte Carlo estimates |
+| `transit-not-detected` | The `trex.toi` light curve does not detect the transit at the listed period and epoch. The message gives the measured and listed depths and says which case it is: the curve is too noisy to decide, or its depth lies more than 3 of its errors below the listed one. The listed depth is used for scenario screening |
+| `winning-explanation-fit` | The winning explanation's best draw leaves reduced chi-square above the stated limit over the folded bins |
 
 `scenario-*` entries report the top five scenarios by probability and are
 informational.
@@ -483,8 +485,10 @@ evidences were combined; it is not a second probability table.
 | `scenarios_without_period_prior_support` | Scenarios with no G21 prior support at any supplied period; their presence makes the status `prior-unsupported` |
 | `sampling_uncertainty` | Prose stating that the supplied period masses are fixed and their uncertainty is not propagated |
 
-A `prior-unsupported` file is not an FPP/NFPP of zero. The retained
-probabilities are conditional on the supported scenarios.
+If a required scenario has no period-prior support, the calculation returns
+`prior-unsupported`. The command records the reason in `failure.json` when it
+can publish a failure. It produces no period table and no FPP or NFPP.
+A missing estimate leaves both probabilities unknown.
 
 ## 3. Failures and status
 
@@ -501,7 +505,7 @@ A calculation result records an outcome in `status`. Read it before reading
 | `degenerate_evidence` | A missing-input, numerical or effective-sample-size gate prevented a usable normalization. Treat the run as deferred, not as a probability of zero |
 | `all_neginf` | Every sampled scenario had zero finite weight. `FPP` and `NFPP` are undefined and written as `null` |
 | `anomaly` | `NaN` or `+inf` appeared in the evidences; no FPP or NFPP is usable |
-| `prior-unsupported` | The period, fixed or marginalized, has no G21 prior support for at least one scenario. The retained probabilities are conditional on the supported scenarios and no FPP/NFPP is derived; the command records this as `failure.json`, not a published summary |
+| `prior-unsupported` | At least one scenario lacks G21 prior support at the fixed period or across all supplied periods. Any weights for supported scenarios are conditional on that subset. They cannot supply FPP or NFPP. |
 
 `not-run` is the default status of an in-memory `TrexResult` before any
 calculation and is not a normal output file. "Deferred" and "paused" are
@@ -687,7 +691,9 @@ one sector was acquired.
 
 The standalone commands (`python -m trex.run`, `python -m trex.doctor`,
 `python -m trex.example`) write structured JSONL diagnostics to stderr and, by
-default, to a file. Each command invocation gets its own directory:
+default, to a file. Each invocation starts with a `trex.cli.start` record whose
+`fields` include the command and the installed TREX `version`. Each command
+invocation gets its own directory:
 
 ```text
 $XDG_STATE_HOME/trex/log/<UTC timestamp>-<invocation id>/

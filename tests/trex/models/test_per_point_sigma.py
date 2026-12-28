@@ -102,7 +102,11 @@ def test_jax_batch_likelihood_matches_numpy_for_per_point_sigma():
             time, flux, sigma, rp_arr[k], 3.5, inc_arr[k], a_cm_arr[k], 1.0, 0.3, 0.2, exptime,
             ecc=ecc_arr[k], argp_deg=w_arr[k], nsamples=10,
         )
-        assert math.isclose(batch_tp[k], single, rel_tol=1e-4, abs_tol=1e-4)
+        # JAX Monte Carlo kernels use float32 by default (eps ~1.2e-7); the
+        # measured relative difference on these draws is 6.4e-8 (TP) and
+        # 2.3e-7 (EB), so 1e-6 covers rounding while a wrong per-point sigma
+        # weighting changes logL by O(1).
+        assert math.isclose(batch_tp[k], single, rel_tol=1e-6, abs_tol=1e-4)
 
     reb_arr = np.array([0.4, 0.6])
     feb_arr = np.array([0.1, 0.2])
@@ -113,4 +117,4 @@ def test_jax_batch_likelihood_matches_numpy_for_per_point_sigma():
             ecc=ecc_arr[k], argp_deg=w_arr[k], nsamples=10,
             **EB_LDC,
         )
-        assert math.isclose(batch_eb[k], single, rel_tol=1e-4, abs_tol=1e-4)
+        assert math.isclose(batch_eb[k], single, rel_tol=1e-6, abs_tol=1e-4)

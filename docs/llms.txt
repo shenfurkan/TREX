@@ -1,7 +1,14 @@
 # TREX documentation
 
-> TREX 1.0.4 estimates conditional false-positive probabilities for TESS
-> transit signals. It does not validate or confirm planets.
+> TREX takes an already detected transit signal. It estimates the conditional
+> false-positive probability (FPP) and the part attributed to resolved
+> neighbours (NFPP), or explains why an estimate is unavailable. Detection,
+> validation and confirmation are outside the inference engine.
+>
+> These pages cover the development checkout. Check the installed version.
+> In earlier releases, `trex.toi` accounted for neighbouring light twice.
+> Review the [aperture correction](inputs.md#flux-and-its-uncertainty) before
+> using those results or comparing engines that shared the same light curve.
 >
 > TREX implements the TRICERATOPS scenario framework (Giacalone et al. 2021)
 > for TESS light curves, with differences listed on the differences page
@@ -17,12 +24,18 @@
 > parallel TRICERATOPS 1.1.0. This is one scenario on two targets, not a speed
 > measurement at matched accuracy.
 >
-> Batched likelihood evaluation runs on NVIDIA GPUs by default and on the CPU
-> otherwise; a no-CUDA install of the same package uses requirements-nocuda.txt
-> and pip install --no-deps trex. On CPU, 1,000,000 draws per scenario take
-> hours.
+> On Linux x86-64 the default installation includes NVIDIA support. Without
+> a visible GPU, TREX runs on the CPU. For [installation without CUDA](installation.md#without-cuda)
+> match the package and requirements to the same release. For supported
+> nested sampling, GPUs try BlackJAX first with dynesty fallback. CPUs use
+> dynesty by default. Check the [actual settings](api.md#environment-variables).
+>
+> A prepared run can pause at a compatible checkpoint. Missing evidence,
+> unconverged estimates and execution failures require different actions.
+> Check the [run outcome](outputs.md#outcomes) before retrying.
 
-Resolve these links relative to this file to stay on the same release.
+Resolve links relative to this file. For a published package, read the
+matching release tag and check the [changelog](../CHANGELOG.md).
 
 ## Reading order
 
@@ -34,7 +47,7 @@ Resolve these links relative to this file to stay on the same release.
 - [How TREX works](how-trex-works.md): priors, forward model, evidence and limits
 - [Inputs](inputs.md): photometry, joint observations, passbands, stellar scene, background population and units
 - [Outputs](outputs.md): summary.json, scenarios.csv, period-marginalization.json, failure.json and interpretation
-- [Scenarios](scenarios.md): the 15 target and 3 per-neighbour scenarios
+- [Scenarios](scenarios.md) lists the 15 base scenarios and three slots per resolved neighbour.
 - [Background population](background-population.md): TRILEGAL, the population file and the recorded fallback
 - [Prepared runs](prepared-runs.md): single-curve, joint-observation and period-measure input
 - [From a scene](from-scene.md): offline scene, joint-dataset and contrast-curve path
@@ -52,6 +65,9 @@ Resolve these links relative to this file to stay on the same release.
 
 ## Source and licence
 
-Source: https://github.com/shenfurkan/TREX/tree/v1.0.4
-Licence: GPL-3.0-or-later; bundled catalogue tables keep their own notices.
+[Source repository](https://github.com/shenfurkan/TREX) and
+[release tags](https://github.com/shenfurkan/TREX/tags).
+
+TREX is licensed under GPL-3.0-or-later. Bundled catalogue tables keep
+their own notices.
 Scenario framework: Giacalone et al. (2021), https://doi.org/10.3847/1538-3881/abc6af

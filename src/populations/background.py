@@ -68,7 +68,7 @@ def _parse_header(line: str) -> Dict[str, int]:
 
 
 def trilegal_host_measure(population, tess_mag, tess_mag_error, *, tess_mag_interval=None,
-                          minimum_effective_rows=0.0):
+                          minimum_effective_rows=0.0, magnitude_limit=None):
     """Condition an uncut field on a catalog apparent TESS magnitude and its 1σ error.
 
     ``tess_mag_interval=(low, high)`` [mag] replaces the Gaussian centre for a source whose
@@ -82,18 +82,27 @@ def trilegal_host_measure(population, tess_mag, tess_mag_error, *, tess_mag_inte
     with the star. The default keeps the kernel's historical behaviour; a caller
     that must not let one realization decide a host passes its floor and receives
     a refusal instead.
+
+    ``magnitude_limit`` is the simulation's declared faint limit in the retained band;
+    a random realization's faintest star can lie slightly above it. Conditioning between
+    the realized and declared limits stays inside the simulated population, while a
+    source beyond the declared limit remains refused as extrapolation.
     """
     tess_mag = real_scalar(tess_mag, "host TESS magnitude")
     uncertainty = real_scalar(tess_mag_error, "host TESS magnitude uncertainty")
     simulated = np.asarray(population["tess_mag"], dtype=np.float64)
     if uncertainty <= 0.0 or not simulated.size or not np.isfinite(simulated).all():
         raise ValueError("host measure requires finite simulated TESS magnitudes and positive catalog uncertainty")
-    field_range = "retained field spans T = {0:.3f}-{1:.3f}".format(simulated.min(), simulated.max())
+    limit = None if magnitude_limit is None else real_scalar(magnitude_limit, "TRILEGAL magnitude limit")
+    if limit is not None and (not math.isfinite(limit) or limit <= 0.0):
+        raise ValueError("TRILEGAL magnitude limit must be positive and finite")
+    field_max = float(simulated.max()) if limit is None else max(float(simulated.max()), limit)
+    field_range = "retained field spans T = {0:.3f}-{1:.3f}".format(simulated.min(), field_max)
     if tess_mag_interval is not None:
         low, high = (real_scalar(value, "host TESS magnitude interval") for value in tess_mag_interval)
-        if not low < high or high < simulated.min() or low > simulated.max():
+        if not low < high or high < simulated.min() or low > field_max:
             raise ValueError("host TESS magnitude interval is empty or outside the retained TRILEGAL field; " + field_range)
-    elif not simulated.min() <= tess_mag <= simulated.max():
+    elif not simulated.min() <= tess_mag <= field_max:
         raise ValueError("host TESS magnitude is outside the retained TRILEGAL field; " + field_range)
     # Girardi et al. (2005), A&A 436, 895, §2.3: apparent magnitudes include
     # extinction and distance. Reweight rows in that observed band, not in absolute magnitude.
@@ -125,6 +134,7 @@ def trilegal_host_measure(population, tess_mag, tess_mag_error, *, tess_mag_inte
         "limitations": "Model-based single-star field conditional, not measured stellar parameters or a calibrated selection correction.",
         "conditioning": {"tess_mag": tess_mag, "tess_mag_error": uncertainty,
                          **({"tess_mag_interval": [low, high]} if tess_mag_interval is not None else {}),
+                         **({"magnitude_limit": limit} if limit is not None else {}),
                          "effective_rows": effective_rows},
     }
 

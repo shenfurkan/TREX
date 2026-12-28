@@ -45,18 +45,23 @@ def blackjax_call_ceiling(n_live_points: int, num_delete: int, num_inner_steps: 
 
     A batched deletion reserves ``num_delete * num_inner_steps * SLICE_CALL_BOUND``
     calls before dispatch.  Runs with at least a million-call reservation receive
-    four rounded-up reservations, because volume-halving deletion batches and
-    the accelerator batch-boundary guard need room beyond one or two batches to
-    reach the remaining-evidence tolerance.  A reservation under one million
-    gets exactly twice itself, so the ceiling always admits at least one batch.
-    ``n_live_points`` is validated with the others but does not enter the formula.
+    four rounded-up reservations, or five when the reservation reaches three and
+    a half million calls, because volume-halving deletion batches and the
+    accelerator batch-boundary guard need room beyond one or two batches to reach
+    the remaining-evidence tolerance.  The seven- and eight-dimensional
+    geometries can exhaust four reservations while the remaining-evidence bound
+    is still above tolerance and the remaining budget is below one complete batch
+    reservation.  A reservation under one million gets exactly twice itself, so
+    the ceiling always admits at least one batch.  ``n_live_points`` is validated
+    with the others but does not enter the formula.
     """
     _positive_count(n_live_points, "n_live_points")
     reservation = (_positive_count(num_delete, "num_delete")
                    * _positive_count(num_inner_steps, "num_inner_steps") * SLICE_CALL_BOUND)
     if reservation < 1_000_000:
         return 2 * reservation
-    return 4 * ((reservation + 999_999) // 1_000_000) * 1_000_000
+    rounded = ((reservation + 999_999) // 1_000_000) * 1_000_000
+    return (5 if reservation >= 3_500_000 else 4) * rounded
 
 
 class CheckedSliceInfo(NamedTuple):

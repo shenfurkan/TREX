@@ -3,9 +3,12 @@
 For a new reader: why a transit-like dip may not be a planet, what TREX
 computes, and where to start. TREX estimates how likely it is that a
 transit-like signal in TESS data comes from something other than a planet
-orbiting the target star. For a signal you have already found and measured, it
-reports a **false-positive probability (FPP)** and a **nearby false-positive
-probability (NFPP)**.
+orbiting the target star. For a signal you have already found and measured,
+it reports the **false-positive probability (FPP)** and the part attributed
+to resolved neighbours, the **nearby false-positive probability (NFPP)**.
+A planet crossing a neighbouring star counts toward both. If TREX cannot
+estimate the probabilities, use the [diagnosis](outputs.md#failurejson)
+to identify the missing information or the failed step.
 
 ## What TREX covers
 
@@ -22,10 +25,9 @@ probability (NFPP)**.
   isolated target-planet effective sample size was 17.7 and 16.5 times that of
   parallel TRICERATOPS 1.1.0. This is one scenario on two targets, not a speed
   measurement at matched accuracy.
-- Batched likelihood evaluation runs on NVIDIA GPUs by default and on the CPU
-  otherwise. For a no-CUDA install of the same package, use
-  `requirements-nocuda.txt` and `pip install --no-deps trex`; on CPU, 1,000,000
-  draws per scenario take hours.
+- Batched likelihood evaluation uses a visible NVIDIA GPU by default and
+  runs on the CPU otherwise. A [no-CUDA installation](installation.md#without-cuda)
+  is available for the same package.
 
 See the [differences page](differences-from-triceratops.md).
 
@@ -75,10 +77,12 @@ from archives or accept an externally calibrated `TargetScene`.
   host application may call them, but TREX does not depend on the host's
   workspace layout, private records or candidate metadata.
 
-This documentation describes TREX `1.0.4`, the version declared in the
-package metadata. If a page and the source disagree, the source is
-authoritative. TREX is licensed under GPL-3.0-or-later; bundled catalogue tables
-keep their own attribution notices.
+These pages describe the development checkout. Compare your installed
+version with the corresponding release tag and [changelog](../CHANGELOG.md).
+If you used `trex.toi` before the aperture correction, review the
+[aperture correction](inputs.md#flux-and-its-uncertainty) before interpreting
+the probabilities. TREX is licensed under GPL-3.0-or-later. Bundled catalogue
+tables keep their own attribution notices.
 
 ## What a run looks like
 
@@ -149,17 +153,9 @@ Install TREX from PyPI with Python 3.12 to 3.14:
 pip install trex            # NVIDIA GPU (CUDA 12), the default; with no visible GPU the same code runs on the CPU
 ```
 
-Without CUDA, install the same package's non-CUDA requirements, then the
-package without dependencies:
-
-```bash
-pip install -r https://raw.githubusercontent.com/shenfurkan/TREX/v1.0.4/requirements-nocuda.txt
-pip install --no-deps trex
-```
-
-Without a visible GPU, trex runs the same code on the CPU. On CPU, 1,000,000
-draws per scenario take hours. See [Installation](installation.md) for
-requirements, platform limits and verification.
+To omit CUDA, [match the requirements to the TREX release](installation.md#without-cuda).
+The [installation guide](installation.md) covers platform limits and how to
+verify the installed version and visible devices.
 
 ## First run
 
@@ -265,17 +261,17 @@ limits. State:
 - which scenarios dominate and which are unavailable, with their reasons;
 - the conditional nature of the result.
 
-Do not describe a small FPP as a detection, validation or confirmation. A
-deferral is a statement about convergence, not a probability of zero.
+A small FPP alone cannot establish that the object is a planet. When a
+result is deferred, report which evidence was missing, insufficient or
+unconverged. Leave both probabilities unavailable. For a paused prepared run,
+keep the checkpoint and follow the [resume instructions](outputs.md#4-checkpoints-and-resume).
 
 ## Runtime
 
-TREX runs on NVIDIA GPUs by default and on the CPU otherwise; for a no-CUDA
-install of the same package, use `requirements-nocuda.txt` and
-`pip install --no-deps trex`. On CPU, 1,000,000 draws per scenario take hours.
-With 1,000,000 draws per scenario, an NVIDIA GPU run of a known TOI takes
-6-25 minutes, downloads not included: ten stars are listed in the
-[README](https://github.com/shenfurkan/TREX/blob/v1.0.4/README.md#ten-known-tois-measured).
+TREX uses a visible NVIDIA GPU by default. On CPU, 1,000,000 draws per
+scenario take hours.
+Forty known stars took 5-32 minutes each on two shared T4 GPUs, excluding
+downloads; ten of them are in the [README](../README.md#ten-known-tois-measured).
 Runtime depends on the light curve, the scene, whether low-ESS
 scenarios need refinement, and the hardware. The 4,096-draw example finishes
 in minutes.

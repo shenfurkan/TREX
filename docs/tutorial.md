@@ -13,9 +13,13 @@ Jump to [Run the synthetic example](#2-run-the-synthetic-example) for the
 result files, or read the calculation overview below. Later sections prepare a
 measured TESS signal and acquire its scene from a TIC ID.
 
-For a known TESS TOI, one call does every step of sections 3 to 5 from the TIC
-number, with the TOI catalogue ephemeris and depth and every SPOC 2-minute
-sector, and writes one `TOI-<number>/` directory per TOI of the star:
+Before using the one-call workflow, check the installed version. In 1.0.4
+and earlier `trex.toi` counted neighbouring light twice. For the correction
+and the manual input convention see [Flux and its uncertainty](inputs.md#flux-and-its-uncertainty).
+
+For a known TESS TOI, the development workflow uses the TOI catalogue
+ephemeris and depth and every SPOC 2-minute sector. It writes one
+`TOI-<number>/` directory per TOI of the star.
 
 ```bash
 python -m trex.toi 188876052 toi-5960      # or trex.toi.run_toi(188876052, "toi-5960")
@@ -89,7 +93,7 @@ failure record under `result/` and re-raises the exception; a refused run leaves
 `failure.json` instead of a summary.
 
 The inputs are in
-[the example source](https://github.com/shenfurkan/TREX/blob/v1.0.4/src/app/example.py).
+[the example source](https://github.com/shenfurkan/TREX/blob/main/src/app/example.py).
 Its scene is invented:
 
 | Input | Value |

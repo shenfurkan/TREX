@@ -64,6 +64,7 @@ def test_exact_no_overlap_and_total_eclipse_need_no_partial_ring_work(monkeypatc
     assert result[1] == 1. and result[3] == 0.
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("compiled", [False, True])
 def test_native_compaction_and_dense_fallback_match_the_frozen_dense_rule(monkeypatch, compiled):
     from trex.accelerators import _jax_models as jm
@@ -99,6 +100,7 @@ def test_native_compaction_and_dense_fallback_match_the_frozen_dense_rule(monkey
         assert native(d).item() == pytest.approx(_dense_reference(d, k, mu, intensity).item(), abs=2e-14, rel=0)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("compiled", [False, True])
 @pytest.mark.parametrize("k", [.4, 1., 1.4])
 def test_native_disc_flux_keeps_contacts_front_mask_and_dense_parity(k, compiled):

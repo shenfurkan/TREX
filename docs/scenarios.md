@@ -220,7 +220,7 @@ listed in [From TIC](from-tic.md).
 | Retained background population, its simulated sky area, and a finite target TESS magnitude | background-star families | engine admission fails; an empty population is not an empty sky |
 | Target mass in the bound-companion domain: 0.075–40 M☉ and a stellar mass-ratio floor below one | bound-companion families | those slots are unavailable; the engine withholds FPP |
 | Target aperture flux fraction in `(0, 1]` | all | input admission refuses |
-| Neighbour aperture flux fraction `> 0` and `>= observed depth fraction` | that neighbour's three scenarios | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
+| Neighbour aperture flux fraction (or its recorded upper share) `> 0` and `>= observed depth fraction` | that neighbour's three scenarios | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
 | An orbit at the scenario's period that fits outside the host star | target-hosted scenarios and neighbours; with a mass and radius distribution when at most 1e-9 of its prior leaves room for the orbit | `host-excluded`: `-inf` evidence, zero probability, but not a missing-input failure |
 | Neighbour mass and radius, or a usable distribution on the reference-grid path, if it can host the depth | that neighbour's three scenarios | the whole run is refused at preflight (`TrexEvidenceUnavailableError`) |
 | Neighbour's own metallicity, or the target-metallicity fallback | that neighbour's three scenarios on the reference-grid path | fallback is used and recorded; this is not an unavailable scenario |

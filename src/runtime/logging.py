@@ -64,7 +64,7 @@ _METRIC_FIELDS = frozenset({
     "cpu_reference_overlap", "cpu_timing_condition", "accelerator_timing_condition",
     "kernel", "pilot", "chosen", "device", "warning_module", "warning_category", "warning_location",
     "warning_summary", "count",
-    "exit_code", "command", "process_cpu_seconds", "peak_memory_bytes",
+    "exit_code", "command", "process_cpu_seconds", "peak_memory_bytes", "version",
 })
 _PILOT_FIELDS = frozenset({
     "device", "draws", "seconds", "draws_per_second", "reference", "eligible", "compile_seconds", "parity",
@@ -85,6 +85,7 @@ _EVENTS = frozenset({
 _DEVICE_ID = re.compile(r"(?:(?:cpu|gpu|cuda|rocm|tpu)(?::[0-9]{1,10})?|TFRT_CPU_[0-9]{1,10})", re.ASCII)
 _REMOTE_FRAME = re.compile(r'^  File "([^"\r\n]+)", line ([0-9]{1,10}), in ([^\r\n]+)$')
 _INVOCATION_ID = re.compile(r"[0-9a-f]{32}", re.ASCII)
+_VERSION_TOKEN = re.compile(r"[0-9][A-Za-z0-9.+_!-]{0,63}", re.ASCII)
 _TOI_NUMBER = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10})?", re.ASCII)
 # A TREX module identifier is a namespace name, never a filesystem path.
 _TREX_SOURCE_FILE = re.compile(r"trex(?:/[A-Za-z_][A-Za-z0-9_]*)+\.py", re.ASCII)
@@ -1073,6 +1074,8 @@ def _failure_record_note(note: str) -> Optional[str]:
 def _field(key: str, value: Any) -> Any:
     if key == "warning_location":
         return _warning_location(value)
+    if key == "version":
+        return value if isinstance(value, str) and _VERSION_TOKEN.fullmatch(value) else "<omitted>"
     if key == "warning_category":
         return _allowed(value, _WARNING_TYPES)
     if key == "error_type":
@@ -1553,7 +1556,10 @@ def standalone_cli(module: str) -> int:
     command = module.rsplit(".", 1)[-1]
     exit_code = 1
     if not help_requested:
-        log.info("TREX CLI started", extra={"event": "trex.cli.start", "command": command})
+        from trex import __version__
+
+        log.info("TREX CLI started", extra={"event": "trex.cli.start", "command": command,
+                                             "version": __version__})
     try:
         if not help_requested:
             _prime_warning_hook()

@@ -24,7 +24,14 @@ def test_sing_jwst_mean_shift_is_opt_in_and_moves_the_tess_model_depth():
     assert shifted.source == nominal.source, "the perturbation must retain the underlying grid source"
     old, new = (quadratic_limb_dark_flux(np.array([0.0]), 0.03, node.u1, node.u2)[0]
                 for node in (nominal, shifted))
-    assert 0.0 < (new - old) * 1e6 < 14.0, f"central depth should decrease by under 14 ppm: {old=}, {new=}"
+    # A small central occulter blocks k^2 times the central surface brightness;
+    # the star's total flux is pi*(1 - u1/3 - u2/6), so depth = k^2/(1-u1/3-u2/6).
+    # Finite-k^2 overlap terms are O(k^2) of this 8.2 ppm shift (<0.01 ppm).
+    k = 0.03
+    expected_ppm = k * k * (1.0 / (1.0 - nominal.u1 / 3 - nominal.u2 / 6)
+                            - 1.0 / (1.0 - shifted.u1 / 3 - shifted.u2 / 6)) * 1e6
+    assert (new - old) * 1e6 == pytest.approx(expected_ppm, abs=0.01), (
+        f"TESS central depth shift {((new - old) * 1e6):.6f} ppm; expected {expected_ppm:.6f} ppm")
 
 
 def test_sing_jwst_mean_shift_refuses_a_host_outside_the_sample():
@@ -161,14 +168,18 @@ def test_metal_poor_secondary_vector_matches_scalar_selection():
     assert not vector.boundary_clamped.any()
 
 
-def test_checkpoint_identity_binds_both_limb_darkening_tables(monkeypatch):
+@pytest.mark.parametrize("digest_name", [
+    "sha256", "supplement_sha256", "extension_sha256", "phoenix_sha256",
+])
+def test_checkpoint_identity_binds_every_limb_darkening_table(digest_name, monkeypatch):
     from dataclasses import replace
     import trex.stellar_light.host_limb_darkening as tables
     from trex.evidence.nested_checkpoint import checkpoint_identity
 
     grid = tables.load_triceratops_tess_grid()
     before = checkpoint_identity(("inputs",))
-    monkeypatch.setattr(tables, "load_triceratops_tess_grid", lambda: replace(grid, supplement_sha256="changed"))
+    monkeypatch.setattr(tables, "load_triceratops_tess_grid",
+                        lambda: replace(grid, **{digest_name: "changed"}))
     assert checkpoint_identity(("inputs",)) != before
 
 
@@ -234,8 +245,8 @@ def test_host_grid_coefficients_count_every_lookup_by_its_source():
     """Producer-side accounting through the actual evidence handoff.
 
     Every lookup input is counted once, including an in-bounds
-    reference-only call. The 2949 K / 0.2 R_sun case is a published
-    PHOENIX-COND hole and keeps the reference clamp.
+    reference-only call.  The 2949 K / 0.2 R_sun case has log g = 5.14,
+    above the packaged grid maximum 5.0, so it keeps the reference clamp.
     """
     from trex.evidence.marginal_likelihoods import _host_grid_coefficients
 

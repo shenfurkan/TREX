@@ -1316,6 +1316,30 @@ class TargetScene:
             raise ValueError("cadence index is outside the dataset")
         return float(fraction[index])
 
+    def neighbor_dataset_limits(self, source_id: str) -> Dict[str, Any]:
+        """A neighbour's retained upper shares on the datasets, empty without any.
+
+        The limits are kept per TESS sector. A dataset takes the limit of the
+        sector whose shares it carries for every source of the scene; any other
+        aperture has no known limit and keeps its nominal share.
+        """
+        neighbor = next(row for row in self.resolved_neighbors if row["source_id"] == source_id)
+        uppers = neighbor.get("aperture_flux_fractions_upper_95") or {}
+        by_source = {self.target_source_id: self.target_aperture_flux_fractions,
+                     **{row["source_id"]: row["aperture_flux_fractions"] for row in self.resolved_neighbors}}
+        shares = {}
+        for dataset_id, dataset in self.datasets.items():
+            limits = [upper for sector, upper in uppers.items() if all(
+                dataset["shares"][source]["fraction"] == fractions.get(sector)
+                for source, fractions in by_source.items())]
+            if limits:
+                shares[dataset_id] = max(limits)
+        if not shares:
+            return {}
+        return {"dataset_shares_upper_95": shares,
+                "aperture_flux_fraction_upper_95": max(shares.values()),
+                "aperture_flux_fraction_limitation": neighbor["aperture_flux_fraction_limitation"]}
+
     def dataset_target_flux_fraction(self, dataset_id: str, cadence: Optional[int] = None):
         """The target's share of one dataset's aperture total."""
         if self.target_source_id is None:

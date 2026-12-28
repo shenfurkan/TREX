@@ -2,6 +2,7 @@
 
 import copy
 from collections.abc import Mapping
+from dataclasses import replace
 
 import numpy as np
 
@@ -59,12 +60,26 @@ class ScenarioObservations:
                       "target_magnitude": self.target_magnitudes.get(row.dataset_id)}
                      for row in self.likelihood.observations.observations)
 
-    def for_host(self, host_id, *, av_mag=None):
+    def for_host(self, host_id, *, av_mag=None, shares=None):
+        """Bind another scene source, with its upper ``shares`` per dataset when only those reach the depth.
+
+        The other sources keep their light, so their shares shrink as the host's grows.
+        """
         other = copy.copy(self)
         other.host_id = str(host_id)
+        if shares:
+            rows = []
+            for row in self.likelihood.observations.observations:
+                nominal, upper = row.source_shares[other.host_id], shares.get(row.dataset_id)
+                if upper is not None and np.all(upper > nominal):
+                    row = replace(row, source_shares={
+                        source: np.full(nominal.shape, upper) if source == other.host_id
+                        else share if share is None else share * (1. - upper) / (1. - nominal)
+                        for source, share in row.source_shares.items()})
+                rows.append(row)
+            other.likelihood = copy.copy(self.likelihood)
+            other.likelihood.observations = replace(self.likelihood.observations, observations=tuple(rows))
         if av_mag is not None:
-            from dataclasses import replace
-
             other.band_light = {band: replace(light, target_av_mag=av_mag)
                                 for band, light in self.band_light.items()}
         return other

@@ -91,8 +91,10 @@ differences. Do not treat either number as ground truth.
 
 ### Which version is this documentation for?
 
-TREX `1.0.4`, the version declared in `pyproject.toml`. The Git tag
-`v1.0.4` identifies the source for the wheel and source distribution.
+These pages describe TREX 1.0.5. Check `python -m pip show trex` and use the
+corresponding release tag for another installed version. The
+[changelog](../CHANGELOG.md) lists what each release changed.
+For earlier `trex.toi` releases, see the [aperture correction](inputs.md#flux-and-its-uncertainty).
 
 ### Is TREX on PyPI?
 
@@ -107,10 +109,10 @@ required `jaxlib` release. [Installation](installation.md).
 
 ### Do I need a GPU?
 
-No. NVIDIA GPU is the default install; for a no-CUDA install of the same
-package use `requirements-nocuda.txt` and `pip install --no-deps trex`.
-Without a visible GPU, `pip install trex` runs the same code on the CPU. On
-CPU, 1,000,000 draws per scenario take hours. A recorded synthetic
+No. The default installation includes NVIDIA support on Linux x86-64.
+Without a visible GPU, TREX runs on the CPU. You can also
+[install the same release without CUDA](installation.md#without-cuda).
+On CPU, 1,000,000 draws per scenario take hours. A recorded synthetic
 quick-start took 18,312 s on four x86-64 CPUs, and an earlier T4 GPU record of
 the same synthetic input took 2,273 s. Those are different code snapshots and
 are not a controlled speed benchmark; neither is a real-target timing.
@@ -118,9 +120,10 @@ are not a controlled speed benchmark; neither is a real-target timing.
 
 ### How long does a run take?
 
-Ten known TOIs at 1,000,000 draws per scenario took 6-25 min each on a 4 GB laptop
-GPU or two shared T4 GPUs, downloads not included
-([table](https://github.com/shenfurkan/TREX/blob/v1.0.4/README.md#ten-known-tois-measured)).
+Forty known stars at 1,000,000 draws per scenario took 5-32 minutes each, half
+of them 12 minutes or less, with two stars at a time sharing two T4 GPUs and
+downloads excluded. Ten of them are listed in the
+[README](../README.md#ten-known-tois-measured).
 On CPU,
 1,000,000 draws per scenario take hours. When the one-call route
 runs on the CPU it warns: "on the CPU, 1,000,000 draws per scenario take hours;
@@ -212,7 +215,8 @@ then SHBoost. The selection and its provenance are retained with the acquisition
 Possible reasons, all recorded in the output:
 
 - its aperture flux fraction is zero,
-- the observed depth is larger than its entire aperture flux fraction.
+- the observed depth is larger than its entire aperture flux fraction, and than its
+  recorded upper share when it has one.
 
 Those are physical `host-excluded` outcomes: the three slots keep `-inf`
 evidence and the run can still publish. A neighbour with no finite metallicity

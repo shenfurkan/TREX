@@ -4,7 +4,7 @@ Format follows Keep a Changelog. Versions follow Semantic Versioning.
 Dates are release dates; the scenario framework and methods follow the cited
 literature and the pages under `docs/`.
 
-## [Unreleased]
+## [1.0.5] - 2026-12-28
 
 ### Fixed
 
@@ -14,8 +14,18 @@ literature and the pages under `docs/`.
   earlier carry this error.
 - A prepared star continues after its folder was moved; a request that really differs names the field.
 - Nested sampling on the graphics card no longer falls into a very slow tail near its call limit, and the limit leaves
-  room to converge (TOI-482, TOI-1923, TOI-5374).
+  room to converge (TOI-482, TOI-1923, TOI-5374); the seven- and eight-dimensional ceilings keep one more complete
+  deletion batch available (TOI-6101).
+- A validated PRF grid and FITS product retained for the same sector and detector selection are reused, and a failed
+  STScI PRF request names the network failure (TOI-6028).
 - A sector whose transit lies off a constant period is folded on its own measured time.
+- A resolved neighbour fainter than the retained TRILEGAL field's faintest star is checked against the query's declared magnitude limit instead of being refused for missing stellar parameters (TOI-5590).
+- With joint observations, a neighbour whose nominal light share is too small for the depth but whose recorded upper
+  share is not is now a possible host, as it already was on the folded route. Before, it was dropped (TOI-6794, TOI-4217).
+  Results from `trex.toi` do not use this route and do not change. Known limit: the repair was checked on the real
+  neighbours and light shares of those stars, but no real star with mixed exposure times has yet given an FPP through
+  the joint route.
+- A sector with no usable cadences for a timing-shifted ephemeris is recorded in the dropped-sector accounting instead of disappearing from both kept and dropped lists.
 
 ### Added
 
@@ -23,6 +33,16 @@ literature and the pages under `docs/`.
 - `trex.toi` finds and uses a public ExoFOP contrast table; `--no-contrast-lookup` turns that off. New bands:
   WIYN/NESSI 562 and 832 nm, Keck/NIRC2 Kcont.
 - A warning when even the winning explanation fits the light curve badly.
+- A warning when the light curve does not detect the listed transit. It gives the measured and listed depths and
+  separates a curve too noisy to decide (TOI-6974) from one that contradicts the listed depth.
+
+### Documentation
+
+- The CLI start log record names the installed TREX version.
+- Clarified which earlier `trex.toi` results need the aperture correction,
+  how to identify the installed release and nested sampler, and how to
+  distinguish a missing estimate from a paused calculation. These guide
+  changes leave the computation unchanged.
 
 ## [1.0.4] - 2026-12-20
 

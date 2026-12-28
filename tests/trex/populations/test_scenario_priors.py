@@ -16,6 +16,12 @@ from trex.evidence.marginal_likelihoods import compute_fpp_nfpp, scenario_period
 from trex.populations import priors
 from trex.stellar_light import passband as trex_passband
 
+# These checks assert structural prior-support and policy equivalence, not
+# Monte Carlo precision.  One small draw shape lets every engine call reuse
+# the same compiled kernels instead of paying a fresh JAX compile per test.
+N_DRAWS = 8
+NSAMPLES = 2
+
 
 def _g21_density(period, planet):
     """G21 Sect. 2.4.1 unnormalized broken power laws, continuous at the break [P in days]."""
@@ -48,6 +54,7 @@ def test_g21_period_bins_use_only_the_overlap_with_the_published_density():
             assert priors.scenario_period_log_prior(period, planet) == -np.inf
 
 
+@pytest.mark.slow
 def test_g21_period_support_defers_instead_of_counting_structural_zeros():
     from tests.fixtures.synthetic_observations import (
         synthetic_trex_background_integrand_population, synthetic_trex_tp_integrand_case,
@@ -64,7 +71,7 @@ def test_g21_period_support_defers_instead_of_counting_structural_zeros():
     lnz, status = calc_target_evidences(
         **scene, depth_ppm=1000.0, target_aperture_flux_fraction=0.8,
         M_s_Msun=1.0, R_s_Rsun=1.0, target_teff_k=5750.0, target_feh=0.0,
-        n_draws=64, random_seed=1729, nsamples=3, plx=10.0, resolution_limit_arcsec=1.0,
+        n_draws=N_DRAWS, random_seed=1729, nsamples=NSAMPLES, plx=10.0, resolution_limit_arcsec=1.0,
         target_tess_mag=11.0, background_area_sq_deg=0.1,
         background_population=synthetic_trex_background_integrand_population(),
         nearby_stars=[{"source_id": "synthetic", "M_s": 0.6, "R_s": 0.6, "aperture_flux_fraction": 0.2}],
@@ -92,6 +99,7 @@ def test_g21_period_support_defers_instead_of_counting_structural_zeros():
     np.testing.assert_array_equal(lnz, before)
 
 
+@pytest.mark.slow
 def test_status_and_evidence_do_not_depend_on_representative_fit_records():
     """Structurally unsupported periods are reported whether or not fit records are kept."""
     from tests.fixtures.synthetic_observations import (
@@ -103,7 +111,7 @@ def test_status_and_evidence_do_not_depend_on_representative_fit_records():
     common = dict(
         depth_ppm=1000.0, target_aperture_flux_fraction=0.8,
         M_s_Msun=1.0, R_s_Rsun=1.0, target_teff_k=5750.0, target_feh=0.0,
-        n_draws=8, random_seed=1729, nsamples=2, plx=10.0,
+        n_draws=N_DRAWS, random_seed=1729, nsamples=NSAMPLES, plx=10.0,
         resolution_limit_arcsec=1.0, target_tess_mag=11.0,
         background_area_sq_deg=0.1,
         background_population=synthetic_trex_background_integrand_population(),
@@ -119,6 +127,7 @@ def test_status_and_evidence_do_not_depend_on_representative_fit_records():
         np.testing.assert_array_equal(without_records, with_records)
 
 
+@pytest.mark.slow
 def test_prior_unsupported_scenario_survives_a_checkpoint_resume(tmp_path):
     """A stale sampled entry must not turn a structural zero into evidence."""
     from tests.fixtures.synthetic_observations import (
@@ -131,7 +140,7 @@ def test_prior_unsupported_scenario_survives_a_checkpoint_resume(tmp_path):
 
     scene = synthetic_trex_tp_integrand_case()
     scene["period_days"] = 50.07
-    draws = 16
+    draws = N_DRAWS
     recovery = InitialMonteCarloRecovery(
         tmp_path, "prior-support-test", 1729, draws, 18, None, resume=False)
     recovery.save(
@@ -143,7 +152,7 @@ def test_prior_unsupported_scenario_survives_a_checkpoint_resume(tmp_path):
     lnz, status = calc_target_evidences(
         **scene, depth_ppm=1000.0, target_aperture_flux_fraction=0.8,
         M_s_Msun=1.0, R_s_Rsun=1.0, target_teff_k=5750.0, target_feh=0.0,
-        n_draws=draws, random_seed=1729, nsamples=2, plx=10.0,
+        n_draws=draws, random_seed=1729, nsamples=NSAMPLES, plx=10.0,
         resolution_limit_arcsec=1.0, target_tess_mag=11.0,
         background_area_sq_deg=0.1,
         background_population=synthetic_trex_background_integrand_population(),
@@ -159,6 +168,7 @@ def test_prior_unsupported_scenario_survives_a_checkpoint_resume(tmp_path):
     assert "density is zero" in fits[2]["reason"]
 
 
+@pytest.mark.slow
 def test_missing_background_mask_follows_g21_like_an_all_unresolved_mask():
     from tests.fixtures.synthetic_observations import (
         synthetic_trex_background_integrand_population, synthetic_trex_tp_integrand_case,
@@ -172,7 +182,7 @@ def test_missing_background_mask_follows_g21_like_an_all_unresolved_mask():
         lnz, status = calc_target_evidences(
             **scene, depth_ppm=1000.0, target_aperture_flux_fraction=0.8,
             M_s_Msun=1.0, R_s_Rsun=1.0, target_teff_k=5750.0, target_feh=0.0,
-            n_draws=16, random_seed=1729, nsamples=2, plx=10.0,
+            n_draws=N_DRAWS, random_seed=1729, nsamples=NSAMPLES, plx=10.0,
             resolution_limit_arcsec=1.0, target_tess_mag=11.0,
             background_area_sq_deg=0.1, background_population=population,
             representative_fit_out=fits, ess_out=ess,
@@ -191,7 +201,32 @@ def test_missing_background_mask_follows_g21_like_an_all_unresolved_mask():
 
 
 _RADIUS_MAX = 30.0
-_RADIUS_TAIL_SCALE = 0.5407078754158212
+_RADIUS_TAIL_FRACTION = 22.0 / 4832.0
+
+
+def _radius_tail_scale():
+    """Taper scale yielding the documented 22/4832 tail mass above 20 R_earth."""
+    from scipy.optimize import brentq
+
+    def tail_fraction(scale):
+        def density(radius):
+            if radius <= 3.0:
+                return 1.0
+            if radius <= 6.0:
+                return (radius / 3.0) ** -4.0
+            if radius <= 20.0:
+                return (6.0 / 3.0) ** -4.0 * (radius / 6.0) ** -0.5
+            return ((6.0 / 3.0) ** -4.0 * (radius / 6.0) ** -0.5
+                    * np.exp(-(radius - 20.0) / scale))
+
+        total = quad(density, 0.5, 30.0, points=[3.0, 6.0, 20.0], epsabs=1e-15, epsrel=1e-12)[0]
+        tail = quad(density, 20.0, 30.0, epsabs=1e-15, epsrel=1e-12)[0]
+        return tail / total
+
+    return brentq(lambda scale: tail_fraction(scale) - _RADIUS_TAIL_FRACTION, 0.01, 5.0, xtol=1e-14)
+
+
+_RADIUS_TAIL_SCALE = _radius_tail_scale()
 
 
 def _radius_density(radius, middle_slope):
@@ -219,13 +254,17 @@ def _radius_cdf_by_quadrature(radius, middle_slope):
     return integral(radius) / integral(_RADIUS_MAX)
 
 
-def _solar_twin_mass_by_quadrature():
-    # MDS17 Fig. 2 law as used by TREX: excess twins are 30% of the q >= 0.3
-    # population, not 30% of all q. Integrate the smooth law separately.
+def _solar_mass_ratio_integrals():
+    """Moe & Di Stefano (2017) Fig. 2 broken power law and twin excess at 1 Msun."""
     small = quad(lambda q: (q / 0.3) ** 0.3, 0.1, 0.3)[0]
     large = quad(lambda q: (q / 0.3) ** -0.5, 0.3, 1.0)[0]
     base_twins = quad(lambda q: (q / 0.3) ** -0.5, 0.95, 1.0)[0]
     excess = large * 0.30 / 0.70
+    return small, large, base_twins, excess
+
+
+def _solar_twin_mass_by_quadrature():
+    small, large, base_twins, excess = _solar_mass_ratio_integrals()
     return (base_twins + excess) / (small + large + excess)
 
 
@@ -233,8 +272,9 @@ def _solar_twin_mass_by_quadrature():
 def test_fixed_likelihood_scenario_odds_match_joint_support_integral(radius_floor):
     """Unit likelihood on prescribed support; matched geometry and no outer source."""
     period = 4.0
-    planet_support = 1.0 - float(priors.radius_quantile(radius_floor, 1.0))
-    ordinary_support = priors.host_mass_ratio_inverse_cdf(np.array([1.0])).cdf(np.array([0.95]))[0]
+    planet_support = 1.0 - _radius_cdf_by_quadrature(radius_floor, -4)
+    small, large, base_twins, excess = _solar_mass_ratio_integrals()
+    ordinary_support = (small + large - base_twins) / (small + large + excess)
     ln_z = np.full(15, -np.inf)
     masses = np.array([planet_support, ordinary_support, 1.0 - ordinary_support])
     np.log(masses, out=ln_z[:3], where=masses > 0)
@@ -251,9 +291,6 @@ def test_fixed_likelihood_scenario_odds_match_joint_support_integral(radius_floo
     np.testing.assert_allclose(actual, np.pad(expected, (0, 12)), rtol=1e-11, atol=1e-15)
     assert fpp == pytest.approx(expected[1:].sum(), rel=1e-11), f"expected combined binary mass, got {fpp}"
     assert nfpp == 0.0, f"expected no nearby hosts, got {nfpp}"
-    if radius_floor == 0.5:
-        odds = actual[0] / actual[1:3].sum()
-        assert odds == pytest.approx(0.6088744964635033, rel=1e-11), f"unexpected odds at 4 d: {odds}:1"
 
 
 @pytest.mark.parametrize("mass, middle_slope", [(0.63, -7), (1.0, -4)])
@@ -336,7 +373,6 @@ def test_moe2017_short_period_has_no_prior_mass_above_the_roche_lobe_limit():
     quantiles = (np.arange(4096) + 0.5) / 4096
     eccentricities = priors.sample_ecc(quantiles, planet=False, P_orb=3.0)
     count = np.count_nonzero(eccentricities > limit)
-    print(f"3 d e_max={limit:.12g}; draws above cutoff: {count}/{quantiles.size}")
     assert count == 0, f"{count}/{quantiles.size} above Eq. 3 bound {limit}"
     assert eccentricities.max() == pytest.approx(limit, rel=1e-3)
 

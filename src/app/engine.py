@@ -375,6 +375,7 @@ def prepare_vetting_inputs(
         nearby_stars = scene.neighbor_dicts_for_evidence()
         for neighbor in nearby_stars:
             neighbor["aperture_flux_fraction"] = joint_observations.proposal_fraction(neighbor["source_id"])
+            neighbor.update(scene.neighbor_dataset_limits(neighbor["source_id"]))
         target_aperture_flux_fraction = joint_observations.proposal_fraction(scene.target_source_id)
     # Missing capable hosts must refuse before any target-family draws or replay.
     least_depth_fraction = (folding or {}).get("host_depth_ppm", depth_ppm) * FRACTION_PER_PART_PER_MILLION

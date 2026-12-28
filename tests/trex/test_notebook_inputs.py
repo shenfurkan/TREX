@@ -32,6 +32,7 @@ def completed(tmp_path_factory):
     return obj, time, flux, sigma
 
 
+@pytest.mark.slow
 def test_plot_fits_returns_open_figure_with_one_panel_pair_per_scenario(completed):
     obj, time, flux, sigma = completed
     fig = obj.plot_fits(time, flux, sigma)
@@ -47,6 +48,7 @@ def test_plot_fits_returns_open_figure_with_one_panel_pair_per_scenario(complete
         plt.close(fig)
 
 
+@pytest.mark.slow
 def test_plot_fits_with_save_still_writes_pdf_closes_and_returns_nothing(completed, tmp_path):
     obj, time, flux, sigma = completed
     before = set(plt.get_fignums())

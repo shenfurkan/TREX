@@ -57,9 +57,9 @@ On an admitted GPU an eligible scenario is tried first with the BlackJAX
 nested-slice route and falls back to dynesty; a CPU run uses dynesty.
 `TREX_NESTED_ESTIMATOR` selects one of them explicitly. The
 escalation route runs BlackJAX at 3,200 live points, with a logical-call
-ceiling derived from the run's live count (four reservations rounded up to
-whole millions: 12,000,000 at 3,200 live in four or five dimensions, 16,000,000
-in six or seven, 20,000,000 in eight). The preregistered 4-D Gaussian known-Z control met
+ceiling derived from the run's live count (rounded-up whole-million reservations:
+12,000,000 at 3,200 live in four or five dimensions, 16,000,000 in six, and five
+reservations, 20,000,000 and 25,000,000, in seven and eight). The preregistered 4-D Gaussian known-Z control met
 48/50 within 0.1 nat in each of two independent 50-seed cohorts (fresh local
 and remote); the 1-D exponential control met 100/100 within 0.1 nat. The
 reported error in the pooled Gaussian control was about 10% below the observed

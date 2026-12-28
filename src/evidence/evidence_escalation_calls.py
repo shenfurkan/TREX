@@ -78,9 +78,10 @@ _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN: int = 18
 # default and cap above.
 # A batched deletion reserves (N/2) * 3d * 111 logical calls before dispatch; at
 # N=3,200, d=4 that is 2,131,200, so the old 2,000,000 cap forced the scalar path.
-# Four reservations rounded up to whole millions gives 12,000,000 here: enough
-# for the deletion batches needed to reach the evidence tolerance in every
-# dimension; reservations under one million get twice themselves.
+# Four reservations rounded up to whole millions gives 12,000,000 here; the
+# seven- and eight-dimensional reservations receive five rounded-up reservations
+# so one complete batch remains available after four oversized reservations.
+# Reservations under one million get twice themselves.
 _BLACKJAX_SAMPLER_NAME: str = "blackjax-nss-experimental"
 
 
@@ -277,7 +278,8 @@ def _neighbor_plan_entry(index, neighbors, target_feh, observed_depth_fraction, 
         "target_feh": host["target_feh"],
         "aperture_flux_fraction": (host["aperture_flux_fraction"] if host.get("point_shares") is None
                                    else host["point_shares"]),
-        **({"source_id": str(host["source_id"])} if joint_observations is not None else {}),
+        **({"source_id": str(host["source_id"]), "dataset_shares": host["dataset_shares"]}
+           if joint_observations is not None else {}),
         **({"host_distribution": host["stellar_parameter_distribution"]}
            if "stellar_parameter_distribution" in host else {}),
         **({key: host[key] for key in ("stellar_light", "target_teff_k")} if stellar_light is not None else {}),
@@ -450,7 +452,7 @@ def _nested_call(
             common.update(stellar_light=plan["stellar_light"], target_feh=plan["target_feh"], host_teff_k=plan["target_teff_k"])
         if joint_observations is not None:
             common["joint_observations"] = joint_observations.for_host(
-                plan["source_id"], av_mag=plan["stellar_light"].target_av_mag)
+                plan["source_id"], av_mag=plan["stellar_light"].target_av_mag, shares=plan["dataset_shares"])
     else:
         common.update(
             M_s_Msun=M_s_Msun,

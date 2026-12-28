@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trex"
-version = "1.0.5.dev0"
+version = "1.0.5"
 description = "GPU-accelerated false-positive probabilities for TESS planet candidates"
 readme = "README.md"
 authors = [{ name = "Furkan Şen" }]
@@ -54,7 +54,7 @@ cuda12 = ["jax[cuda12]>=0.11.2,<0.12"]
 
 [project.urls]
 Repository = "https://github.com/shenfurkan/TREX"
-Documentation = "https://github.com/shenfurkan/TREX/tree/v1.0.4/docs"
+Documentation = "https://github.com/shenfurkan/TREX/tree/v1.0.5/docs"
 
 [dependency-groups]
 dev = ["pytest==9.2.0", "pytest-xdist==3.9.0", "ruff==0.17.8"]

@@ -49,6 +49,7 @@ from trex.acquisition.transport import DEFAULT_USER_AGENT, sleep_before_retry
 from trex.app.contrast_lookup import public_contrast_curve
 from trex.app.scene import measured_contrast_curve
 from trex.app.target import target
+from trex.evidence.diagnostics import TrexDiagnostic
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.foundation.physical_constants import PARTS_PER_MILLION
 from trex.models.noise import calibrate_trex_noise
@@ -218,12 +219,26 @@ def _quarantine_incomplete(path):
     )
 
 
+def _ask_mast(request):
+    """The answer of one MAST request, asked again while the archive refuses or does not reply."""
+    from astroquery.exceptions import RemoteServiceError, TimeoutError as QueryTimeoutError
+
+    for attempt in range(1, REQUEST_ATTEMPTS):
+        try:
+            return request()
+        except (OSError, RemoteServiceError, QueryTimeoutError) as error:
+            print(f"MAST did not answer ({type(error).__name__}); asking again, attempt {attempt + 1} of "
+                  f"{REQUEST_ATTEMPTS}", file=sys.stderr, flush=True)
+            sleep_before_retry(2.0 ** attempt)
+    return request()
+
+
 def _spoc_search(tic_id):
     import lightkurve
 
     try:
-        search = lightkurve.search_lightcurve(f"TIC {tic_id}", mission="TESS", author="SPOC",
-                                              exptime=SPOC_EXPOSURE_SECONDS)
+        search = _ask_mast(lambda: lightkurve.search_lightcurve(
+            f"TIC {tic_id}", mission="TESS", author="SPOC", exptime=SPOC_EXPOSURE_SECONDS))
     except Exception as error:  # noqa: BLE001 - external archive query
         raise RuntimeError(
             f"the MAST SPOC 2-minute light-curve query for TIC {tic_id} failed: {error}; "
@@ -251,7 +266,7 @@ def _light_curves(search, download_dir):
         if cached.is_file() and not _complete_fits(cached):
             _quarantine_incomplete(cached)
     try:
-        downloaded = search.download_all(flux_column="pdcsap_flux", download_dir=str(download_dir))
+        downloaded = _ask_mast(lambda: search.download_all(flux_column="pdcsap_flux", download_dir=str(download_dir)))
     except Exception as error:  # noqa: BLE001 - external archive download and file read
         raise RuntimeError(
             f"downloading the SPOC 2-minute light curves from MAST failed: {error}; "
@@ -339,7 +354,8 @@ def _tpf_paths(search, download_dir):
             _quarantine_incomplete(path)
         if not path.is_file():
             try:
-                responses = Observations.download_products(row, mrp_only=False, download_dir=str(download_dir))
+                responses = _ask_mast(lambda row=row: Observations.download_products(
+                    row, mrp_only=False, download_dir=str(download_dir)))
             except Exception as error:  # noqa: BLE001 - external archive download
                 raise RuntimeError(
                     f"MAST TPF download of {name} failed: {error}; check network access and rerun"
@@ -527,6 +543,7 @@ def _placed_sectors(row, rows, curves):
     for sector in sorted(timing, key=timing.get):
         used = free & (sectors == sector)
         if not used.any():
+            dropped[int(sector)] = timing[sector]
             continue
         orbits = np.array([1.0, np.round((np.median(time_btjd[used]) - epoch) / period)])
         predicted, spread = float(orbits @ correction), math.sqrt(orbits @ covariance @ orbits)
@@ -728,6 +745,8 @@ def _event_depths_ppm(row, catalogue, measured, error):
     A listed depth can come from other photometry and be wrong by a large factor, so the light curve's own
     depth is used once it is a detection. A star whose light falls just short of that depth can still fit
     the noisy light curve, so a possible host is judged by the depth ``HOST_DEPTH_SIGMA`` errors shallower.
+    The fourth return says whether the light curve itself detected the transit; False means the listed
+    depth was kept and the result must state that the transit was not detected.
     """
     if not 0.5 < measured / catalogue < 2.0:
         print(f"warning: {_label(row)}: the listed depth is {catalogue:.0f} ppm, this light curve shows "
@@ -738,7 +757,35 @@ def _event_depths_ppm(row, catalogue, measured, error):
         raise ValueError(f"the light curve shows no transit at the listed period and epoch: {measured:.0f} +- "
                          f"{error:.0f} ppm where {catalogue:.0f} ppm is listed; a wrong period or epoch does this")
     depth, depth_error = (measured, error) if detected else (catalogue, _positive(row, "pl_trandeperr1"))
-    return depth, depth_error, min(catalogue, max(measured - HOST_DEPTH_SIGMA * error, 1.0))
+    return depth, depth_error, min(catalogue, max(measured - HOST_DEPTH_SIGMA * error, 1.0)), detected
+
+
+def _add_transit_not_detected_diagnostic(diagnostics, measured, error, catalogue, catalogue_error=None):
+    """Put the missing-transit statement into a result, before the overall thresholds.
+
+    A curve too noisy to decide and a curve that contradicts the listed depth ask for different follow-up, so
+    the text separates them. Only the wording depends on this comparison.
+    """
+    listed = f"{catalogue:.0f} ppm" if catalogue_error is None else f"{catalogue:.0f} +- {catalogue_error:.0f} ppm"
+    depths = f"{measured:.0f} +- {error:.0f} ppm measured, {listed} listed (scaled to the light in the aperture)"
+    if measured + HOST_DEPTH_SIGMA * error < catalogue:
+        statement = (f"the light curve shows no transit at the listed period and epoch: {depths}; the measured depth "
+                     f"lies more than {HOST_DEPTH_SIGMA:.0f} of its errors below the listed one, so check the "
+                     "ephemeris, aperture and dilution")
+    else:
+        statement = f"the light curve is too noisy to show whether the listed transit is there: {depths}"
+    diagnostic = TrexDiagnostic(
+        name="transit-not-detected",
+        status="warn",
+        message=f"{statement}; the listed depth is used for scenario screening",
+        value=float(measured),
+        threshold=float(catalogue),
+    )
+    diagnostics.insert(
+        next((index for index, item in enumerate(diagnostics) if item.name == "overall"), len(diagnostics)),
+        diagnostic,
+    )
+    return diagnostic
 
 
 def _log_step(step, started):
@@ -885,7 +932,7 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
                              weights=[weights[sector] for sector in observed]))
     framed = {**row, **{key: share * row[key] for key in ("pl_trandep", "pl_trandeperr1") if _positive(row, key)}}
     listed_depth, depth = depth, framed["pl_trandep"]
-    depth, depth_sigma, least_depth = _event_depths_ppm(framed, depth, shown_depth, shown_error)
+    depth, depth_sigma, least_depth, detected = _event_depths_ppm(framed, depth, shown_depth, shown_error)
     if timing is None:
         host_logger(__name__).warning(
             "%s: the ephemeris has no errors, so the fold may smear ingress and egress", _label(row))
@@ -955,6 +1002,9 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
         # Per version: a checkpoint resumes only under the code that wrote it, so an upgrade starts its own.
         star.calc_probs(folded_time, folded_flux, folded_sigma, period, exptime=exposure, N=draws,
                         escalation_checkpoint_directory=str(directory / f"escalation-{__version__}"))
+        if not detected and star.trex_result is not None:
+            _add_transit_not_detected_diagnostic(
+                star.trex_result.diagnostics, shown_depth, shown_error, framed["pl_trandep"], depth_sigma)
     except TrexEvidenceUnavailableError:
         # An unconverged evidence is a deferral with its diagnosis in failure.json,
         # not a probability; only a recorded numerical failure stops the run.
@@ -1170,7 +1220,7 @@ def main(arguments=None):
                 print(f"{label}: without the pixel evidence (not calibrated), estimated "
                       f"FPP={pixels['fpp_without_pixels']:.3g} NFPP={pixels['nfpp_without_pixels']:.3g}", flush=True)
             for item in star.trex_result.diagnostics:
-                if item.name in {"unsampled-support", "winning-explanation-fit"} and item.status == "warn":
+                if item.name in {"unsampled-support", "winning-explanation-fit", "transit-not-detected"} and item.status == "warn":
                     print(f"{label}: {item.message}", flush=True)
     if not options.prepare and (options.directory / NOT_RUN_FILE).is_file():
         not_run = json.loads((options.directory / NOT_RUN_FILE).read_text(encoding="utf-8"))

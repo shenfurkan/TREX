@@ -44,15 +44,38 @@ BAND_A = _band("SYNTHETIC/A.BAND", 0.6e-4, 1.4e-4)
 BAND_B = _band("SYNTHETIC/B.BAND", 1.5e-4, 2.5e-4)
 
 
-def _anchored_surface_flux(spectrum, band, av_mag):
-    """Production-convention expectation: the r-method-anchored disc moment."""
-    from trex.stellar_light.passband import (
-        angular_moment, integrate_photon_intensity, reanchor_r_method_rays)
+def _independent_surface_flux(band):
+    """Independent photon integral and r-method anchoring of the synthetic spectrum.
 
-    _, _, mu, intensity, _ = integrate_photon_intensity(
-        spectrum, band, av_mag, require_nonnegative_quadratic=False)
-    anchored, _ = reanchor_r_method_rays(mu, intensity)
-    return 2.0*np.pi*angular_moment(mu, anchored)
+    ``_spectrum`` at A_V=0 has intensity ``(1 + mu) * (lambda / 5e-5 cm)^-1 * 1e6``
+    on the tabulated wavelength nodes; the flat passband response is one.
+    Reproduce the Chen photon weight, r-method edge and Gauss-Legendre disc
+    moment directly with NumPy, without production passband helpers.
+    """
+    from astropy import constants as const
+
+    lo, hi = band.wavelength_cm
+    wave = np.union1d(WAVE[(WAVE >= lo) & (WAVE <= hi)], band.wavelength_cm)
+    mu = np.r_[0.0, MU]
+    rays = np.array([
+        np.interp(wave, WAVE, (1.0 + m) * (WAVE / WAVE[0]) ** -1 * 1e6)
+        for m in MU
+    ])
+    weight = wave / (const.h.cgs.value * const.c.cgs.value)
+    intensity = np.r_[0.0, np.trapezoid(rays * weight, wave, axis=-1)]
+    radius = np.sqrt(1.0 - mu[1:] ** 2)
+    drop = -np.diff(intensity[1:]) / np.diff(radius)
+    index = int(np.argmax(drop))
+    edge_radius = 0.5 * (radius[index] + radius[index + 1])
+    position = np.sqrt(1.0 - edge_radius ** 2 * (1.0 - mu ** 2))
+    anchored = np.interp(position, mu, intensity)
+    nodes, weights = np.polynomial.legendre.leggauss(4)
+    moment = 0.0
+    for a, b, ia, ib in zip(mu[:-1], mu[1:], anchored[:-1], anchored[1:], strict=True):
+        x = 0.5 * (b - a) * nodes + 0.5 * (a + b)
+        y = ia + (ib - ia) * (x - a) / (b - a)
+        moment += 0.5 * (b - a) * np.sum(weights * y * x)
+    return 2.0 * np.pi * moment
 
 
 def test_bounded_ordered_prefetch_overlaps_cold_nodes_with_one_spectrum_consumer(tmp_path, monkeypatch):
@@ -110,8 +133,8 @@ def test_multiband_compilation_matches_separate_band_integration_exactly():
                      zip(grid.axes[:3], (3000.0, 4.5, 0.0)))
         cell = node + (0,)
         assert np.array_equal(grid.table[cell], separate.table[cell])
-        expected = _anchored_surface_flux(spectrum, band, 0.0)
-        assert grid.table[cell][0] == pytest.approx(expected, rel=2e-14)
+        expected = _independent_surface_flux(band)
+        assert grid.table[cell][0] == pytest.approx(expected, rel=2e-11)
         assert grid.source["response_id"] == band_id
         assert grid.source["passband_input_id"] == band.input_id
         assert grid.angular is not None
@@ -243,10 +266,9 @@ def test_band_light_refuses_an_unprepared_band_and_records_identities():
 
 def test_limb_darkening_routes_tess_exactly_and_refuses_other_bands():
     node = resolve_host_ldc("TESS/TESS.T", 5777.0, 4.44, 0.0)
-    from trex.stellar_light.host_limb_darkening import load_triceratops_tess_grid
-    reference = load_triceratops_tess_grid().select(5777.0, 4.44, 0.0)
-    assert (node.u1, node.u2, node.used_teff_k, node.used_metallicity_dex) == (
-        reference.u1, reference.u2, reference.used_teff_k, reference.used_metallicity_dex)
+    # Published TRICERATOPS 1.0.20 ldc_tess.csv row (Teff=5750 K, log g=4.5, [M/H]=0).
+    assert (node.u1, node.u2, node.used_teff_k, node.used_logg_cgs, node.used_metallicity_dex) == (
+        0.3075, 0.2743, 5750.0, 4.5, 0.0)
     with pytest.raises(LimbDarkeningUnavailableError, match="prepared PHOENIX"):
         resolve_host_ldc("SYNTHETIC/A.BAND", 5777.0, 4.44, 0.0)
     with pytest.raises(LimbDarkeningUnavailableError, match="Zenodo 10.5281/zenodo.7339706"):
