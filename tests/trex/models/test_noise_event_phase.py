@@ -53,6 +53,33 @@ def _calibrate(series, **kwargs):
     )
 
 
+def test_beta_tracks_the_independent_ar1_transit_mean_variance():
+    cadence, duration = 0.01, 0.125
+    time = EPOCH_BTJD + np.arange(40 * PERIOD_DAYS / cadence) * cadence
+    phase = (time - EPOCH_BTJD + PERIOD_DAYS / 2) % PERIOD_DAYS - PERIOD_DAYS / 2
+    flux = 1.0 - (np.abs(phase) <= duration / 2) * 10 * SIGMA
+    rho = math.exp(-cadence / duration)
+    noise = np.random.default_rng(20261001).normal(size=time.size)
+    scale = math.sqrt(1 - rho**2)
+    for i in range(1, noise.size):
+        noise[i] = rho * noise[i - 1] + scale * noise[i]
+    sector = calibrate_trex_noise(
+        time, flux + SIGMA * noise, np.full(time.size, SIGMA), np.ones(time.size, dtype=int),
+        period_days=PERIOD_DAYS, epoch_btjd=EPOCH_BTJD, duration_days=duration,
+        cadence_days_by_sector={1: cadence},
+    )["sectors"]["1"]
+    # Sum the covariance of all pairs in a bin, then account for correlations
+    # between squared Gaussian bin means when estimating the sampling error.
+    count = sector["bin_size_points"]
+    lag = np.arange(1, count)
+    expected_beta = math.sqrt(1 + 2 * np.sum((count - lag) * rho**lag) / count)
+    first_covariance = rho * (1 - rho**count)**2 / (count**2 * (1 - rho)**2)
+    first_correlation = first_covariance / (expected_beta**2 / count)
+    integrated_time = 1 + 2 * first_correlation**2 / (1 - rho**(2 * count))
+    relative_se = math.sqrt(integrated_time / (2 * (sector["bin_count"] - 1)))
+    assert abs(sector["beta_raw"] / expected_beta - 1) <= 3 * relative_se
+
+
 def test_default_mask_still_excludes_only_the_circular_half_phase():
     time, *_ = _series()
     record = _calibrate(_series())

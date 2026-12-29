@@ -303,6 +303,14 @@ def _draw_windows(meta, draws, *, secondary):
     return active, active.sum(axis=1)
 
 
+# XLA's autotuner spends minutes on this reduction and finds nothing faster.
+@partial(jax.jit, static_argnames=("secondary",), compiler_options={"xla_gpu_autotune_level": 0})
+def _row_bounds(meta, draws, outside, inside, *, secondary):
+    """Per draw, the sum of ``inside`` over the rows its windows touch and of ``outside`` over the others."""
+    active, _ = _draw_windows(meta, draws, secondary=secondary)
+    return jnp.where(active, inside, outside).sum(axis=1)
+
+
 class _WindowedBatchEvaluator(BatchEvaluator):
     """A batch whose accelerator work covers only the rows inside each draw's contact windows."""
 
@@ -319,6 +327,17 @@ class _WindowedBatchEvaluator(BatchEvaluator):
             shared["flux_obs"], shared["inv_sigma_sq"], shared["bin_weights"])
         self._window_shared = {"baseline_moments": moments, "row_weights": row_weights}
         self._window_device_inputs = {}
+        self._bounded_rows = None
+
+    def bound_rows_of(self, other):
+        """Add to every value an upper limit of the log-likelihood over the rows of ``other``.
+
+        Outside a draw's contact windows the model is exactly 1. Inside them it is at most 1,
+        so a row above 1 still costs at least its distance from 1.
+        """
+        flux = np.asarray(other.shared["flux_obs"], dtype=np.float64)
+        outside = -0.5 * np.asarray(other.shared["inv_sigma_sq"], dtype=np.float64) * np.square(flux - 1.0)
+        self._bounded_rows = other.window_meta, outside, np.where(flux > 1.0, outside, 0.0)
 
     def _window_arguments(self, device):
         static = dict(self.window_static)
@@ -330,14 +349,15 @@ class _WindowedBatchEvaluator(BatchEvaluator):
                     for name, value in self._window_shared.items()}
             return {**shared, **self._window_device_inputs[device]}
 
-    def _select(self, start, stop):
-        """Upload one group of draws and mark their rows; nothing is read back here.
+    def _group(self, start, stop):
+        """Upload one group of draws. Every group has the same shape, because each shape compiles its own kernels."""
+        return {name: self.jnp.asarray(pad_to_block(
+                    np.ascontiguousarray(value[start:stop], dtype=np.float64), _WINDOW_GROUP_DRAWS))
+                for name, value in self.draws.items()}
 
-        Every group has the same shape, because each shape compiles its own kernels.
-        """
-        draws = {name: self.jnp.asarray(pad_to_block(
-                     np.ascontiguousarray(value[start:stop], dtype=np.float64), _WINDOW_GROUP_DRAWS))
-                 for name, value in self.draws.items()}
+    def _select(self, start, stop):
+        """Upload one group of draws and mark their rows; nothing is read back here."""
+        draws = self._group(start, stop)
         return start, stop, draws, *_draw_windows(self.window_meta, draws, secondary=self.secondary)
 
     def _row_executable(self, device, active, positions, draws, bucket):
@@ -371,6 +391,17 @@ class _WindowedBatchEvaluator(BatchEvaluator):
         return None if required is None else required * n_obs // bucket * -(-size // _WINDOW_DRAW_TILE)
 
     def __call__(self, draws):
+        values = self._log_likelihoods(draws)
+        if self._bounded_rows is None or not values.size:
+            return values
+        meta, outside, inside = self._bounded_rows
+        start, stop = contiguous_range(draws, self.n_items)
+        bounds = [_row_bounds(meta, self._group(begin, min(begin + _WINDOW_GROUP_DRAWS, stop)), outside, inside,
+                              secondary=self.secondary)
+                  for begin in range(start, stop, _WINDOW_GROUP_DRAWS)]
+        return values + np.concatenate([np.asarray(bound, dtype=float) for bound in bounds])[:stop - start]
+
+    def _log_likelihoods(self, draws):
         start, stop = contiguous_range(draws, self.n_items)
         if stop <= start:
             return np.empty(0, dtype=float)

@@ -638,8 +638,11 @@ not enter the likelihood, so it cannot pull the evidence toward the observation.
 At large `N`, evaluating the full light curve for every transiting draw is
 expensive. On the batched path TREX first evaluates a subset of the points (10%,
 at least four, chosen as the points where a flat model fits worst) for all
-candidate draws. Because Gaussian residual terms are never positive, that
-partial chi-square bounds the full log-likelihood from above. Draws are then
+candidate draws. The other points then add the least they can cost. Where the
+geometry of a draw rules out an eclipse the model is exactly 1, so the point
+costs its distance from 1. Elsewhere the model is at most 1, so only a point
+above 1 has a certain cost, again its distance from 1. The sum bounds the full
+log-likelihood from above. Draws are then
 processed in descending order of bound plus weight, and evaluation stops once no
 remaining draw can come within 30 nats of the best evaluated term. At
 `N = 10^6`, the skipped contribution is below `N e^-30 ≈ 10^-7`. The screening

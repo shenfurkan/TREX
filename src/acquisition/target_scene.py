@@ -799,15 +799,20 @@ class TargetScene:
                         for item in evaluations
                     )
                 entry["stellar_parameter_unavailable_reason"] = reason
+            shares = {"aperture_flux_fractions": neighbor["aperture_flux_fractions"]}
+            if "aperture_flux_fractions_upper_95" in neighbor:
+                # A limit exists only where the share was not measured; elsewhere the share itself holds.
+                shares["aperture_flux_fractions_upper_95"] = {
+                    **neighbor["aperture_flux_fractions"], **neighbor["aperture_flux_fractions_upper_95"]}
             if sector_weights is not None:
                 joint_fraction = self._reduce_aperture_flux_fraction(
                     neighbor["aperture_flux_fractions"], sector_weights, "neighbor"
                 )
                 entry["aperture_flux_fraction"] = joint_fraction
                 entry["aperture_flux_fraction_joint_95"] = joint_fraction
-                if "aperture_flux_fractions_upper_95" in neighbor:
+                if "aperture_flux_fractions_upper_95" in shares:
                     upper_fraction = self._reduce_aperture_flux_fraction(
-                        neighbor["aperture_flux_fractions_upper_95"],
+                        shares["aperture_flux_fractions_upper_95"],
                         sector_weights,
                         "neighbor upper",
                     )
@@ -816,9 +821,8 @@ class TargetScene:
                         "aperture_flux_fraction_limitation"
                     ]
             if point_weights is not None:
-                for key in ("aperture_flux_fractions", "aperture_flux_fractions_upper_95"):
-                    if key in neighbor:
-                        entry[key + "_by_point"] = self._point_aperture_shares(neighbor[key], point_weights)
+                for key, fractions in shares.items():
+                    entry[key + "_by_point"] = self._point_aperture_shares(fractions, point_weights)
             entries.append(entry)
         return entries
 

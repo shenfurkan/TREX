@@ -205,7 +205,7 @@ cross-check the limit against the curve's coverage.
 | `delta_mag_unavailable_reason` | string | if `delta_mag` is `None` | non-empty; must be absent when `delta_mag` is supplied |
 | `separation_arcsec` | float, arcseconds | yes | finite and positive |
 | `aperture_flux_fractions` | list of records | yes | non-empty; same record rules as the target; a row is required for every sector in `sector_weights` (binding requires that set to equal `scene.sectors`); extra rows are stored but unused |
-| `aperture_flux_fractions_upper_95` | list of records | no | same record rules; requires `aperture_flux_fraction_limitation`; used as the source-specific upper fraction for its host scenario |
+| `aperture_flux_fractions_upper_95` | list of records | no | same record rules; requires `aperture_flux_fraction_limitation`; used as the source-specific upper fraction for its host scenario; it may cover only some sectors, and the joint share holds in the others |
 | `aperture_flux_fraction_limitation` | string | with the upper limit | non-empty; must be absent when no upper limit is supplied |
 | `mass_solar_err_lower`, `mass_solar_err_upper`, `radius_solar_err_lower`, `radius_solar_err_upper` | float, solar masses and radii | no | finite and non-negative; recorded but not marginalized |
 | `stellar_parameter_provenance` | mapping | no | must have a non-empty `source` string; other keys are retained |
@@ -309,9 +309,8 @@ does not re-derive a missing provenance record from the values.
   unavailable reason.
 - A neighbour's `delta_mag` and `delta_mag_unavailable_reason` are mutually
   exclusive. The same applies to `metallicity_provenance` and
-  `metallicity_unavailable_reason`, and to
-  `aperture_flux_fractions_upper_95` and
-  `aperture_flux_fraction_limitation`.
+  `metallicity_unavailable_reason`. `aperture_flux_fractions_upper_95` and
+  `aperture_flux_fraction_limitation` must be supplied together.
 - At binding, a folded scene's `sectors` must be non-empty and duplicate-free;
   every weighted sector must appear in the target fraction list and in every
   neighbour's joint fraction list. `bind_scene` requires `sector_weights` to

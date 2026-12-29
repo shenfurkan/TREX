@@ -40,7 +40,8 @@ from trex.acquisition.trilegal_reply import (
     result_url,
 )
 
-FORM_RETRY_WAITS_SECONDS = (30.0, 60.0)
+# A busy server answers "wait a few minutes and try again".
+FORM_RETRY_WAITS_SECONDS = (30.0, 60.0, 120.0, 300.0)
 REQUEST_FILE_NAME = "trilegal_request.json"
 # A failed attempt is recorded beside, never over, a retained successful query:
 # the stage is explicitly unavailable while the last good population keeps its

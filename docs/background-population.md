@@ -112,7 +112,9 @@ the leaf, and uses a temporary PEM bundle for that session. An AIA-completed
 query record carries a `tls_trust` entry naming the source.
 
 The TRILEGAL session retries GET requests (HTTP 429 and 5xx). The form POST is
-not retried, because a resent form would start a second TRILEGAL simulation.
+sent again only when the answer holds no result link, because no simulation was
+started then. A busy server asks for a wait of a few minutes: TREX tries four more
+times over about eight and a half minutes before it calls TRILEGAL unavailable.
 
 The acquisition writes these files under `background/`:
 

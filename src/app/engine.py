@@ -68,7 +68,7 @@ from trex.evidence.importance_pilot import pilot_seed as _mc_importance_pilot_se
 from trex.evidence.mc_importance import run_mc_importance as _run_mc_importance
 from trex.evidence.mc_importance import validate_state as _validate_mc_importance_state
 from trex.app.diagnosis import INPUT_ADMISSION, record_engine_execution
-from trex.runtime.logging import host_logger
+from trex.runtime.logging import host_logger, phase_cost, resource_use
 from trex.runtime.memory import configure_host_allocator, release_host_memory
 from trex.runtime.jax_profile import monte_carlo_profile
 from trex.foundation._validation import real_scalar
@@ -769,6 +769,8 @@ def run_trex_vetting(
     deferred_escalation = False
     importance_state = None
     period_outcome = None
+    phase_resources: dict = {}
+    phase_start = resource_use()
     reference_row = None
     if period_posterior is not None:
         from trex.evidence.period_evidence import evaluate_period_measure
@@ -792,6 +794,7 @@ def run_trex_vetting(
             input_identity=input_identity,
         )
         monte_carlo_seconds = period_outcome.wall_seconds
+        phase_resources["monte_carlo"] = phase_cost(phase_start, float(monte_carlo_seconds))
         scenario_support = {}
         scenario_jax_fallbacks = {}
         if period_outcome.lnZ is None:
@@ -891,6 +894,7 @@ def run_trex_vetting(
         jax_profile_summary = mc_profile.summary if mc_profile is not None else None
         release_host_memory(collect=True)
         monte_carlo_seconds = _time.monotonic() - monte_carlo_started
+        phase_resources["monte_carlo"] = phase_cost(phase_start, monte_carlo_seconds)
         if recovery is not None:
             monte_carlo_seconds += recovery.prior_seconds
         mc_ldc_provenance = _summarize_mc_ldc_events(mc_ldc_events)
@@ -904,7 +908,8 @@ def run_trex_vetting(
             float(monte_carlo_seconds),
             extra={"event": "trex.engine.phase", "phase": "monte-carlo",
                    "status": "restored" if escalation_state_in is not None else "finished",
-                   "n_draws": int(n_draws), "wall_seconds": float(monte_carlo_seconds)})
+                   "n_draws": int(n_draws), **phase_resources.get("monte_carlo", {}),
+                   "wall_seconds": float(monte_carlo_seconds)})
 
     if ldc_provenance is not None:
         _publish_mc_ldc_provenance(ldc_provenance, mc_ldc_provenance)
@@ -1028,6 +1033,7 @@ def run_trex_vetting(
         # Create the private run root before the importance subdirectory can create it with default parent permissions.
         os.makedirs(checkpoint_directory, mode=0o700, exist_ok=True)
         escalation_started = _time.monotonic()
+        phase_start = resource_use()
         deadline = escalation_started + min(wall_seconds, 540 * 60.0)
         if escalation_deadline_monotonic is not None:
             deadline = min(deadline, float(escalation_deadline_monotonic))
@@ -1058,6 +1064,7 @@ def run_trex_vetting(
                 importance = None
                 importance_paused = True
             importance_seconds = _time.monotonic() - escalation_started
+            phase_resources["mc_importance"] = phase_cost(phase_start, importance_seconds)
             if importance is not None:
                 # A resume skips this completed phase, so its own clock cannot recover the measurement.
                 importance["wall_seconds"] = importance_seconds
@@ -1090,9 +1097,11 @@ def run_trex_vetting(
                 if importance is None:
                     importance = run_stage()
                     importance_seconds = _time.monotonic() - escalation_started
+                    phase_resources["mc_importance"] = phase_cost(phase_start, importance_seconds)
                 lnZ = importance["lnZ"]
                 scenario_ess = importance["ess"]
                 nested_started = _time.monotonic()
+                phase_start = resource_use()
                 escalation = run_nested_escalation(
                     lnZ=lnZ,
                     ess=scenario_ess,
@@ -1122,18 +1131,21 @@ def run_trex_vetting(
                     "phase_wall_seconds": {"monte_carlo": monte_carlo_seconds, phase: phase_seconds,
                                             **({"mc_importance": importance_seconds}
                                                if importance_seconds is not None else {})},
+                    "phase_resources": {**phase_resources, phase: phase_cost(phase_start, phase_seconds)},
                 }
                 raise
             nested_escalation_seconds = _time.monotonic() - nested_started
+            phase_resources["nested_escalation"] = phase_cost(phase_start, nested_escalation_seconds)
             if importance_seconds is not None:
                 host_logger("trex.engine").info(
                     "TREX MC-pilot importance phase finished: %.2f s", importance_seconds,
                     extra={"event": "trex.engine.phase", "phase": "mc-importance",
-                           "status": "finished", "wall_seconds": float(importance_seconds)})
+                           "status": "finished", **phase_resources.get("mc_importance", {}),
+                           "wall_seconds": float(importance_seconds)})
             host_logger("trex.engine").info(
                 "TREX nested escalation phase finished: %.2f s", nested_escalation_seconds,
                 extra={"event": "trex.engine.phase", "phase": "nested-escalation",
-                       "status": "finished", "wall_seconds": float(nested_escalation_seconds)})
+                       "status": "finished", **phase_resources["nested_escalation"]})
             if escalation["escalated"] or importance["records"]:
                 lnZ = escalation["lnZ"]
                 scenario_ess = escalation["remaining_ess"]
@@ -1218,6 +1230,7 @@ def run_trex_vetting(
     }
     if importance_seconds is not None:
         result.phase_wall_seconds["mc_importance"] = float(importance_seconds)
+    result.phase_resources = phase_resources
     result.fit_evaluation = {
         **({"stellar_light": stellar_light.model_configuration()} if stellar_light is not None else {}),
         **({"noise_model": baseline.provenance()} if baseline is not None else {}),
@@ -1339,6 +1352,7 @@ def run_trex_vetting(
                 "sampling_uncertainty": dict(result.sampling_uncertainty),
                 "jax_batch_fallbacks": dict(result.jax_batch_fallbacks),
                 "phase_wall_seconds": dict(result.phase_wall_seconds),
+                "phase_resources": dict(result.phase_resources),
             },
         )
     return _finished(result)
@@ -1419,6 +1433,7 @@ def scenario_monte_carlo_evidence(result: TrexResult) -> list[dict[str, Any]]:
         for field in ("status", "reason", "unresolved_numerical_failures", "numerical_failure_examples",
                       "metallicity_provenance", "metallicity_unavailable_reason",
                       "host_metallicity_dex", "metallicity_treatment", "host_measure", "phase_seconds",
+                      "aperture_flux_fraction", "aperture_flux_fraction_basis",
                       "transiting_draws", "finite_likelihood_draws", "proposal_support"):
             if field in entry:
                 row[field] = entry[field]

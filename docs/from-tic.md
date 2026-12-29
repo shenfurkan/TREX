@@ -197,6 +197,7 @@ bound-companion-hosted scenario needs it for the drawn companion. Treating a
 missing value as solar would assign false-positive scenarios a probability they
 did not earn.
 
+A neighbour whose light cannot make the event is not asked for in the metallicity catalogues.
 A neighbour without its own metallicity keeps a recorded reason. On the
 reference-grid path, its scenarios may use the target's measured metallicity and
 record `metallicity_treatment = "target-metallicity fallback"`; that is not a
@@ -480,7 +481,7 @@ reused. In detail:
 - Host tables resume from completed table chunks; an interrupted sequence
   continues at the last completed table.
 - The catalog aperture scene is reused when its record is available.
-- The newest available metallicity record for exactly these sources is reused.
+- The newest available metallicity record that covers the star and its possible hosts is reused.
 - A TRILEGAL web population is reused only when its field, extinction and
   population digest still match. A fallback population is never reused: the
   next acquisition tries TRILEGAL again.

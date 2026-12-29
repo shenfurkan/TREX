@@ -531,7 +531,7 @@ Rules:
   `aperture_flux_fractions_upper_95` and `aperture_flux_fraction_limitation`:
   a source-specific upper share and its interpretation. The host scenario
   uses that share only when the nominal one cannot supply the depth; the nominal
-  share stays in the scene's flux budget. With joint observations each dataset takes
+  share stays in the scene's flux budget. A sector without a limit keeps the nominal share. With joint observations each dataset takes
   the limit of the sector whose shares it carries.
   For a colourless source from `from_tic`, the limit is the bright end of the
   TIC v8 colour domain, not a statistical 95% limit.

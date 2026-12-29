@@ -17,6 +17,32 @@ from trex.foundation.constants import G, Msun, Rsun, SECONDS_PER_DAY
 from trex.stellar.stellar_relations import stellar_relations
 
 
+def test_planet_evidence_partitions_over_complementary_companion_priors(float64_model):
+    """Partitioning the draws must preserve their total evidence, including zero weights."""
+    time = np.linspace(-0.15, 0.15, 60)
+    flux = np.ones_like(time)
+    flux[25:35] = 0.999
+
+    def evidence(prior):
+        return ml._eval_scenario(
+            time, flux, 1e-4, 4.0, 1.0, 1.0, 0.4, 0.2, 64,
+            is_planet=True, is_EB=False, use_2xP=False, exptime_days=120.0 / SECONDS_PER_DAY,
+            lnprior_comp=prior, rng=np.random.default_rng(7), nsamples=5,
+        )
+
+    constant = -1.5
+    total = evidence(constant)
+    assert np.isfinite(total)
+    assert evidence(np.full(64, constant)) == pytest.approx(total, abs=1e-12)
+    even = np.arange(64) % 2 == 0
+    left = evidence(np.where(even, constant, -np.inf))
+    right = evidence(np.where(even, -np.inf, constant))
+    assert np.logaddexp(left, right) == pytest.approx(total, abs=1e-12)
+    assert evidence(-np.inf) == -np.inf
+    with pytest.raises(ValueError, match="companion prior"):
+        evidence(np.zeros(5))
+
+
 @pytest.mark.parametrize("twice", [False, True])
 @pytest.mark.parametrize("period", [3.0, 60.0])
 def test_mc_eb_slots_partition_q_without_an_extra_period_cap(monkeypatch, twice, period):

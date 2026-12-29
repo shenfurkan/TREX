@@ -173,7 +173,8 @@ def test_scene_resume_revalidates_tpfs_and_calls_only_trilegal(tmp_path, monkeyp
     request = json.loads((output / "scene_request.json").read_text())
     assert request == {"tic_id": TIC_ID, "sectors": [1], "depth_ppm": 10000.0,
                        "radius": 60.0, "trilegal_population": None}
-    assert calls == ["tpf", ("field", 60.0), "host", "aperture", "metallicity", "trilegal"]
+    assert calls[:4] == ["tpf", ("field", 60.0), "host", "aperture"]
+    assert sorted(calls[4:]) == ["metallicity", "trilegal"]
 
     calls.clear()
     fakes = fake_setup(tmp_path, calls, trilegal_fails=False)
@@ -218,7 +219,8 @@ def test_scene_resume_fails_before_downstream_stages_when_retained_tpf_is_reject
     for name, fake in fake_setup(tmp_path, calls).items():
         monkeypatch.setattr(scene_module, name, fake)
     acquire_target_scene(TIC_ID, [1], output, depth_ppm=10000.0)
-    assert calls == ["tpf", ("field", 60.0), "host", "aperture", "metallicity", "trilegal"]
+    assert calls[:4] == ["tpf", ("field", 60.0), "host", "aperture"]
+    assert sorted(calls[4:]) == ["metallicity", "trilegal"]
 
     calls.clear()
 

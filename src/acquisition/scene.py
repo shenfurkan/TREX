@@ -12,6 +12,7 @@ population. A missing required observation raises instead of being defaulted.
 import json
 import math
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from functools import cache as memoize
 from trex.populations.background import load_trilegal_population
@@ -317,17 +318,31 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         raise AcquisitionError("aperture scene does not cover every Gaia source in every requested sector once")
     tess_mag, tess_relation = tess_photometry[target_id]
 
-    metallicity = _find_available(output / "metallicity", "metallicity_query_*.json", source_ids)
+    threshold = SUPPLEMENTAL_DEPTH_SAFETY_FACTOR * depth_ppm * 1e-6
+    # A neighbour whose largest share cannot supply the depth never becomes a host, so neither its composition
+    # nor a stellar model is acquired for it. Its light stays in the aperture budget.
+    composition_ids = [source_id for source_id in source_ids if source_id == target_id or max(
+        item["fraction"] for item in upper_fractions.get(source_id, fractions[source_id])) >= threshold]
+    metallicity = _find_available(output / "metallicity", "metallicity_query_*.json", composition_ids)
     # An unavailable target is final only when every rung of the current ladder answered:
     # a record written before a rung existed, or during an outage, is queried again.
     if (metallicity is not None and metallicity["sources"][target_id]["status"] != "measured"
             and not _ladder_answered(metallicity)):
         metallicity = None
+    loaded_trilegal = None if trilegal_population is not None else _load_trilegal(output / "background")
+
+    def star_field():
+        return acquire_background_population(target["ra_deg"], target["dec_deg"], output / "background", policy)
+
     if metallicity is None:
-        metallicity = acquire_metallicity(
-            output / "metallicity", cache, transport, source_ids, target=target, neighbors=neighbors,
-            target_metallicity=request.get("target_metallicity"), lamost_response=request.get("lamost_response"),
-            cone=cone)
+        # TRILEGAL needs about a minute on its own server and only the position, so it runs beside these queries.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            if trilegal_population is None and loaded_trilegal is None:
+                star_field = pool.submit(star_field).result
+            metallicity = acquire_metallicity(
+                output / "metallicity", cache, transport, composition_ids, target=target, neighbors=neighbors,
+                target_metallicity=request.get("target_metallicity"), lamost_response=request.get("lamost_response"),
+                cone=cone)
     target_metallicity = metallicity["sources"][target_id]
     if target_metallicity["status"] == "measured":
         provenance = target_metallicity["provenance"]
@@ -351,12 +366,10 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
             raise AcquisitionError("target metallicity disagrees with its retained LAMOST DR4 response")
 
     if trilegal_population is None:
-        loaded_trilegal = _load_trilegal(output / "background")
         if loaded_trilegal is not None:
             population, query_path, background = loaded_trilegal
         else:
-            population, query_path = acquire_background_population(
-                target["ra_deg"], target["dec_deg"], output / "background", policy)
+            population, query_path = star_field()
             background = json.loads(query_path.read_text())
     else:
         population, query_path = _retained_trilegal(Path(trilegal_population), target, search_radius_arcsec)
@@ -375,21 +388,28 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         return mist_release[0]
 
     gaia_record = _gaia_neighbor_record(host, neighbor_ids)
-    threshold = SUPPLEMENTAL_DEPTH_SAFETY_FACTOR * depth_ppm * 1e-6
     resolved, evaluations = [], {}
     trilegal_limit = _trilegal_magnitude_limit(background)
     for neighbor in neighbors:
         source_id = neighbor["source_id"]
         upper_rows = upper_fractions.get(source_id)
+        entry = metallicity["sources"].get(source_id) or {
+            "status": "not-needed",
+            "reason": "not queried: the largest aperture share cannot supply the event depth"}
         properties = resolve_neighbor_properties(
             {**neighbor, "aperture_flux_fractions_by_sector": [
                 item["fraction"] for item in (upper_rows if upper_rows is not None else fractions[source_id])]},
-            source_id, tic_record, gaia_record, threshold, mist_loader=mist, population_loader=host_population,
-            feh_prior=neighbor_feh_prior(neighbor, metallicity["sources"][source_id]),
+            source_id, tic_record, gaia_record, threshold,
+            mist_loader=mist if source_id in composition_ids else None,
+            population_loader=host_population if source_id in composition_ids else None,
+            feh_prior=neighbor_feh_prior(neighbor, entry),
             trilegal_magnitude_limit=trilegal_limit)
+        if source_id not in composition_ids and properties.get("stellar_parameter_unavailable_reason"):
+            properties["stellar_parameter_unavailable_reason"] += (
+                f"; no stellar model: its largest aperture share is below {threshold:.3g}, too little for the event "
+                "(prepare the scene with a smaller depth_ppm to include it)")
         if "stellar_parameter_evaluations" in properties:
             evaluations[source_id] = properties["stellar_parameter_evaluations"]
-        entry = metallicity["sources"][source_id]
         composition = ({"metallicity_provenance": entry["provenance"]} if entry["status"] == "measured"
                        else {"metallicity_unavailable_reason": entry["reason"]})
         resolved.append({

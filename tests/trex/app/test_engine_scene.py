@@ -35,6 +35,16 @@ def _target_scene_kwargs(tmp_path):
     }
 
 
+def test_scene_reduces_per_sector_aperture_fractions_by_observed_weight():
+    fractions = {1: 0.8, 2: 0.4}
+    reduce = TargetScene._reduce_aperture_flux_fraction
+    assert reduce(fractions, {1: 3.0, 2: 1.0}, "target") == pytest.approx(0.7)
+    with pytest.raises(ValueError, match="observed sector 3"):
+        reduce(fractions, {3: 1.0}, "target")
+    with pytest.raises(ValueError, match="sector weights are required"):
+        reduce(fractions, {}, "target")
+
+
 def test_target_scene_basic(tmp_path):
     scene = TargetScene(**_target_scene_kwargs(tmp_path))
     assert scene.tic_id == 123

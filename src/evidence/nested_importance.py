@@ -92,6 +92,13 @@ def _confirm_heaviest(log_l, log_q, evaluate, tolerance):
     raise NumericalLikelihoodError("the likelihood of the same draws keeps changing", int(wrong.sum()))
 
 
+def _host_devices():
+    """Host devices of a processor run: a call of one block would leave all but one of them idle."""
+    from trex.runtime._jax_runtime import jax
+
+    return max(1, jax.local_device_count())
+
+
 def _block_pipeline_metrics(execution):
     """Observed in-flight depth, live capacity and utilization per native wave.
 
@@ -184,11 +191,12 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
             raise ValueError("importance adaptation checkpoint has too many evaluated likelihoods")
         log_l = np.empty(inside.size, dtype=float)
         log_l[:values.size] = values
-        density = _ProposalDensity(proposal, mixture, draws[inside]).start()
+        points = draws[inside]
+        density = _ProposalDensity(proposal, mixture, points).start()
         for start in range(values.size, inside.size, evaluation_chunk):
             end = min(start + evaluation_chunk, inside.size)
             started = _perf_counter()
-            part = np.asarray(evaluate(draws[inside[start:end]]), dtype=float)
+            part = np.asarray(evaluate(points[start:end]), dtype=float)
             timings["likelihood_seconds"] += _perf_counter() - started
             if part.shape != (end - start,):
                 raise ValueError("adaptive importance likelihood must return one value per point")
@@ -216,7 +224,7 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
             proposal_log_w = np.round(log_w[finite], decimals=7)
             exponent = tempering_exponent(proposal_log_w, controls._IMPORTANCE_ADAPTATION_ESS)
             tempered = np.exp(exponent * (proposal_log_w - np.max(proposal_log_w)))
-            samples, weights = draws[inside[finite]], tempered / tempered.sum()
+            samples, weights = points[finite], tempered / tempered.sum()
             ess = float(1.0 / np.sum(weights ** 2))
         passes.append({
             "exponent": exponent,
@@ -375,16 +383,16 @@ def _run_importance_sampler(
             def adapt(points):
                 nonlocal batch
                 if batch is None:
-                    batch = NativeUnitCubeBatch(native, points)
-                else:
-                    batch.points = points
+                    batch = NativeUnitCubeBatch(native, points if accelerated else points[:_IMPORTANCE_EVALUATION_CHUNK])
+                batch.points = points
                 return evaluate_native_batch(batch)
             with native_importance_session(accelerated=accelerated, leased=stage_identity is not None):
                 # A whole pass per accelerator call, as the estimation groups its calls: a
                 # 1,000-point call is one kernel block, so the device never overlaps two.
                 samples, weights, adaptation = _adapt_proposal(
                     samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
-                    proposal=proposal, evaluation_chunk=_IMPORTANCE_ADAPTATION_DRAWS if accelerated else None,
+                    proposal=proposal, evaluation_chunk=(
+                        _IMPORTANCE_ADAPTATION_DRAWS if accelerated else _IMPORTANCE_EVALUATION_CHUNK * _host_devices()),
                     prior_coordinates=prior_coordinates,
                 )
         else:
@@ -430,15 +438,16 @@ def _run_importance_sampler(
         checkpoint.start_phase()
         checkpoint.retain_estimation(log_l_parts, inside.size)
 
-    density = _ProposalDensity(proposal, mixture, draws[inside]).start()
+    points = draws[inside]
+    density = _ProposalDensity(proposal, mixture, points).start()
 
     if native is not None:
         from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
 
         if checkpoint is None:
             # The adaptation's batch keeps its compiled kernels for the fresh draws.
-            evaluate = batch or NativeUnitCubeBatch(native, draws[inside])
-            evaluate.points = draws[inside]
+            evaluate = batch or NativeUnitCubeBatch(native, points)
+            evaluate.points = points
             started = _perf_counter()
             log_l = evaluate_native_batch(evaluate, leased=stage_identity is not None)
             timings["likelihood_seconds"] += _perf_counter() - started
@@ -450,8 +459,8 @@ def _run_importance_sampler(
         else:
             # Keep the actual device-admission/pilot/lease scheduler over the
             # recovery waves; never call a bare callback on an unleased device.
-            evaluate = batch or NativeUnitCubeBatch(native, draws[inside])
-            evaluate.points = draws[inside]
+            evaluate = batch or NativeUnitCubeBatch(native, points)
+            evaluate.points = points
             session = (native_importance_session(accelerated=accelerated, leased=stage_identity is not None)
                        if completed < inside.size else nullcontext(0))
             with session as active_devices:
@@ -461,6 +470,8 @@ def _run_importance_sampler(
                 group = max(_IMPORTANCE_EVALUATION_CHUNK, evaluate.block)
                 if active_devices:
                     group = max(group, evaluate.block * _ESTIMATION_BLOCKS_PER_DEVICE * active_devices)
+                elif not accelerated:
+                    group *= _host_devices()
                 session_index = len(executions)
                 for start in range(completed, inside.size, group):
                     end = min(start + group, inside.size)
@@ -504,7 +515,7 @@ def _run_importance_sampler(
             # the unchecked interval without changing draws or reduction order.
             group = _IMPORTANCE_EVALUATION_CHUNK * workers
             for start in range(completed, inside.size, group):
-                blocks = [draws[inside[lo:min(lo + _IMPORTANCE_EVALUATION_CHUNK, inside.size)]]
+                blocks = [points[lo:min(lo + _IMPORTANCE_EVALUATION_CHUNK, inside.size)]
                           for lo in range(start, min(start + group, inside.size), _IMPORTANCE_EVALUATION_CHUNK)]
                 if pool is None:
                     started = _perf_counter()

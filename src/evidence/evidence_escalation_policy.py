@@ -18,13 +18,9 @@ from trex.evidence.nested_controls import (
     _STOP_REASON_LIKELIHOOD_PLATEAU,
 )
 from trex.evidence.decision_residual import residual_could_flip_decision
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
-from functools import partial
 import gc
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.evidence.evidence_escalation_calls import _nested_call
-from trex.runtime.hardware import resolve_n_jobs
 
 
 # NUMERICAL_POLICY: the per-scenario log-evidence standard error the
@@ -304,22 +300,13 @@ def _record_unmet(outcome, name, reason):
 
 
 def _ensemble_extra_runs(plan, call_inputs, extra_seeds, n_live_points):
-    """Yield the additional ensemble runs in seed order, sharing workers when available."""
-    workers = resolve_n_jobs(call_inputs.get("n_jobs"))
-    if workers <= 1 or len(extra_seeds) <= 1:
-        for seed in extra_seeds:
-            yield _nested_call(plan, **call_inputs, random_seed=seed, n_live_points=n_live_points)
-        return
-    extra_inputs = {**call_inputs, "n_jobs": max(1, workers // len(extra_seeds))}
-    with ThreadPoolExecutor(max_workers=len(extra_seeds)) as pool:
-        futures = [
-            pool.submit(copy_context().run, partial(
-                _nested_call, plan, **extra_inputs, random_seed=seed, n_live_points=n_live_points,
-            ))
-            for seed in extra_seeds
-        ]
-        for future in futures:
-            yield future.result()
+    """Yield the additional ensemble runs in seed order, each with every worker.
+
+    One at a time: dynesty's function cache and TREX's call counter belong to the
+    whole process, so a run that ends would take them from one still sampling.
+    """
+    for seed in extra_seeds:
+        yield _nested_call(plan, **call_inputs, random_seed=seed, n_live_points=n_live_points)
 
 
 def _release_card_memory() -> None:

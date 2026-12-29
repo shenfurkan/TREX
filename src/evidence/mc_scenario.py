@@ -14,7 +14,9 @@ from functools import partial, wraps
 from time import perf_counter
 from typing import Any, Dict, Mapping, Optional
 import numpy as np
-from trex.accelerators._jax_models import HAS_JAX_TREX, batch_lnL_EB, batch_lnL_TP
+from trex.accelerators._jax_models import (
+    _WINDOW_MIN_DRAWS, HAS_JAX_TREX, _WindowedBatchEvaluator, batch_lnL_EB, batch_lnL_TP,
+)
 from trex.foundation._numerics import _log_mean_exp, _log_weight_ess, exposure_widths
 from trex.foundation.constants import Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
@@ -280,8 +282,8 @@ def _geometric_transit_mask(
 def _screened_lnL(bound, log_weight, evaluate):
     """Full-grid lnL for the draws that can reach the evidence, -inf for the rest.
 
-    ``bound`` is lnL over part of the grid. Gaussian residual terms are never positive,
-    so it bounds the full lnL from above whatever the model. Draws run in descending
+    ``bound`` is an upper limit of the full lnL: the lnL of part of the grid, plus the least
+    the other points cost whatever the model (never positive). Draws run in descending
     bound + log_weight order and stop once no remaining draw can come within
     ``_SCREEN_CUT_NATS`` of the best evaluated term. ``evaluate(draws)`` returns their lnL.
     """
@@ -848,6 +850,11 @@ def _scenario_stages(
             if screening:
                 try:
                     prepared = batch_call(_prepare_only=True)
+                    others = np.setdiff1d(np.arange(misfit.size), points)
+                    if others.size and isinstance(prepared.evaluate, _WindowedBatchEvaluator):
+                        # Only the rows of this second batch are read, so it needs no more draws than a windowed one has.
+                        prepared.evaluate.bound_rows_of(
+                            likelihood_call(others, idx_fast[:_WINDOW_MIN_DRAWS])(_prepare_only=True).evaluate)
                     prepared.prepare(_previous_scenario)
                 except (MemoryError, OSError, RuntimeError) as exc:
                     # Speculative setup cannot bypass the normal retry/fallback.

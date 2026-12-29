@@ -22,7 +22,7 @@ _METRIC_FIELDS = frozenset({
     "cpu_reference_overlap", "cpu_timing_condition", "accelerator_timing_condition",
     "kernel", "pilot", "chosen", "device", "warning_module", "warning_category", "warning_location",
     "warning_summary", "count",
-    "exit_code", "command", "process_cpu_seconds", "peak_memory_bytes", "version",
+    "exit_code", "command", "process_cpu_seconds", "cpu_seconds", "mean_cores", "peak_memory_bytes", "version",
 })
 _PILOT_FIELDS = frozenset({
     "device", "draws", "seconds", "draws_per_second", "reference", "eligible", "compile_seconds", "parity",

@@ -848,6 +848,7 @@ class target:
                 period_log_priors=dict(getattr(result, "period_log_priors", None) or {}),
                 unavailable_scenarios=unavailable_scenario_records(result),
                 phase_wall_seconds=result.phase_wall_seconds,
+                phase_resources=getattr(result, "phase_resources", None) or {},
                 nested_evidence_escalation=result.nested_evidence_escalation,
                 supplemental_nested_evidence=result.supplemental_nested_evidence,
                 jax_batch_fallbacks=result.jax_batch_fallbacks,

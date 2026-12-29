@@ -12,6 +12,7 @@ from functools import lru_cache
 from typing import Tuple
 
 import numpy as np
+from astropy import constants as const
 
 _TAU = 2.0 * math.pi
 
@@ -108,3 +109,42 @@ def exposure_averaged_flux(
             )
         flux[index] = float(np.mean(values))
     return flux
+
+
+def kepler_a_over_rs(period_days: float, M_s_Msun: float, R_s_Rsun: float) -> float:
+    """Physically consistent a/Rs from Kepler's third law (circular orbit)."""
+    a_cm = (
+        (const.G.cgs.value * M_s_Msun * const.M_sun.cgs.value)
+        / (4.0 * math.pi ** 2)
+        * (period_days * 86400.0) ** 2
+    ) ** (1.0 / 3.0)
+    return a_cm / (R_s_Rsun * const.R_sun.cgs.value)
+
+
+def inclined_exposure_flux(
+    time_days: np.ndarray,
+    period_days: float,
+    rp_over_rs: float,
+    a_over_rs: float,
+    inc_deg: float,
+    u1: float,
+    u2: float,
+    exptime_days: float,
+    t0_days: float = 0.0,
+) -> np.ndarray:
+    """Average the disc-integrated flux over seven equal-weight nodes per exposure.
+
+    Times and period are days on one orbit with mid-transit at ``t0_days``; the
+    inclination is in degrees and ``u1``/``u2`` are quadratic coefficients.
+    """
+    # Keep the original seven equal-weight exposure nodes. The injected disc
+    # integral and projection do not share TREX's analytic moments or solver.
+    times = (time_days - t0_days)[:, None] + np.linspace(-exptime_days / 2, exptime_days / 2, 7)
+    angle = _TAU * times / period_days
+    along, toward = np.sin(angle), np.cos(angle)
+    separation = a_over_rs * np.hypot(along, toward * math.cos(math.radians(inc_deg)))
+    active = (toward > 0) & (separation < 1 + rp_over_rs)
+    samples = np.ones_like(separation)
+    q1, q2 = (u1 + u2)**2, u1 / (2 * (u1 + u2))
+    samples[active] = [instantaneous_flux(z, rp_over_rs, q1, q2, 128, 1) for z in separation[active]]
+    return samples.mean(axis=1)

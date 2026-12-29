@@ -169,10 +169,10 @@ def _available_record(path):
 
 
 def _find_available(directory, pattern, source_ids):
-    """Return the newest available record of a stage for exactly ``source_ids``.
+    """Return the newest available record of a stage that covers every one of ``source_ids``.
 
-    Symlinked records are ignored; a record for another source list (an
-    earlier field) is never reused.
+    Symlinked records are ignored; a record that lacks one of them (an
+    earlier field, a deeper event) is never reused.
     """
     directory = Path(directory)
     if not directory.is_dir():
@@ -180,7 +180,7 @@ def _find_available(directory, pattern, source_ids):
     candidates = [path for path in directory.glob(pattern) if not path.is_symlink() and path.is_file()]
     for path in sorted(candidates, key=lambda item: item.stat().st_mtime_ns, reverse=True):
         payload = _available_record(path)
-        if payload is not None and payload.get("source_ids") == source_ids:
+        if payload is not None and set(source_ids) <= set(payload.get("source_ids") or ()):
             return payload
     return None
 

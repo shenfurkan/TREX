@@ -27,7 +27,7 @@ import time
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from uuid import uuid4
 
 from trex.runtime import logging_namespace
@@ -386,11 +386,11 @@ def standalone_cli(module: str) -> int:
             log.info("TREX CLI finished", extra={"event": "trex.cli.finish", "command": command,
                                                  "exit_code": exit_code, "status": status,
                                                  "wall_seconds": time.monotonic() - started,
-                                                 **_resource_use()})
+                                                 **resource_use()})
         _shutdown_standalone()
 
 
-def _resource_use() -> Dict[str, float]:
+def resource_use() -> Dict[str, float]:
     """CPU time of this process and its finished workers, and this process's peak memory."""
     try:
         import resource
@@ -399,6 +399,17 @@ def _resource_use() -> Dict[str, float]:
     own, workers = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
     return {"process_cpu_seconds": own.ru_utime + own.ru_stime + workers.ru_utime + workers.ru_stime,
             "peak_memory_bytes": own.ru_maxrss * (1 if sys.platform == "darwin" else 1024)}
+
+
+def phase_cost(before: Mapping[str, float], wall_seconds: float) -> Dict[str, float]:
+    """What one phase used since ``before``, an earlier ``resource_use()``; only wall time where the counters are absent."""
+    now = resource_use()
+    if not now or not before:
+        return {"wall_seconds": wall_seconds}
+    cpu = now["process_cpu_seconds"] - before["process_cpu_seconds"]
+    return {"wall_seconds": wall_seconds, "cpu_seconds": cpu,
+            **({"mean_cores": cpu / wall_seconds} if wall_seconds > 0 else {}),
+            "peak_memory_bytes": now["peak_memory_bytes"]}
 
 
 def start_worker_warning_spool() -> Optional[str]:

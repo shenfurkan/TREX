@@ -76,6 +76,7 @@ The top-level keys are exactly:
 | `period_log_priors` | object | Per-scenario log period factor applied once when a single-period run formed its probabilities; a period run records its own terms in `period-marginalization.json` |
 | `unavailable_scenarios` | array | Scenarios whose required model input was absent, with reasons; a run containing one normally defers |
 | `phase_wall_seconds` | object | Measured wall time per engine phase |
+| `phase_resources` | object | Processor time, mean cores and peak memory per engine phase |
 | `nested_evidence_escalation` | object or null | What the refinement router attempted |
 | `supplemental_nested_evidence` | object | Estimator-labelled records for substituted scenarios |
 | `jax_batch_fallbacks` | object | JAX batches re-evaluated by the NumPy reference path |
@@ -186,6 +187,8 @@ first-stage value is retained even when a later stage replaced it.
 | `unresolved_numerical_failures` | Optional count of supported draws that failed |
 | `numerical_failure_examples` | Optional list of example failures |
 | `metallicity_provenance`, `metallicity_unavailable_reason`, `host_metallicity_dex`, `metallicity_treatment` | Optional composition record for neighbour and background hosts |
+| `aperture_flux_fraction` | Optional, neighbours only; the share of the aperture light the calculation gave this star, the largest one where data sets are weighed together |
+| `aperture_flux_fraction_basis` | Optional, neighbours only; `point` for the share from its measured brightness, `stassun-eq1-colour-domain-upper-bound` when the star has no measured colour and counts only because its brightest possible colour could supply the depth |
 | `transiting_draws` | Optional; sampled draws on transiting geometry |
 | `finite_likelihood_draws` | Optional; draws evaluated on every data point with a finite likelihood; draws a partial fit already ruled out are not counted |
 | `proposal_support` | Optional; the occultor-radius proposal's support state (`usable`, `below-support`, ...), its own classification record |
@@ -242,6 +245,24 @@ Measured wall time in seconds per engine phase:
 | `nested_escalation` | Nested refinement in this process, or null when it did not run |
 | `nested_escalation_cumulative` | Wall time summed across retained refinement attempts, or null |
 | `mc_importance` | Defensive-importance stage, present only when that stage ran |
+
+### `phase_resources`
+
+One object per phase measured in this process (`monte_carlo`, `mc_importance`, `nested_escalation`). A phase restored
+from a checkpoint is absent, because this process did not do its work:
+
+| Key | Meaning |
+|---|---|
+| `wall_seconds` | Wall time of the phase in this process |
+| `cpu_seconds` | Processor time of this process and of the workers that finished during the phase |
+| `mean_cores` | `cpu_seconds` divided by `wall_seconds`: the cores kept busy on average, waiting threads included |
+| `peak_memory_bytes` | Highest memory of the main process from its start to the end of the phase |
+
+On Windows only `wall_seconds` is written. Graphics card activity is not recorded here.
+
+Busy cores do not show that work gets done. The work itself is recorded per scenario beside its own time: `phase_seconds`
+and `finite_likelihood_draws` in `scenario_monte_carlo_evidence`, `wall_seconds` and `execution_provenance.logical_likelihood_calls`
+of each `mc_importance` attempt, and `n_likelihood_calls` and `wall_seconds` in `attempt_costs`.
 
 ### `nested_evidence_escalation`
 

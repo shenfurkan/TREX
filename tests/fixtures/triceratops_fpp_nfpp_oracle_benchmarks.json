@@ -1,0 +1,192 @@
+{
+  "fixture_status": "independent-triceratops-oracle-monte-carlo",
+  "oracle": {
+    "expected_fpp": 1.663732568561954e-23,
+    "expected_nfpp": 0.0,
+    "n_draws": 50000,
+    "n_repeats": 5,
+    "per_host_scenarios": {
+      "target": {
+        "EB": {
+          "lnZ_mean": 466.8004175140387,
+          "lnZ_se": 19.848996146246414
+        },
+        "EBx2P": {
+          "lnZ_mean": 526.376786861701,
+          "lnZ_se": 12.966964320189872
+        },
+        "TP": {
+          "lnZ_mean": 578.8271803870897,
+          "lnZ_se": 0.22792097406747316
+        }
+      }
+    },
+    "seed_base": 20260909
+  },
+  "provenance": {
+    "independence": "Computed exclusively by the officially installed, separately-versioned `triceratops` package's own marginal_likelihoods.lnZ_TTP/lnZ_TEB, called from a standalone package (triceratops-independent-oracle) that never imports exonym. TREX's own calc_target_evidences/_eval_scenario source is never executed to produce these numbers.",
+    "limitations": "Only the target-hosted TP/EB/EBx2P scenarios (3 of 21 target+neighbor scenario slots) are independently computed here. The scene retains two resolved neighbors as real scene evidence, but their aperture-flux fractions are set below the observed transit depth fraction so TREX's own resolved-host-feasibility gate deterministically retains all 6 of their scenario slots as exact -inf (a structural production code path, not a Monte Carlo estimate -- verified live by the consuming test, not assumed here). The bound-companion (P*/S*) and background-hosted (D*/B*) scenarios are also outside this oracle's scope entirely (not independently re-derived); see README.md.",
+    "reproducibility": {
+      "generator_sha256": "7985fc6b64e45615aa33d293d2dbda695a8022574e0ec280123773019321adf6",
+      "limb_darkening_grid_sha256": "353afe9e7163da96ecf93412fea6e74b697f2c170ee10f16dac4ace35cbb9e54",
+      "package_versions": {
+        "astropy": "6.0.1",
+        "batman-package": "2.5.3",
+        "numpy": "1.26.4",
+        "triceratops": "1.0.20"
+      },
+      "requirements_lock_sha256": "351eb7f99a1553246118a2617b355f6d7f877d809a0308b9b410533807dee4b7",
+      "runtime": {
+        "machine": "x86_64",
+        "python_implementation": "CPython",
+        "python_version": "3.12.13",
+        "system": "Linux"
+      }
+    },
+    "source_kind": "independent-package-monte-carlo"
+  },
+  "reference": "Giacalone et al. (2021), AJ, 161, 24, ADS 2021AJ....161...24G, DOI 10.3847/1538-3881/abc6af; official triceratops package version 1.0.20",
+  "scene": {
+    "background_area_sq_deg": 0.1,
+    "contrast_separations_arcsec": [
+      0.01,
+      0.1,
+      1.0,
+      10.0
+    ],
+    "contrast_values_delta_mag": [
+      20.0,
+      20.0,
+      20.0,
+      20.0
+    ],
+    "injected": {
+      "argp_deg": 90.0,
+      "ecc": 0.0,
+      "exptime_days": 0.001388888888888889,
+      "inc_deg": 89.0,
+      "nsamples": 20,
+      "period_days": 5.0,
+      "rp_earth": 8.0,
+      "t0_days": 0.0
+    },
+    "neighbor_a": {
+      "M_s": 0.8,
+      "R_s": 0.8,
+      "Teff": 5000.0,
+      "Z": 0.0,
+      "aperture_fraction": 0.002,
+      "delta_mag": 8.0,
+      "separation_arcsec": 3.0
+    },
+    "neighbor_b": {
+      "M_s": 0.6,
+      "R_s": 0.6,
+      "Teff": 4200.0,
+      "Z": 0.0,
+      "aperture_fraction": 0.001,
+      "delta_mag": 9.0,
+      "separation_arcsec": 5.0
+    },
+    "observed_depth_ppm": 5952.664129543761,
+    "parallax_mas": 10.0,
+    "raw_flux": [
+      1.0017555272921468,
+      1.0011770422108084,
+      0.9986340636328185,
+      0.9997958405051904,
+      1.0001056192436697,
+      0.999793928019102,
+      0.998803308031858,
+      1.000724677446598,
+      0.9997548239203892,
+      1.0003160714909045,
+      1.000070807792464,
+      1.0001893143500837,
+      1.0016642205732271,
+      0.9988589408130156,
+      0.995226955899212,
+      0.9952918588257388,
+      0.9950715619195378,
+      0.9944982700460137,
+      0.9933716223072818,
+      0.9942313785242879,
+      0.9943907723422013,
+      0.9947784904452879,
+      0.994367207410893,
+      0.9949878708170036,
+      0.994587507554392,
+      0.9952796031965392,
+      0.9969292702177956,
+      0.9989734346837656,
+      0.9994440564767333,
+      1.0006534547398374,
+      1.0003058683183899,
+      0.9988147277079258,
+      0.9986845993096398,
+      0.9995206698786749,
+      1.0002364318108081,
+      0.999753687952735,
+      1.0002420756175623,
+      1.0005031659838957,
+      1.0009949180089435,
+      1.0003997366130524,
+      1.0011447160502926
+    ],
+    "sigma_raw": 0.0008,
+    "target": {
+      "M_s": 1.0,
+      "R_s": 1.0,
+      "Teff": 5800.0,
+      "Z": 0.0,
+      "aperture_fraction": 0.95
+    },
+    "target_tess_mag": 10.0,
+    "target_u1": 0.3075,
+    "target_u2": 0.2743,
+    "time_days": [
+      -0.2,
+      -0.19,
+      -0.18000000000000002,
+      -0.17,
+      -0.16,
+      -0.15000000000000002,
+      -0.14,
+      -0.13,
+      -0.12000000000000001,
+      -0.11000000000000001,
+      -0.1,
+      -0.09000000000000001,
+      -0.08000000000000002,
+      -0.07,
+      -0.06,
+      -0.05000000000000002,
+      -0.04000000000000001,
+      -0.03,
+      -0.020000000000000018,
+      -0.010000000000000009,
+      0.0,
+      0.009999999999999981,
+      0.01999999999999999,
+      0.03,
+      0.03999999999999998,
+      0.04999999999999999,
+      0.06,
+      0.07,
+      0.08000000000000002,
+      0.08999999999999997,
+      0.09999999999999998,
+      0.10999999999999999,
+      0.12,
+      0.13,
+      0.14,
+      0.15000000000000002,
+      0.15999999999999998,
+      0.16999999999999998,
+      0.18,
+      0.19,
+      0.2
+    ]
+  },
+  "schema_version": 2
+}

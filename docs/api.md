@@ -707,6 +707,7 @@ A dataclass with these fields:
 | `scene_excluded_scenarios` | list | Flux-only neighbours retained for aperture share but not admitted as eclipse hosts, with their declared status |
 | `fit_evaluation` | dict | Exposure, bin width, time domain and representative-draw origin used for replay |
 | `phase_wall_seconds` | dict | Wall time per phase; `None` for a phase that did not run |
+| `phase_resources` | dict | Processor time, mean cores and peak memory of each phase measured in this process |
 | `period_marginalization` | dict or absent | Period-evidence record, present only for a period-marginalized run |
 | `diagnostics` | list of `TrexDiagnostic` | Named checks |
 | `degenerate` | bool | Numerical degeneracy flag |

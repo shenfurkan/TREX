@@ -119,10 +119,13 @@ def test_interrupted_adaptation_resumes_without_repeating_likelihoods(
             return result
 
         monkeypatch.setattr(NativeUnitCubeBatch, "evaluate", observe_points)
+        monkeypatch.setattr(nested_importance, "_host_devices", lambda: 2)
+    # A processor call holds one block per host device.
+    wave = 8 if native is None else 16
     reference = _run(native=native)
     reference_points = list(EVALUATED)
     EVALUATED.clear()
-    threshold = 8 if phase == "adaptation" else reference.execution_provenance["adaptation_likelihood_calls"] + 8
+    threshold = wave if phase == "adaptation" else reference.execution_provenance["adaptation_likelihood_calls"] + wave
     monkeypatch.setattr(nested_importance, "_monotonic", lambda: 2.0 if len(EVALUATED) >= threshold else 0.0)
     prefix = tmp_path / "linear"
     with pytest.raises(nested_evidence.NestedCheckpointPaused):

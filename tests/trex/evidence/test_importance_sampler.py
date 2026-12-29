@@ -18,6 +18,38 @@ from trex.evidence import nested_evidence as nested
 from trex.evidence import nested_routes
 from trex.evidence import nested_importance as importance
 from trex.evidence import importance_proposal
+from trex.evidence.mc_scenario import MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
+
+
+def _refine_gaussian(posterior, seed):
+    # Each face is ten standard deviations from the centre, so log Z is zero to 1e-20.
+    def log_likelihood(point):
+        z = (point - 0.5) / 0.05
+        return float(-0.5 * np.sum(z**2) - z.size * math.log(0.05 * math.sqrt(2.0 * math.pi)))
+
+    weights = np.full(len(posterior), 1.0 / len(posterior))
+    return nested._run_importance_sampler(
+        _identity_transform, log_likelihood, [(posterior, weights)],
+        n_dimensions=3, random_seed=seed, n_jobs=1, n_draws=20_000,
+    )
+
+
+def test_importance_refinement_errors_cover_independent_seed_scatter():
+    posterior = np.random.default_rng(20261013).normal(0.5, 0.05, size=(4000, 3))
+    results = [_refine_gaussian(posterior, seed) for seed in range(8)]
+    errors = np.array([result.log_evidence_error for result in results])
+    values = np.array([result.log_evidence for result in results])
+    assert np.all(errors < 0.02)
+    assert np.all(np.abs(values) <= 4.0 * errors)
+    assert 0.5 <= np.std(values, ddof=1) / np.mean(errors) <= 2.0
+    assert all(result.n_draws == 20_000 for result in results)
+    assert all(result.effective_sample_size >= MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE for result in results)
+
+
+def test_importance_refinement_detects_a_proposal_missing_the_posterior():
+    posterior = np.random.default_rng(3).normal(0.1, 0.02, size=(2000, 3))
+    result = _refine_gaussian(posterior, seed=1)
+    assert result.effective_sample_size < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
 
 
 def _gaussian_scenario(mode, width):

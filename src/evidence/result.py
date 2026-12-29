@@ -109,6 +109,8 @@ class TrexResult:
     # carries the Monte Carlo phase's measurement from its checkpoint so the
     # accelerator share of a split run stays measurable.
     phase_wall_seconds: Dict[str, Optional[float]] = field(default_factory=dict)
+    # CPU time, mean cores and peak memory of the phases measured in this call.
+    phase_resources: Dict[str, Dict[str, float]] = field(default_factory=dict)
     # Optional compact per-scenario JAX profile captured for the first TP and
     # first EB scenario when TREX_PROFILE_TRACE was set; None otherwise.
     jax_profile: Optional[Dict[str, Any]] = None

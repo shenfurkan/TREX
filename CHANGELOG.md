@@ -13,15 +13,34 @@ literature and the pages under `docs/`.
   and graphics card. One exposure for the whole curve gives the same numbers as before.
 - `trex.toi` says when Gaia's RUWE of the star is above 1.4, a sign of a possible unseen companion (`target-ruwe`).
   The probabilities do not use it.
+- `summary.json` and the log say what each phase used: processor time, mean cores and peak memory (`phase_resources`).
+- `summary.json` says which share of the light each neighbour was given, and when a neighbour without a measured colour
+  counts only through its brightest possible colour (`aperture_flux_fraction_basis`).
 
 ### Fixed
 
+- On a processor, a scenario whose nested sampling needed the two confirmation runs stopped the whole calculation with
+  `type object 'FunctionCache' has no attribute 'loglike'`. The two ran side by side and shared one record in dynesty; they
+  now run one after the other, each with every worker.
 - A calculation stopped with `host aperture flux fraction must be finite and within (0, 1]` when a nearby star lay
   outside the photometric aperture in one of the sectors. That star now predicts a flat curve in the points of that
   sector, and the calculation continues.
+- A calculation stopped with `neighbor upper aperture scene does not cover observed sector N` when a neighbour's light
+  share had an upper limit in only some of the sectors. The sectors without a limit now keep the share itself.
+- A busy TRILEGAL server was given up after a minute and a half, although it asks for a wait of a few minutes. TREX now
+  tries again for about eight and a half minutes.
 
 ### Changed
 
+- Preparing a star asks TRILEGAL for the background stars while the metallicity queries run, instead of after them.
+- Preparing a star asks the metallicity catalogues, and opens the MIST stellar models, only for the star and the
+  neighbours with enough light to make the event. The others never enter the calculation, their light still counts in the
+  aperture, and the scene says why they were left out.
+- The first Monte Carlo stage rules out more draws before the full calculation: the short calculation over the most
+  telling points now also counts what the other points cost at least. The limit stays strict, so no draw that could
+  matter is skipped.
+- On a processor the importance refinement gives every core a block of draws at a time instead of one block to one core.
+  The numbers are the same.
 - Internal modules were split by subject and no longer import each other in a circle; the calculations are unchanged.
   Every import path in `docs/api.md` still works. Private modules moved, for example the JAX set-up to
   `trex.runtime._jax_runtime` and the joint integrands from `trex.accelerators` to `trex.evidence`.
