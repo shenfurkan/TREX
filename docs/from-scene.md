@@ -71,7 +71,7 @@ replace a bound value, so changing one requires rebinding the scene.
 |---|---|---|---|
 | `sector_weights` | inverse-variance weight | yes | finite and positive; keys exactly the scene's sectors; integer sector IDs |
 | `depth_ppm` | ppm | yes | finite, `0 < depth < 10⁶`; the value is ppm, not a fraction (`0.01` for 1% must be supplied as `10000.0`) |
-| `exptime_days` | days | yes | finite and positive |
+| `exptime_days` | days | yes | finite and positive; a scalar, or one per point when `bin_integration_days` is also per point |
 | `input_artifacts` | path → SHA-256 | no | non-empty mapping; each file must be a regular, non-symlink file whose digest matches; when omitted, TREX hashes the background population |
 | `bin_integration_days` | days | no | scalar `>= 0` (`0` selects exposure-only integration), or one strictly positive width in days per photometry point |
 | `random_seed` | none | no | non-negative integer or `None`; `None` lets the run generate one seed and record it with the result or failure (see [Python API](api.md#seeds-and-reproducibility)) |

@@ -1,19 +1,22 @@
 """Source-supported atmosphere photon light; historical reference APIs stay separate."""
 
-from .components import BandStellarLight, ComponentLight, StellarLight
-from .extinction import ExtinctionCurve, ExtinctionUnsupportedError
-from .host_limb_darkening import LimbDarkeningUnavailableError, resolve_host_ldc
-from .interpolation import PhotonAtmosphereGrid, UnsupportedAtmosphereError
-from .passband import PhotonPassband, integrate_photon_intensity
-from .release import acquire_phoenix_intensity, read_phoenix_intensity
-from .response import (
-    SpectralResponse,
-    ZeroPoint,
-    require_common_zero_point_system,
-    require_response_zero_point_edition,
-)
-from .preparation import AtmospherePreparation, prepare_atmospheres
-from .support import population_atmosphere_demand
+from importlib import import_module
+
+# The package's own modules import each other through this package, so it names
+# their public parts without importing them until one is asked for.
+_OWNERS = {
+    "components": ("BandStellarLight", "ComponentLight", "StellarLight"),
+    "extinction": ("ExtinctionCurve", "ExtinctionUnsupportedError"),
+    "host_limb_darkening": ("LimbDarkeningUnavailableError", "resolve_host_ldc"),
+    "interpolation": ("PhotonAtmosphereGrid", "UnsupportedAtmosphereError"),
+    "passband": ("PhotonPassband", "integrate_photon_intensity"),
+    "preparation": ("AtmospherePreparation", "prepare_atmospheres"),
+    "release": ("acquire_phoenix_intensity", "read_phoenix_intensity"),
+    "response": (
+        "SpectralResponse", "ZeroPoint", "require_common_zero_point_system", "require_response_zero_point_edition",
+    ),
+    "support": ("population_atmosphere_demand",),
+}
 
 __all__ = [
     "AtmospherePreparation", "BandStellarLight", "ComponentLight",
@@ -24,3 +27,10 @@ __all__ = [
     "population_atmosphere_demand", "prepare_atmospheres", "resolve_host_ldc",
     "require_common_zero_point_system", "require_response_zero_point_edition",
 ]
+
+
+def __getattr__(name: str):
+    for module, names in _OWNERS.items():
+        if name in names:
+            return getattr(import_module(f"{__name__}.{module}"), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

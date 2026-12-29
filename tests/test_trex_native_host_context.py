@@ -12,6 +12,7 @@ from trex.accelerators import _jax_models as models
 from trex.evidence import evidence_escalation as escalation
 from trex.evidence import evidence_escalation_calls as escalation_calls
 from trex.evidence import nested_evidence as nested
+from trex.evidence import nested_routes
 from tests.fixtures.synthetic_observations import (
     synthetic_trex_tp_integrand_case, synthetic_trex_eb_integrand_case,
     synthetic_trex_background_integrand_population,
@@ -56,7 +57,7 @@ def test_bound_population_native_nested_retains_explicit_execution_device(execut
     native = reference.jax_unit_integrand(device=execution_device)
     assert native.device == execution_device
     controls = nested._SamplerControls(32, 0.05, 32, 20261025, 1)
-    result = nested._run_native_nested_sampler(reference, controls, reference.n_dimensions)
+    result = nested_routes._run_native_nested_sampler(reference, controls, reference.n_dimensions)
     assert result is not None and result.sampler == "blackjax-nss-experimental"
     assert result.n_likelihood_calls == 32
     assert result.initial_state.particles.position.devices() == {execution_device}
@@ -105,7 +106,7 @@ def test_escalation_forwards_retained_feh_to_real_diluted_tp_integrand(tmp_path,
 def test_diluting_tp_does_not_require_unused_host_metallicity(execution_device, population_kind):
     reference = _reference("tp", _population(population_kind), feh=None)
     controls = nested._SamplerControls(32, 0.05, 32, 20261025, 1)
-    result = nested._run_native_nested_sampler(reference, controls, reference.n_dimensions)
+    result = nested_routes._run_native_nested_sampler(reference, controls, reference.n_dimensions)
     assert result is not None, "diluted TP must not fall back solely because unused host metallicity is absent"
     assert result.initial_state.particles.loglikelihood.devices() == {execution_device}
     native = reference.jax_unit_integrand(device=execution_device)

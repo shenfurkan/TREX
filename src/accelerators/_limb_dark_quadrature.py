@@ -12,7 +12,7 @@ from functools import partial
 import numpy as np
 from scipy.special import binom, roots_legendre
 
-from trex.accelerators._jax_runtime import jnp
+from trex.runtime._jax_runtime import jnp
 
 
 def _limb_dark_greens_basis(u, dtype):

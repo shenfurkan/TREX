@@ -9,10 +9,10 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from .identity import exact_identifier, gaia_identifier
-from .storage import write_bytes, write_json
+from trex.runtime.storage import write_bytes, write_json
 from trex.runtime.logging import host_logger
 
-from .transport import AcquisitionError, mast_error_reason, write_mast_attempts
+from trex.runtime.transport import AcquisitionError, mast_error_reason, write_mast_attempts
 
 MAST_INVOKE_URI = "https://mast.stsci.edu/api/v0/invoke"
 TIC_SERVICE = "Mast.Catalogs.Filtered.Tic"

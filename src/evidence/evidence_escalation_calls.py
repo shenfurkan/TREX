@@ -21,12 +21,10 @@ from trex.foundation.errors import NumericalLikelihoodError
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS, blackjax_call_ceiling
 from trex.evidence.host_measure import HostMeasure
 from trex.evidence.joint_observations import require_joint_stellar_light
-from trex.evidence.mc_scenario import MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
-from trex.evidence.mc_target import (
+from trex.evidence.scenario_table import (
     N_NEIGHBOR_SCENARIOS,
     N_TARGET_SCENARIOS,
     TARGET_SCENARIO_SPECS,
-    _SCENARIO_NAMES,
 )
 from trex.evidence.nested_checkpoint import (
     NestedCheckpointPaused,
@@ -47,9 +45,11 @@ from trex.evidence.nested_controls import (
     _validate_scalar,
     NestedEvidenceUnavailableError,
 )
-from trex.evidence.nested_population import background_star_population, bound_companion_population
+from trex.evidence.nested_population import bound_companion_population
+from trex.evidence.nested_background_population import background_star_population
 from trex.evidence.nested_evidence import eb_scenario_nested_evidence, tp_scenario_nested_evidence
 from trex.evidence.mc_target import resolved_neighbor_host
+from trex.evidence.decision_residual import _scenario_name
 
 
 # NUMERICAL_POLICY: registered independent-run count for a substituted scenario
@@ -202,17 +202,6 @@ def _importance_seed(recorded_seed: int, count: int, index: int) -> int:
     return int(child.generate_state(1, dtype=np.uint32)[0])
 
 
-def _failing_indices(lnZ: np.ndarray, ess: Mapping[int, float]) -> List[int]:
-    """Evaluated scenarios below the ESS floor, including zero sampled weight."""
-    failing = []
-    for index, value in ess.items():
-        if index < 0 or index >= len(lnZ):
-            continue
-        if np.isneginf(lnZ[index]) or not math.isfinite(value) or value < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE:
-            failing.append(int(index))
-    return failing
-
-
 def _is_support_unreachable(
     support_state: Mapping[int, Mapping[str, Any]], index: int
 ) -> bool:
@@ -221,10 +210,6 @@ def _is_support_unreachable(
     if not isinstance(state, Mapping):
         return False
     return str(state.get("state")) in _SUPPORT_UNREACHABLE_STATES
-
-
-def _scenario_name(index: int) -> str:
-    return _SCENARIO_NAMES.get(index, "N{0}".format(index))
 
 
 def _target_plan_entry(index: int, target_distribution=None) -> Optional[dict]:

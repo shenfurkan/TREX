@@ -8,6 +8,7 @@ import numpy as np
 from astropy import units as u
 
 from trex.foundation.constants import G, Msun, Rsun
+from trex.stellar_light.passband import quadratic_nonnegative
 
 _PARSEC_CM = u.pc.to(u.cm)
 
@@ -93,8 +94,6 @@ class StellarLight:
         the declared centre/flux constraints. Those remain usable through
         prepare_component's original rays, never through a negative quadratic.
         """
-        from .passband import quadratic_nonnegative
-
         values = self.grid.evaluate(*self._coordinates(
             teff_k, mass_solar, radius_solar, mh_dex, av_mag))
         if not np.all(quadratic_nonnegative(values)):

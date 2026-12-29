@@ -22,7 +22,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Tuple
 
-from trex.accelerators._jax_runtime import jax, jnp
+from trex.runtime._jax_runtime import jax, jnp
 
 __all__ = ["cel", "quadratic_disc_flux"]
 

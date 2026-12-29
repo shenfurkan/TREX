@@ -21,8 +21,8 @@ import tempfile
 from astropy.io import fits
 import numpy as np
 
-from trex.acquisition.storage import _sync_directory, write_json
-from trex.acquisition.transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
+from trex.runtime.storage import _sync_directory, write_json
+from trex.runtime.transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
 from trex.runtime.logging import host_logger
 
 RELEASE = "PHOENIX-ACES-AGSS-COND-SPECINT-2011"

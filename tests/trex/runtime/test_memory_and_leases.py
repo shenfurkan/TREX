@@ -57,13 +57,13 @@ def test_missing_driver_free_counter_is_not_allocator_headroom(monkeypatch):
 @pytest.mark.slow
 def test_unknown_ram_never_creates_a_fixed_trex_budget(monkeypatch):
     import numpy as np
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
     from trex.foundation.constants import Rsun
     from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
 
     if not models.HAS_JAX_TREX:
         pytest.skip("JAX/jaxoplanet unavailable")
-    monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
+    monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
     monkeypatch.setattr(hardware, "memory_resource_profile", lambda: {"available_bytes": None})
     monkeypatch.setattr(hardware, "device_memory_available_bytes", lambda _device: None)
     case = synthetic_trex_tp_integrand_case()

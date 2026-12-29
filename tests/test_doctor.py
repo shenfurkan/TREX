@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 
 from trex.app import engine
-from trex.app.doctor import failure_diagnosis, group_failures, main, probe_mast
+from trex.app.doctor import group_failures, main, probe_mast
+from trex.app.diagnosis import failure_diagnosis
 from trex.app.example import synthetic_inputs
 from trex.app.target import target
 from trex.evidence.marginal_likelihoods import _SCENARIO_NAMES
@@ -39,7 +40,7 @@ def test_doctor_uses_actual_engine_admission_without_draws_or_mutation(inputs, m
 
 
 def test_inspect_inputs_propagates_an_unexpected_engine_defect(inputs, monkeypatch):
-    from trex.app.doctor import inspect_inputs
+    from trex.app.input_check import inspect_inputs
 
     scene, binding, times, flux, sigma, period = inputs
 
@@ -54,7 +55,7 @@ def test_inspect_inputs_propagates_an_unexpected_engine_defect(inputs, monkeypat
 
 def test_mast_probe_propagates_an_unexpected_transport_defect(monkeypatch):
     from trex.app import doctor
-    from trex.acquisition import transport
+    from trex.runtime import transport
 
     defect = RuntimeError("synthetic transport defect")
 

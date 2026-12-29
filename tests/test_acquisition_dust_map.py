@@ -15,7 +15,7 @@ import pytest
 from astropy.io import fits
 
 from trex.acquisition import dust_map, transport
-from trex.acquisition.transport import NetworkPolicy
+from trex.runtime.transport import NetworkPolicy
 from trex.acquisition.trilegal_errors import TrilegalUnavailableError
 
 # 0.05 deg pixels: the 0.1 deg^2 cone (r = 0.1784 deg) holds offsets with

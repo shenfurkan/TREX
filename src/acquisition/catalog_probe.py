@@ -18,7 +18,7 @@ from .identity import gaia_identifier
 from .neighbor_tables import (GAIA_AP_COLUMNS, SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, STARHORSE_COLUMNS,
                               STARHORSE_EDR3_TABLE, neighbor_rows)
 from .tic import MAST_INVOKE_URI, _rows_or_error, tic_cone_request
-from .transport import AcquisitionTransport
+from trex.runtime.transport import AcquisitionTransport
 from .votable import parse_votable_bytes
 
 _ASTROMETRY = {"parallax_mas": "parallax", "parallax_error_mas": "parallax_error", "ruwe": "ruwe"}

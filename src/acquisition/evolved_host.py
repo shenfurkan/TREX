@@ -20,8 +20,8 @@ from .gaia_release import gaia_table
 from .gspspec import calibrate_gspspec_teff_logg, fetch_gspspec
 from .host_physics import _finite_positive, _finite_value
 from .identity import gaia_identifier
-from .storage import write_bytes, write_json
-from .transport import catalog_attempt
+from trex.runtime.storage import write_bytes, write_json
+from trex.runtime.transport import catalog_attempt
 from .votable import parse_votable_bytes
 
 DR4_NEIGHBOURHOOD_TABLE = gaia_table("dr3_neighbourhood", release="dr4")

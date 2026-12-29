@@ -36,8 +36,8 @@ from uuid import uuid4
 
 from .dust_map import validate_icrs_field
 from .photometry import tess_magnitude_from_gaia_photometry
-from .storage import write_bytes
-from .transport import AcquisitionTransport
+from trex.runtime.storage import write_bytes
+from trex.runtime.transport import AcquisitionTransport
 from .trilegal_errors import TrilegalUnavailableError
 
 MODEL = "trilegal-lsst-sim-dr2"

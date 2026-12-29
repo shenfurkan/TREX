@@ -268,15 +268,15 @@ def test_eval_scenario_retries_transient_memory_failure_before_batman(monkeypatc
 def test_retry_cannot_grow_chunks_when_memory_pressure_lifts(monkeypatch, scenario):
     import trex.runtime.hardware as hardware
     import trex.evidence.marginal_likelihoods as ml_mod
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
     from trex.evidence import mc_scenario
 
     if not models.HAS_JAX_TREX:
         pytest.skip("JAX/jaxoplanet is not installed")
     time, flux, params = synthetic_batch_likelihood_case()
     device = models.jax.devices("cpu")[0]
-    monkeypatch.setattr(models, "JAX_USABLE_DEVICES", (device,))
-    monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
+    monkeypatch.setattr(_jax_devices, "JAX_USABLE_DEVICES", (device,))
+    monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
     # One full-grid batch, so the memory arithmetic below stays about that grid.
     monkeypatch.setattr(mc_scenario, "_SCREEN_POINT_FRACTION", 1.0)
     monkeypatch.setattr(mc_scenario, "_screened_lnL", lambda bound, *_: bound)
@@ -286,13 +286,13 @@ def test_retry_cannot_grow_chunks_when_memory_pressure_lifts(monkeypatch, scenar
     from trex.accelerators import _jax_batch
 
     monkeypatch.setattr(_jax_batch, "_BLOCK_ELEMENTS", initial_chunk * time.size * params["nsamples"])
-    per_draw = time.size * np.dtype(float).itemsize * models._JAX_BATCH_MEMORY_OVERHEAD
+    per_draw = time.size * np.dtype(float).itemsize * _jax_devices._JAX_BATCH_MEMORY_OVERHEAD
     probes = []
 
     def available_memory(_device):
         probes.append(_device)
         factor = 1 if len(probes) == 1 else initial_chunk
-        return factor * initial_chunk * per_draw * models._JAX_BATCH_MEMORY_DEVICE_DIVISOR
+        return factor * initial_chunk * per_draw * _jax_devices._JAX_BATCH_MEMORY_DEVICE_DIVISOR
 
     monkeypatch.setattr(hardware, "device_memory_available_bytes", available_memory)
     original_asarray = models.jnp.asarray
@@ -629,7 +629,7 @@ def test_jax_batch_chunking_does_not_change_the_result(monkeypatch):
     a maximum relative deviation of 2.2e-14), tight enough that any indexing or
     weighting defect, whose error would be O(1), still fails.
     """
-    from trex.accelerators import _jax_models
+    from trex.accelerators import _jax_devices, _jax_dispatch
     from trex.accelerators._jax_models import HAS_JAX_TREX, batch_lnL_TP
 
     if not HAS_JAX_TREX:
@@ -664,14 +664,14 @@ def test_jax_batch_chunking_does_not_change_the_result(monkeypatch):
     # Drive the budget through the operator override rather than the module
     # constant: the resolved budget also scales with the device's reported
     # memory, so only the override pins the chunk size on every host.
-    budget_variable = _jax_models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE
+    budget_variable = _jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE
     monkeypatch.setenv(budget_variable, str(1 << 40))  # one batch
     single = run()
     # Force a chunk size well below n so several chunks are concatenated.
     monkeypatch.setenv(budget_variable, "1")
     chunked = run()
 
-    assert _jax_models._jax_chunk_size(time.size * kwargs["nsamples"], kwargs["nsamples"]) >= 1
+    assert _jax_dispatch._jax_chunk_size(time.size * kwargs["nsamples"], kwargs["nsamples"]) >= 1
     assert single.shape == chunked.shape == (n,)
     np.testing.assert_allclose(single, chunked, rtol=1e-12, atol=1e-9)
 
@@ -682,9 +682,9 @@ def test_jax_batch_budget_scales_with_the_reported_device_memory(monkeypatch):
     Contract change: the old lower bound could exceed measured headroom. An
     explicit operator override still wins, but derived budgets can shrink.
     """
-    from trex.accelerators import _jax_models
+    from trex.accelerators import _jax_devices, _jax_dispatch, _jax_models
 
-    divisor = _jax_models._JAX_BATCH_MEMORY_DEVICE_DIVISOR
+    divisor = _jax_devices._JAX_BATCH_MEMORY_DEVICE_DIVISOR
     host_devices = max(1, len(_jax_models.jax.devices("cpu")))
     # Isolate the OS probe too: actual available RAM changes between calls and
     # is now a real ceiling, not something the budget is allowed to ignore.
@@ -704,21 +704,21 @@ def test_jax_batch_budget_scales_with_the_reported_device_memory(monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", read_memory)
     monkeypatch.delenv(
-        _jax_models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False
+        _jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False
     )
 
     def report(value):
         monkeypatch.setattr(
-            _jax_models, "_jax_batch_device_memory_bytes", lambda: value
+            _jax_devices, "_jax_batch_device_memory_bytes", lambda: value
         )
 
     def budget():
         with _jax_models.jax.default_device(_jax_models.jax.devices("cpu")[0]):
-            return _jax_models._jax_batch_memory_budget_bytes()
+            return _jax_devices._jax_batch_memory_budget_bytes()
 
     def chunk_size():
         with _jax_models.jax.default_device(_jax_models.jax.devices("cpu")[0]):
-            return _jax_models._jax_chunk_size(4096, 8)
+            return _jax_dispatch._jax_chunk_size(4096, 8)
 
     # Contract change: real remaining host RAM, not a fixed 1-GiB cap, sizes
     # CPU batches when the backend itself supplies no memory counter.
@@ -741,16 +741,16 @@ def test_jax_batch_budget_scales_with_the_reported_device_memory(monkeypatch):
 
 def test_jax_batch_budget_override_rejects_a_value_it_cannot_use(monkeypatch):
     """A misread override must fail, not silently serialize or exhaust a batch."""
-    from trex.accelerators import _jax_models
+    from trex.accelerators import _jax_devices
 
-    variable = _jax_models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE
+    variable = _jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE
     monkeypatch.setenv(variable, "8589934592")
-    assert _jax_models._jax_batch_memory_budget_bytes() == 8589934592
+    assert _jax_devices._jax_batch_memory_budget_bytes() == 8589934592
 
     for rejected in ("not-an-integer", "0", "-1"):
         monkeypatch.setenv(variable, rejected)
         with pytest.raises(ValueError):
-            _jax_models._jax_batch_memory_budget_bytes()
+            _jax_devices._jax_batch_memory_budget_bytes()
 
 
 def test_jax_and_batman_agree_below_the_batman_solver_limit():

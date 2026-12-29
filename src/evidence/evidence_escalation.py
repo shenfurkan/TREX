@@ -66,7 +66,7 @@ import numpy as np  # noqa: F401 - historical re-export/patch surface
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION as FRACTION_PER_PART_PER_MILLION
 from trex.foundation._numerics import _normalize_probabilities as _normalize_probabilities
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS as _BLACKJAX_CALIBRATED_LIVE_POINTS  # noqa: F401 - historical re-export/patch surface
-from trex.evidence.diagnostics import residual_could_change_decision as residual_could_change_decision
+from trex.evidence.decision_residual import residual_could_change_decision as residual_could_change_decision
 from trex.evidence.evidence_escalation_calls import (
     NestedEvidenceUnavailableError as NestedEvidenceUnavailableError,
     _BLACKJAX_SAMPLER_NAME as _BLACKJAX_SAMPLER_NAME,
@@ -79,16 +79,15 @@ from trex.evidence.evidence_escalation_calls import (
     _blackjax_live_points as _blackjax_live_points,
     _bounded_escalation as _bounded_escalation,
     _escalation_runtime as _escalation_runtime,
-    _failing_indices as _failing_indices,
     _importance_seed as _importance_seed,
     _is_support_unreachable as _is_support_unreachable,
     _nested_call as _nested_call,
     _nested_dimensions as _nested_dimensions,
     _population_blocks as _population_blocks,
-    _scenario_name as _scenario_name,
     _scenario_seeds as _scenario_seeds,
     _target_plan_entry as _target_plan_entry,
 )
+from trex.evidence.decision_residual import _failing_indices as _failing_indices, _scenario_name as _scenario_name
 from trex.evidence.evidence_escalation_policy import (
     _IMPORTANCE_AGREEMENT_SIGMA as _IMPORTANCE_AGREEMENT_SIGMA,
     _MAXIMUM_ENSEMBLE_STANDARD_ERROR_NATS as _MAXIMUM_ENSEMBLE_STANDARD_ERROR_NATS,
@@ -100,9 +99,9 @@ from trex.evidence.evidence_escalation_policy import (
     _mc_importance_refusal as _mc_importance_refusal,
     _nested_likelihood_call_cap as _nested_likelihood_call_cap,
     evidence_needs_escalation as evidence_needs_escalation,
-    residual_could_flip_decision as residual_could_flip_decision,
     stage_scenarios as stage_scenarios,
 )
+from trex.evidence.decision_residual import residual_could_flip_decision as residual_could_flip_decision
 from trex.evidence.evidence_escalation_run import run_nested_escalation as run_nested_escalation
 from trex.evidence.marginal_likelihoods import (
     MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY as MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY,
@@ -110,12 +109,12 @@ from trex.evidence.marginal_likelihoods import (
     unconverged_probability_mass as unconverged_probability_mass,
 )
 from trex.evidence.mc_scenario import MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE as MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
-from trex.evidence.mc_target import (
+from trex.evidence.mc_target import resolved_neighbor_host as resolved_neighbor_host
+from trex.evidence.scenario_table import (
     N_NEIGHBOR_SCENARIOS as N_NEIGHBOR_SCENARIOS,
     N_TARGET_SCENARIOS as N_TARGET_SCENARIOS,
     TARGET_SCENARIO_SPECS as TARGET_SCENARIO_SPECS,
     _SCENARIO_NAMES as _SCENARIO_NAMES,
-    resolved_neighbor_host as resolved_neighbor_host,
 )
 from trex.evidence.nested_checkpoint import (
     NestedCheckpointPaused as NestedCheckpointPaused,

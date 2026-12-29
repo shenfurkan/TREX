@@ -31,9 +31,11 @@ from typing import NamedTuple
 import numpy as np
 
 from trex.accelerators import _jax_models as models
+from trex.runtime import _jax_runtime
 from trex.models.orbital_mechanics import transit_cosine_limit
 from trex.populations import priors
-from trex.foundation._numerics import _per_bin_two_box_quadrature, _require_positive_width, _two_box_convolution_quadrature, phase_bin_widths
+from trex.populations import radius_prior
+from trex.foundation._numerics import _per_bin_two_box_quadrature, _two_box_convolution_quadrature, exposure_widths, phase_bin_widths
 from trex.foundation.constants import Rearth, Rsun
 
 
@@ -49,7 +51,6 @@ def _photometry_on_device(reference, device):
     """Validate/retain fractional photometry and TDB-day quadrature at setup."""
     if isinstance(reference.nsamples, (bool, np.bool_)) or not isinstance(reference.nsamples, (int, np.integer)) or reference.nsamples < 1:
         raise ValueError("nsamples must be a positive integer")
-    _require_positive_width(reference.exptime_days, "exptime_days")
     time = np.asarray(reference.time, dtype=np.float64)
     flux = np.asarray(reference.flux, dtype=np.float64)
     sigma = np.asarray(reference.sigma, dtype=np.float64)
@@ -63,13 +64,14 @@ def _photometry_on_device(reference, device):
     if not np.isfinite([reference.u1, reference.u2]).all():
         raise ValueError("host limb-darkening coefficients must be finite")
     widths = phase_bin_widths(reference.bin_integration_days, time.size)
+    exposure = exposure_widths(reference.exptime_days, widths)
     if isinstance(widths, np.ndarray):
-        offsets, weights = _per_bin_two_box_quadrature(widths, reference.exptime_days)
+        offsets, weights = _per_bin_two_box_quadrature(widths, exposure)
     elif widths > 0.0:
-        offsets, weights = _two_box_convolution_quadrature(widths, reference.exptime_days)
+        offsets, weights = _two_box_convolution_quadrature(widths, exposure)
     else:
         nodes = int(reference.nsamples)
-        offsets = reference.exptime_days * ((np.arange(nodes) + 0.5) / nodes - 0.5)
+        offsets = exposure * ((np.arange(nodes) + 0.5) / nodes - 0.5)
         weights = np.full(nodes, 1.0 / nodes)
     grid = time[:, None] + (offsets if offsets.ndim == 2 else offsets[None, :])
     arrays = (grid.reshape(-1), weights, flux, sigma,
@@ -113,7 +115,7 @@ def _disc_flux(separation, radius_ratio, u_coeffs, front, *, angular_profile=Non
     non-finite input propagates through the caller's validity flag.
     """
     jnp = models.jnp
-    if angular_profile is None and models.MONTE_CARLO_PRECISION == "float32":
+    if angular_profile is None and _jax_runtime.MONTE_CARLO_PRECISION == "float32":
         from trex.accelerators._limb_dark_quadrature import quadratic_limb_dark_coefficients
 
         delta = _float32_flux_delta(quadratic_limb_dark_coefficients(u_coeffs),
@@ -146,7 +148,7 @@ def _disc_flux_pair(separation, radius_ratio, primary_u, secondary_u,
     validation and argument semantics are unchanged.
     """
     jnp = models.jnp
-    if primary_profile is None and secondary_profile is None and models.MONTE_CARLO_PRECISION == "float32":
+    if primary_profile is None and secondary_profile is None and _jax_runtime.MONTE_CARLO_PRECISION == "float32":
         from trex.accelerators._limb_dark_quadrature import quadratic_limb_dark_coefficients
 
         coefficients = jnp.where(front[..., None], quadratic_limb_dark_coefficients(primary_u),
@@ -209,7 +211,7 @@ def _quadratic_disc_flux(time, period_days, radius_ratio, a_rs, ecc, argp, inc, 
     jnp = models.jnp
     separation, front = _jax_orbits._sky_geometry(
         time, period_days, a_rs, inc, ecc, argp, t0_days,
-        single_precision=angular_profile is None and models.MONTE_CARLO_PRECISION == "float32")
+        single_precision=angular_profile is None and _jax_runtime.MONTE_CARLO_PRECISION == "float32")
     flux = _disc_flux(separation, radius_ratio, u_coeffs, front, angular_profile=angular_profile)
     # A finite separation implies finite sin/cos(f) and sky coordinates here:
     # the separation is built from them, so this retains the former checks.
@@ -249,16 +251,16 @@ def _planet_radius_tail_quantile(quantile):
     positive = one_minus > 0.0
     radius = jnp.where(
         positive,
-        priors._R_G21_MAX - priors._R_TAIL_SCALE * jnp.log(jnp.where(positive, one_minus, 1.0)),
+        radius_prior._R_G21_MAX - radius_prior._R_TAIL_SCALE * jnp.log(jnp.where(positive, one_minus, 1.0)),
         priors._R_MAX,
     )
-    radius = jnp.clip(radius, priors._R_G21_MAX, priors._R_MAX)
+    radius = jnp.clip(radius, radius_prior._R_G21_MAX, priors._R_MAX)
     for _ in range(5):
-        weight = jnp.exp(-(radius - priors._R_G21_MAX) / priors._R_TAIL_SCALE)
-        b = jnp.sqrt(radius / priors._R_TAIL_SCALE)
-        cdf = (priors._TAIL_ERFCX_START - weight * erfcx(b)) / priors._TAIL_ERFCX_SPAN
-        density = weight / (priors._TAIL_SQRT_PI_W * jnp.sqrt(radius) * priors._TAIL_ERFCX_SPAN)
-        radius = jnp.clip(radius - (cdf - quantile) / density, priors._R_G21_MAX, priors._R_MAX)
+        weight = jnp.exp(-(radius - radius_prior._R_G21_MAX) / radius_prior._R_TAIL_SCALE)
+        b = jnp.sqrt(radius / radius_prior._R_TAIL_SCALE)
+        cdf = (radius_prior._TAIL_ERFCX_START - weight * erfcx(b)) / radius_prior._TAIL_ERFCX_SPAN
+        density = weight / (radius_prior._TAIL_SQRT_PI_W * jnp.sqrt(radius) * radius_prior._TAIL_ERFCX_SPAN)
+        radius = jnp.clip(radius - (cdf - quantile) / density, radius_prior._R_G21_MAX, priors._R_MAX)
     return radius
 
 
@@ -266,18 +268,18 @@ def _planet_radius_quantile(quantile, high_mass, flat):
     """Retained radius inverse CDF with a scalar or per-draw host branch."""
     jnp = models.jnp
     if flat:
-        return quantile * (priors._R_MAX - priors._R_MIN) + priors._R_MIN
+        return quantile * (priors._R_MAX - radius_prior._R_MIN) + radius_prior._R_MIN
     values = []
     for p1, p2, p3, a1, a2, i1, i2, i3, tail, norm in (
-        (priors._P1_HI, priors._P2_HI, priors._P3_HI, priors._A1, priors._A2,
-         priors._I1, priors._I2, priors._I3, priors._I3_TAIL, priors._NORM1),
-        (priors._P1_LO, priors._P2_LO, priors._P3_LO, priors._A3, priors._A4,
-         priors._I4, priors._I5, priors._I6, priors._I6_TAIL, priors._NORM2),
+        (radius_prior._P1_HI, radius_prior._P2_HI, radius_prior._P3_HI, radius_prior._A1, radius_prior._A2,
+         radius_prior._I1, radius_prior._I2, radius_prior._I3, radius_prior._I3_TAIL, radius_prior._NORM1),
+        (radius_prior._P1_LO, radius_prior._P2_LO, radius_prior._P3_LO, radius_prior._A3, radius_prior._A4,
+         radius_prior._I4, radius_prior._I5, radius_prior._I6, radius_prior._I6_TAIL, radius_prior._NORM2),
     ):
-        first = (quantile / norm * (p1 + 1) + priors._R_MIN ** (p1 + 1)) ** (1.0 / (p1 + 1))
-        second = ((quantile / norm - i1) * (p2 + 1) / a1 + priors._R_BREAK1 ** (p2 + 1)) ** (1.0 / (p2 + 1))
+        first = (quantile / norm * (p1 + 1) + radius_prior._R_MIN ** (p1 + 1)) ** (1.0 / (p1 + 1))
+        second = ((quantile / norm - i1) * (p2 + 1) / a1 + radius_prior._R_BREAK1 ** (p2 + 1)) ** (1.0 / (p2 + 1))
         third = ((quantile / norm - i1 - i2) * (p3 + 1) / (a1 * a2)
-                 + priors._R_BREAK2 ** (p3 + 1)) ** (1.0 / (p3 + 1))
+                 + radius_prior._R_BREAK2 ** (p3 + 1)) ** (1.0 / (p3 + 1))
         tail_break = norm * (i1 + i2 + i3)
         tail_q = jnp.clip((quantile / norm - i1 - i2 - i3) / tail, 0.0, 1.0)
         tail_radius = _planet_radius_tail_quantile(tail_q)
@@ -309,7 +311,7 @@ class FixedHostPlanetUnitIntegrand:
         jax = models.jax
         if not jax.config.jax_enable_x64:
             raise RuntimeError("the native TP integrand requires JAX float64")
-        for name in ("period_days", "host_mass", "host_radius", "a_rs", "exptime_days"):
+        for name in ("period_days", "host_mass", "host_radius", "a_rs"):
             value = getattr(reference, name)
             if (isinstance(value, (bool, np.bool_))
                     or not isinstance(value, (int, float, np.integer, np.floating))
@@ -318,7 +320,7 @@ class FixedHostPlanetUnitIntegrand:
         self.device = device
         self.time, self.weights, self.flux, self.sigma, self.u_coeffs = _photometry_on_device(reference, device)
         self.observation_time = np.asarray(reference.time, dtype=np.float64)
-        self.exptime_days = float(reference.exptime_days)
+        self.exptime_days = reference.exptime_days
         self.nsamples = int(reference.nsamples)
         weights_host = np.asarray(self.weights, dtype=np.float64)
         if weights_host.ndim == 1:
@@ -337,7 +339,7 @@ class FixedHostPlanetUnitIntegrand:
         self.host_radius = float(reference.host_radius)
         self.a_rs = float(reference.a_rs)
         self.flat_radius_prior = bool(reference.use_flat_priors)
-        self.high_mass_radius_prior = reference.host_mass > priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
+        self.high_mass_radius_prior = reference.host_mass > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
         self.companion_fluxratio = 0.0
         self.companion_is_host = False
         self.photon_light = None

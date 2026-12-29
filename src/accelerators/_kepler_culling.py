@@ -52,7 +52,7 @@ from threading import Lock
 import numpy as np
 
 from trex.accelerators._jax_batch import BatchEvaluator, _required_bytes, contiguous_range, pad_to_block
-from trex.accelerators._jax_runtime import jax, jnp
+from trex.runtime._jax_runtime import jax, jnp
 from trex.foundation.constants import Rearth, Rsun
 
 _TWO_PI = 2.0 * math.pi

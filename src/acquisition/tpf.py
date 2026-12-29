@@ -14,11 +14,11 @@ from astropy.io.fits.verify import VerifyError
 from astropy.time import Time
 
 from .identity import exact_identifier
-from .storage import write_bytes, write_json
+from trex.runtime.storage import write_bytes, write_json
 from trex.photometry.time_axis import rebase_bjd_tdb
 from trex.runtime.logging import host_logger
 
-from .transport import AcquisitionError, mast_error_reason, write_mast_attempts
+from trex.runtime.transport import AcquisitionError, mast_error_reason, write_mast_attempts
 
 MAST_INVOKE_URI = "https://mast.stsci.edu/api/v0/invoke"
 MAST_DOWNLOAD_URI = "https://mast.stsci.edu/api/v0.1/Download/file?uri="
@@ -132,8 +132,6 @@ def load_tpf(path, tic_id, sector):
             if not np.any(np.isfinite(time)):
                 raise ValueError("TPF has no finite observation times")
             mask = np.asarray(aperture.data)
-            # Imported here: aperture -> gaia_sources -> tpf would be circular at module level.
-            from .aperture import ApertureSceneError, pipeline_aperture_mask
             try:
                 pipeline_aperture_mask(mask, flux.shape[1:])
             except ApertureSceneError as exc:
@@ -437,3 +435,15 @@ def acquire_tpf_products(tic_id, sectors, output_dir, transport):
     except AcquisitionError as exc:
         publish("unavailable", error=exc)
         raise
+
+
+class ApertureSceneError(RuntimeError):
+    """Required aperture-scene evidence is absent, invalid, or inapplicable."""
+
+
+def pipeline_aperture_mask(aperture, shape):
+    """Select SPOC pipeline-aperture bit 1 and require a nonempty matching image."""
+    mask = (np.asarray(aperture) & 2) != 0
+    if mask.shape != shape or not np.any(mask):
+        raise ApertureSceneError("TPF has no declared SPOC pipeline aperture mask")
+    return mask

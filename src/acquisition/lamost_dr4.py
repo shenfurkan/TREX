@@ -11,8 +11,8 @@ from astropy.coordinates import SkyCoord
 
 from .gaia_sources import GAIA_DR3_REFERENCE_EPOCH_JYEAR, gaia_position_at_epoch
 from .identity import gaia_identifier
-from .storage import write_bytes, write_json
-from .transport import AcquisitionError, catalog_attempt
+from trex.runtime.storage import write_bytes, write_json
+from trex.runtime.transport import AcquisitionError, catalog_attempt
 from .vizier import CDS_HOST, VIZIER_MIRRORS
 from .votable import parse_votable_bytes
 

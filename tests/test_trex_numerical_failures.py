@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from trex.evidence import nested_evidence as nested
-from trex.evidence import nested_integrands
+from trex.evidence import nested_integrands, transiting_planet_integrand
 from trex.foundation.errors import NumericalLikelihoodError
 
 
@@ -21,12 +21,12 @@ def test_scalar_nested_distinguishes_model_failure_from_excluded_geometry(monkey
     if kind == 'tp':
         integrand = nested._TransitingPlanetIntegrand(period_days=5.0, use_flat_priors=False, **common)
         point = np.array([2.0, 0.0, 90.0, 90.0])
-        name = 'lnL_TP'
+        module, name = transiting_planet_integrand, 'lnL_TP'
     else:
         integrand = nested._EclipsingPairIntegrand(effective_period=5.0, **common)
         point = np.array([0.5, 0.0, 90.0, 90.0])
-        name = 'lnL_EB'
-    monkeypatch.setattr(nested_integrands, name, lambda *_a, **_k: value)
+        module, name = nested_integrands, 'lnL_EB'
+    monkeypatch.setattr(module, name, lambda *_a, **_k: value)
     with pytest.raises(NumericalLikelihoodError, match='non-finite value on supported geometry'):
         integrand.log_likelihood(point)
     point[-1] = 0.0

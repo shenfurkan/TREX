@@ -28,6 +28,7 @@ import pytest
 
 from trex.accelerators import _jax_models as models
 from trex.evidence import nested_evidence
+from trex.evidence import nested_routes
 from trex.evidence._blackjax_types import NativeIntegrationError
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS, blackjax_call_ceiling
 from tests.trex.evidence.test_trex_blackjax_calibration import GaussianIntegrand, _assess, _GAUSSIAN_TRUTH, _summary
@@ -56,7 +57,7 @@ def _assess_production_route(*, first_seed, live_points, call_ceiling, experimen
             max_likelihood_calls=call_ceiling, random_seed=seed, n_jobs=1)
         try:
             with models.jax.default_device(device):
-                result = nested_evidence._run_native_nested_sampler(integrand, controls, 4)
+                result = nested_routes._run_native_nested_sampler(integrand, controls, 4)
         except NativeIntegrationError as error:
             if output is not None:
                 partial = error.result

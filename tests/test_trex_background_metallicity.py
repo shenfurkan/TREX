@@ -1,6 +1,7 @@
 """D22: retain unrelated-star [M/H], never substitute the target's iron abundance."""
 
 import csv
+import sys
 from importlib.resources import files
 
 import numpy as np
@@ -156,8 +157,8 @@ def test_scalar_background_integrand_uses_grid_not_target_metallicity(kind):
     reference.target_feh = None
     assert reference.log_likelihood(params) == actual
     from unittest.mock import patch
-    with patch.object(ne, "_host_grid_coefficients", independent_grid):
+    with patch.object(sys.modules[cls.__module__], "_host_grid_coefficients", independent_grid):
         expected = reference.log_likelihood(params)
     assert np.isfinite(actual)
     assert actual == pytest.approx(expected, rel=0, abs=1e-12)
-    assert all(np.all(z == -1) for z in seen)
+    assert seen and all(np.all(z == -1) for z in seen)

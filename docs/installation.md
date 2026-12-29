@@ -2,7 +2,7 @@
 
 TREX supports Python 3.12 through 3.14. Choose the default NVIDIA installation
 or the no-CUDA installation below. Check the installed version with
-`python -m pip show trex`. These pages describe 1.0.5; for another version use
+`python -m pip show trex`. These pages describe 1.0.6.dev0; for another version use
 the matching tag's documentation and requirements. Before using `trex.toi`
 results from 1.0.4 or earlier, check the [aperture correction](inputs.md#flux-and-its-uncertainty).
 

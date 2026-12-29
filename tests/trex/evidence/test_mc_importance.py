@@ -16,7 +16,9 @@ from trex.populations import mass_ratio_priors
 from trex.evidence import mc_importance as stage
 from trex.evidence import nested_controls as controls
 from trex.evidence import nested_evidence as nested
+from trex.evidence import nested_routes
 from trex.evidence import nested_importance as importance
+from trex.evidence import importance_proposal
 from trex.populations import priors
 from trex.evidence.mc_occultors import _distinct_rows, draw_eb_occultor, draw_planet_occultor
 from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
@@ -148,9 +150,10 @@ def refine_mc_stage(monkeypatch, tmp_path):
     monkeypatch.setattr(controls, "_IMPORTANCE_DRAWS", draws)
     monkeypatch.setattr(controls, "_IMPORTANCE_CENTRES", 32)
     monkeypatch.setattr(importance, "_IMPORTANCE_CENTRES", 32)
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", 32)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_DRAWS", 256)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_ROUNDS", 1)
-    monkeypatch.setattr(nested, "_run_importance_sampler", partial(importance._run_importance_sampler, n_draws=draws))
+    monkeypatch.setattr(nested_routes, "_run_importance_sampler", partial(importance._run_importance_sampler, n_draws=draws))
 
     def refine(lnz, ess, dimensions, *, sigma, period_days):
         scene = synthetic_trex_tp_integrand_case()
@@ -538,9 +541,9 @@ def test_ess_one_pilot_spreads_and_passes_reach_a_narrow_mode(monkeypatch):
     assert passes[-1]["exponent"] == 1.0 and len(passes) <= controls._IMPORTANCE_ADAPTATION_ROUNDS
     assert np.average(samples, axis=0, weights=adapted) == pytest.approx(mode, abs=3*width)
     # Fresh draws from the frozen proposal recover the unit integral: adaptation shaped, it did not bias.
-    mixture = importance._kernel_mixture(samples, adapted, rng, regularize=True)
-    draws, inside = importance._mixture_draws(mixture, rng, 200_000, 2)
-    log_w = log_likelihood(draws[inside]) - importance._mixture_log_density(mixture, draws[inside])
+    mixture = importance_proposal._kernel_mixture(samples, adapted, rng, regularize=True)
+    draws, inside = importance_proposal._mixture_draws(mixture, rng, 200_000, 2)
+    log_w = log_likelihood(draws[inside]) - importance_proposal._mixture_log_density(mixture, draws[inside])
     assert np.exp(log_w).sum()/200_000 == pytest.approx(1.0, abs=0.02)
 
 

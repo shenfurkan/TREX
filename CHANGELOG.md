@@ -4,6 +4,29 @@ Format follows Keep a Changelog. Versions follow Semantic Versioning.
 Dates are release dates; the scenario framework and methods follow the cited
 literature and the pages under `docs/`.
 
+## [Unreleased]
+
+### Added
+
+- A folded light curve can hold sectors with different exposure times. `exptime_days` accepts one value per point when
+  `bin_integration_days` is per point too, and each point is averaged over its own exposure on every route, processor
+  and graphics card. One exposure for the whole curve gives the same numbers as before.
+- `trex.toi` says when Gaia's RUWE of the star is above 1.4, a sign of a possible unseen companion (`target-ruwe`).
+  The probabilities do not use it.
+
+### Fixed
+
+- A calculation stopped with `host aperture flux fraction must be finite and within (0, 1]` when a nearby star lay
+  outside the photometric aperture in one of the sectors. That star now predicts a flat curve in the points of that
+  sector, and the calculation continues.
+
+### Changed
+
+- Internal modules were split by subject and no longer import each other in a circle; the calculations are unchanged.
+  Every import path in `docs/api.md` still works. Private modules moved, for example the JAX set-up to
+  `trex.runtime._jax_runtime` and the joint integrands from `trex.accelerators` to `trex.evidence`.
+- `run_observation_vetting` is imported from `trex.app.observation_vetting`; `trex.app.engine` no longer repeats it.
+
 ## [1.0.5] - 2026-12-28
 
 ### Fixed

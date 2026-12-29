@@ -56,7 +56,7 @@ import numpy as np
 from scipy.special import logsumexp
 
 from trex.evidence.marginal_likelihoods import compute_fpp_nfpp
-from trex.evidence.mc_target import _SCENARIO_NAMES, scenario_period_log_priors
+from trex.evidence.scenario_table import _SCENARIO_NAMES, scenario_period_log_priors
 from trex.foundation._numerics import _normalize_probabilities
 from trex.models.flux_calibration import validate_flux_uncertainty
 from trex.populations.period_priors import PERIOD_PRIOR_HALF_WIDTH_DAYS

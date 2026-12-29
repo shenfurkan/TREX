@@ -13,8 +13,8 @@ from astropy.time import Time
 
 from .gaia_release import gaia_table
 from .identity import gaia_identifier
-from .storage import write_bytes, write_json
-from .transport import AcquisitionError, AcquisitionTransport, catalog_attempt
+from trex.runtime.storage import write_bytes, write_json
+from trex.runtime.transport import AcquisitionError, AcquisitionTransport, catalog_attempt
 from .votable import parse_votable_bytes
 from . import vizier
 from .tpf import BTJD_REFERENCE_BJD

@@ -19,10 +19,10 @@ def native_importance_session(*, accelerated, leased):
     if not leased:
         yield 0
         return
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices
     from trex.runtime.accelerator_pool import accelerator_execution_scope
 
-    with accelerator_execution_scope(models._usable_jax_devices()) as devices:
+    with accelerator_execution_scope(_jax_devices._usable_jax_devices()) as devices:
         if not devices:
             raise RuntimeError("no accelerator is available for MC-pilot importance")
         with ThreadPoolExecutor(max_workers=len(devices)) as executor:
@@ -35,7 +35,7 @@ def native_importance_session(*, accelerated, leased):
 
 def native_importance_evaluator(*, accelerated):
     """Build one evaluator and retain each admitted device's pilot for this run."""
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_dispatch, _jax_models as models
 
     pilots = {}
 
@@ -48,17 +48,17 @@ def native_importance_evaluator(*, accelerated):
         try:
             if not len(evaluator.points):
                 return np.empty(0, dtype=float)
-            with accelerator_execution_scope(models._usable_jax_devices()) as devices:
+            with accelerator_execution_scope(_jax_devices._usable_jax_devices()) as devices:
                 if not devices:
                     raise RuntimeError("no accelerator is available for MC-pilot importance")
                 unmeasured = [device for device in devices if device not in pilots]
                 if unmeasured:
-                    count = min(len(evaluator.points), models.DEVICE_PILOT_DRAWS, evaluator.block)
+                    count = min(len(evaluator.points), _jax_devices.DEVICE_PILOT_DRAWS, evaluator.block)
                     cpu = models.jax.devices("cpu")[0]
-                    reference, cpu_seconds, count = models._timed_pilot(evaluator, cpu, count)
+                    reference, cpu_seconds, count = _jax_dispatch._timed_pilot(evaluator, cpu, count)
                     for device in unmeasured:
-                        values, seconds, used = models._timed_pilot(evaluator, device, count)
-                        parity = models._pilot_parity(reference[:used], values)
+                        values, seconds, used = _jax_dispatch._timed_pilot(evaluator, device, count)
+                        parity = _jax_dispatch._pilot_parity(reference[:used], values)
                         pilots[device] = {"device": str(device), "draws": int(used),
                                           "cpu_seconds": cpu_seconds, "accelerator_seconds": seconds,
                                           "parity": parity}
@@ -67,7 +67,7 @@ def native_importance_evaluator(*, accelerated):
                 admitted = tuple(device for device in devices if pilots[device]["parity"]["passed"])
                 if not admitted:
                     raise RuntimeError("no accelerator reproduced the processor values for MC-pilot importance")
-                result = models._run_jax_chunks(
+                result = _jax_dispatch._run_jax_chunks(
                     len(evaluator.points), len(evaluator.reference.time), evaluator.reference.nsamples,
                     evaluator, 1, chunk_plan={device: len(evaluator.points) for device in admitted},
                     _allocated_devices=admitted, _executor=_ESTIMATION_EXECUTOR.get(),

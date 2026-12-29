@@ -35,7 +35,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from trex.evidence.mc_target import (
+from trex.evidence.scenario_table import (
     _SCENARIO_NAMES,
     N_NEIGHBOR_SCENARIOS,
     N_TARGET_SCENARIOS,

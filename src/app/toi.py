@@ -30,71 +30,58 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
-import shutil
 import sys
 import time
 import urllib.parse
 import urllib.request
-import warnings
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
 
 import numpy as np
-from scipy.optimize import least_squares
 
 from trex import __version__
-from trex.acquisition.transport import DEFAULT_USER_AGENT, sleep_before_retry
+from trex.acquisition.field import FIELD_CONTEXT_FILE
+from trex.runtime.transport import DEFAULT_USER_AGENT, sleep_before_retry
 from trex.app.contrast_lookup import public_contrast_curve
-from trex.app.scene import measured_contrast_curve
+from trex.acquisition.contrast_curve import measured_contrast_curve
 from trex.app.target import target
 from trex.evidence.diagnostics import TrexDiagnostic
 from trex.foundation.errors import TrexEvidenceUnavailableError
-from trex.foundation.physical_constants import PARTS_PER_MILLION
 from trex.models.noise import calibrate_trex_noise
-from trex.photometry.binning import weighted_phase_bins
 from trex.runtime.logging import host_logger
 from trex.runtime.memory import configure_host_allocator, release_host_memory
+from trex.app.toi_products import CANDIDATE, REQUEST_ATTEMPTS, _folder, _label, _needs_tpfs, spoc_products
+from trex.app.toi_folding import (
+    BTJD_OFFSET_DAYS,
+    HOST_DEPTH_SIGMA,
+    HOURS_PER_DAY,
+    MINIMUM_TREND_WINDOW_DAYS,
+    TREND_WINDOW_DURATIONS,
+    _event_depth_ppm,
+    _event_depths_ppm,
+    _flattened,
+    _folded,
+    _outside_transits,
+    _placed_sectors,
+    _positive,
+    _runnable_ephemeris,
+    _timing_uncertainty_days,
+    _unplaced_message,
+)
+from trex.app.toi_results import _publish_result, _refuse_symlink_result
 
 TOI_TABLE_URL = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
 TOI_COLUMNS = ("toi", "tid", "tfopwg_disp", "pl_orbper", "pl_orbpererr1", "pl_tranmid", "pl_tranmiderr1",
                "pl_trandurh", "pl_trandurherr1", "pl_trandep", "pl_trandeperr1")
-# TESS BTJD = BJD_TDB - 2457000 (TESS Science Data Products Description, Sec. 5.1).
-BTJD_OFFSET_DAYS = 2457000.0
-CANDIDATE = "candidate"
-SPOC_EXPOSURE_SECONDS = 120
 PRODUCTION_DRAWS = 1_000_000
 CPU_PRODUCTION_WARNING = (
     "on the CPU, 1,000,000 draws per scenario take hours; run on a machine with an NVIDIA GPU "
     "(`pip install trex`), or use --prepare here and compute on a GPU later."
 )
-HOURS_PER_DAY = 24.0
-# Waits of 2, 4, 8, 16 and 32 s: the archive refuses requests for a minute or so at a time.
-REQUEST_ATTEMPTS = 6
-# NUMERICAL_POLICY: Savitzky-Golay trend window (lightkurve ``flatten``). At least
-# 3 T14 so a masked transit is at most a third of the window and its trend comes
-# from both sides; at least one day so red noise on the transit timescale stays in
-# the data for the beta calibration rather than being filtered out with the trend.
-TREND_WINDOW_DURATIONS = 3.0
-MINIMUM_TREND_WINDOW_DAYS = 1.0
-# REPORTING_POLICY: a catalogue ephemeris whose 1-sigma mid-transit uncertainty at
-# the farthest folded transit exceeds a tenth of T14 (about a planet's ingress)
-# smears the folded ingress and egress that separate eclipsing binaries from planets.
-# The same limit applies to the drift between two sectors: a constant offset only
-# moves the folded event, a drift folds several displaced events into one.
-TIMING_WARNING_DURATION_FRACTION = 0.1
-# The detection threshold of transit surveys (Jenkins, Caldwell & Borucki 2002, ApJ 564, 495, doi:10.1086/324143).
-TRANSIT_DETECTION_SIGMA = 7.1
-# A sector's own transit time is sought only within 0.3 T14 of a known ephemeris: a handful of independent trials,
-# not the 1e11 that threshold is set for. At 5 sigma chance gives fewer than one false time in a million.
-SECTOR_TIMING_SIGMA = 5.0
-# NUMERICAL_POLICY: out-of-transit phase-bin width in units of T14.
-BASELINE_BIN_DURATION_FRACTION = 0.25
 # The listed TOIs that gave no result and why; absent when every one was run.
 NOT_RUN_FILE = "not_run.json"
-# How far below the measured depth, in its own errors, a star may fall and still host the event.
-HOST_DEPTH_SIGMA = 3.0
+# Above this Gaia RUWE the single-star astrometric solution fits poorly (Lindegren 2018, GAIA-C3-TN-LU-LL-124-01).
+RUWE_SINGLE_STAR_LIMIT = 1.4
 
 
 def toi_rows(tic_id):
@@ -149,615 +136,15 @@ def _signal_row(tic_id, signal):
     return row
 
 
-def _label(row):
-    return CANDIDATE if row["toi"] == CANDIDATE else f"TOI {row['toi']}"
-
-
-def _folder(row):
-    return _label(row).replace(" ", "-")
-
-
-def _positive(row, column):
-    value = row.get(column)
-    return (float(value) if isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value > 0 else None)
-
-
 def _cpu_only():
     """True when JAX device selection leaves no usable accelerator for production draws."""
     try:
-        from trex.accelerators._jax_models import _usable_jax_devices
+        from trex.accelerators._jax_devices import _usable_jax_devices
 
         devices = _usable_jax_devices()
     except Exception:  # noqa: BLE001 - an unavailable device probe still means CPU execution
         return True
     return not any(getattr(device, "platform", "cpu") not in ("cpu", "interpreter") for device in devices)
-
-
-def _complete_fits(path):
-    """Whether a cached FITS product can be read through its science table."""
-    try:
-        from astropy.io import fits
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            with fits.open(path, memmap=False) as hdul:
-                if len(hdul) < 2 or hdul[1].data is None or len(hdul[1].data) == 0:
-                    return False
-                names = hdul[1].columns.names
-                if "TIME" in names:
-                    times = np.asarray(hdul[1].data["TIME"], dtype=float)
-                    if times.size == 0 or not np.any(np.isfinite(times)):
-                        return False
-                return True
-    except Exception:  # noqa: BLE001 - any parse failure means an incomplete cached file
-        return False
-
-
-def _cached_product_path(download_dir, collection, observation, name):
-    return Path(download_dir) / "mastDownload" / str(collection) / str(observation) / str(name)
-
-
-def _quarantine_incomplete(path):
-    """Move an incomplete cached download aside so the archive client fetches it again."""
-    destination = path.with_name(path.name + ".incomplete")
-    counter = 1
-    while destination.exists():
-        destination = path.with_name(f"{path.name}.incomplete{counter}")
-        counter += 1
-    try:
-        path.replace(destination)
-    except OSError as error:
-        raise RuntimeError(
-            f"cached MAST file {path} is incomplete or corrupt and could not be moved aside: {error}; "
-            "remove it manually and rerun"
-        ) from error
-    print(
-        f"warning: cached MAST file {path} was incomplete or corrupt; "
-        f"moved it to {destination} and downloading it again",
-        file=sys.stderr, flush=True,
-    )
-
-
-def _ask_mast(request):
-    """The answer of one MAST request, asked again while the archive refuses or does not reply."""
-    from astroquery.exceptions import RemoteServiceError, TimeoutError as QueryTimeoutError
-
-    for attempt in range(1, REQUEST_ATTEMPTS):
-        try:
-            return request()
-        except (OSError, RemoteServiceError, QueryTimeoutError) as error:
-            print(f"MAST did not answer ({type(error).__name__}); asking again, attempt {attempt + 1} of "
-                  f"{REQUEST_ATTEMPTS}", file=sys.stderr, flush=True)
-            sleep_before_retry(2.0 ** attempt)
-    return request()
-
-
-def _spoc_search(tic_id):
-    import lightkurve
-
-    try:
-        search = _ask_mast(lambda: lightkurve.search_lightcurve(
-            f"TIC {tic_id}", mission="TESS", author="SPOC", exptime=SPOC_EXPOSURE_SECONDS))
-    except Exception as error:  # noqa: BLE001 - external archive query
-        raise RuntimeError(
-            f"the MAST SPOC 2-minute light-curve query for TIC {tic_id} failed: {error}; "
-            "check network access and rerun"
-        ) from error
-    if len(search) == 0:
-        raise LookupError(
-            f"TIC {tic_id} has no SPOC 2-minute light curve at MAST; "
-            "check the TIC number or choose a star with SPOC 2-minute data"
-        )
-    return search
-
-
-def _light_curves(search, download_dir):
-    table = search.table
-    required = {"productFilename", "obs_collection", "obs_id"}
-    if not required.issubset(set(table.colnames)):
-        raise ValueError(
-            "MAST SPOC search result lacks the product identity columns; "
-            "retry the query or report incomplete archive metadata"
-        )
-    for name, collection, observation in zip(
-            table["productFilename"], table["obs_collection"], table["obs_id"]):
-        cached = _cached_product_path(download_dir, collection, observation, name)
-        if cached.is_file() and not _complete_fits(cached):
-            _quarantine_incomplete(cached)
-    try:
-        downloaded = _ask_mast(lambda: search.download_all(flux_column="pdcsap_flux", download_dir=str(download_dir)))
-    except Exception as error:  # noqa: BLE001 - external archive download and file read
-        raise RuntimeError(
-            f"downloading the SPOC 2-minute light curves from MAST failed: {error}; "
-            "check network access and rerun"
-        ) from error
-    if downloaded is None:
-        raise RuntimeError(
-            "MAST returned no SPOC 2-minute light curves; retry the query or report missing archive products"
-        )
-    return _curves_by_sector(downloaded)
-
-
-def _aperture_total(curve, sector):
-    """Normalized PDCSAP flux put back into the light of the whole aperture.
-
-    PDCSAP already has the other stars' constant light, a share ``1 - CROWDSAP``, subtracted (NASA TESS GI,
-    "Understanding Crowding", section 5; Stumpe et al. 2012, Sec. X). The engine removes that light itself,
-    for each possible host with the scene's own shares, so leaving it out here would remove it twice.
-    """
-    share = curve.meta.get("CROWDSAP")
-    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0.0 < share <= 1.0:
-        raise ValueError(f"the SPOC light curve of sector {sector} has no valid CROWDSAP; its flux cannot be "
-                         "put into the frame of the whole aperture")
-    framed = curve.copy()
-    framed.flux = share * curve.flux + (1.0 - share)
-    framed.flux_err = share * curve.flux_err
-    return framed
-
-
-def _curves_by_sector(downloaded):
-    curves = {}
-    for curve in downloaded:
-        sector = int(curve.meta["SECTOR"])
-        if sector in curves:
-            raise ValueError(
-                f"sector {sector} has more than one SPOC 2-minute light curve; "
-                "inspect the MAST search results for duplicate products"
-            )
-        curves[sector] = _aperture_total(curve.remove_nans().normalize(), sector)
-    if not curves:
-        raise RuntimeError(
-            "MAST returned no SPOC 2-minute light curves; retry the query or report missing archive products"
-        )
-    return curves
-
-
-def _tpf_paths(search, download_dir):
-    """Download the SPOC TPFs paired with the light-curve rows from the same search."""
-    table = search.table
-    required = {"productFilename", "dataURI", "obs_collection", "obs_id", "sequence_number"}
-    if not required.issubset(set(table.colnames)):
-        raise ValueError(
-            "MAST SPOC search result lacks the product identity columns; "
-            "retry the query or report incomplete archive metadata"
-        )
-    names, uris, collections, observations = [], [], [], []
-    for name, uri, collection, observation in zip(
-            table["productFilename"], table["dataURI"], table["obs_collection"], table["obs_id"]):
-        name, uri = str(name), str(uri)
-        if not name.lower().endswith("_lc.fits") or not uri.endswith(name):
-            raise ValueError(
-                f"MAST SPOC light-curve product {name!r} has no paired TPF identity; "
-                "retry the MAST query or report incomplete archive metadata"
-            )
-        tpf_name = name[:-len("_lc.fits")] + "_tp.fits"
-        names.append(tpf_name)
-        uris.append(uri[:-len(name)] + tpf_name)
-        collections.append(str(collection))
-        observations.append(str(observation))
-    from astropy.table import Table
-    from astroquery.mast import Observations
-
-    products = Table({
-        "obs_collection": collections,
-        "obs_id": observations,
-        "productFilename": names,
-        "dataURI": uris,
-    })
-    paths = {}
-    for index in range(len(products)):
-        row = products[index:index + 1]
-        name = names[index]
-        path = _cached_product_path(download_dir, collections[index], observations[index], name)
-        if path.is_file() and not _complete_fits(path):
-            _quarantine_incomplete(path)
-        if not path.is_file():
-            try:
-                responses = _ask_mast(lambda row=row: Observations.download_products(
-                    row, mrp_only=False, download_dir=str(download_dir)))
-            except Exception as error:  # noqa: BLE001 - external archive download
-                raise RuntimeError(
-                    f"MAST TPF download of {name} failed: {error}; check network access and rerun"
-                ) from error
-            if len(responses) == 0 or responses[0]["Status"] != "COMPLETE":
-                message = responses[0]["Message"] if len(responses) else "no response"
-                raise RuntimeError(
-                    f"MAST TPF download of {name} failed: {message}; check network access and rerun"
-                )
-            path = Path(responses[0]["Local Path"])
-            if not path.is_file():
-                raise RuntimeError(
-                    f"MAST TPF download of {name} left no local file; rerun the download"
-                )
-            if not _complete_fits(path):
-                _quarantine_incomplete(path)
-                raise RuntimeError(
-                    f"MAST TPF download of {name} left an incomplete file; rerun to download it again"
-                )
-        raw_sector = table["sequence_number"][index]
-        if isinstance(raw_sector, (bool, np.bool_)) or not isinstance(raw_sector, (int, np.integer)):
-            raise ValueError(
-                f"MAST SPOC product {name!r} has an invalid sector; "
-                "retry the query or report incomplete archive metadata"
-            )
-        sector = int(raw_sector)
-        if sector <= 0 or sector in paths:
-            raise ValueError(
-                f"MAST SPOC TPF sector {sector} is invalid or duplicated; "
-                "retry the query or report incomplete archive metadata"
-            )
-        paths[sector] = path
-    return paths
-
-
-def spoc_light_curves(tic_id, download_dir):
-    """Every sector's SPOC 2-minute PDCSAP light curve, as relative flux of the whole aperture, keyed by sector."""
-    return _light_curves(_spoc_search(tic_id), download_dir)
-
-
-def spoc_products(tic_id, download_dir, *, download_tpfs=True):
-    """SPOC light curves and their paired TPF files from one MAST observation query.
-
-    A finished download leaves ``spoc_products.json`` beside its files; a rerun
-    reads those files and does not query MAST again.
-    """
-    retained = Path(download_dir) / "spoc_products.json"
-    products = _retained_products(retained, tic_id, download_tpfs)
-    if products is not None:
-        return products
-    search = _spoc_search(tic_id)
-    curves = _light_curves(search, download_dir)
-    tpfs = _tpf_paths(search, download_dir) if download_tpfs else {}
-    relative = {kind: {str(sector): str(Path(path).resolve().relative_to(Path(download_dir).resolve()))
-                       for sector, path in paths.items()}
-                for kind, paths in (("light_curves", {s: c.meta["FILENAME"] for s, c in curves.items()}),
-                                    ("target_pixel_files", tpfs))}
-    retained.write_text(json.dumps({"tic_id": int(tic_id), **relative}, indent=1) + "\n", encoding="utf-8")
-    return curves, tpfs
-
-
-def _retained_products(record, tic_id, download_tpfs):
-    """A finished download's curves and TPF paths, or None when any file must be fetched."""
-    try:
-        products = json.loads(record.read_text(encoding="utf-8"))
-        if products["tic_id"] != int(tic_id):
-            return None
-        curves, tpfs = ({int(sector): record.parent / path for sector, path in products[kind].items()}
-                        for kind in ("light_curves", "target_pixel_files"))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return None
-    if not download_tpfs:
-        tpfs = {}
-    elif set(tpfs) != set(curves):
-        return None
-    if not curves or not all(path.is_file() and _complete_fits(path) for path in [*curves.values(), *tpfs.values()]):
-        return None
-    import lightkurve
-
-    return _curves_by_sector(lightkurve.read(str(path), flux_column="pdcsap_flux")
-                             for path in curves.values()), tpfs
-
-
-def _needs_tpfs(rows, output):
-    for row in rows:
-        request_path = output / _folder(row) / "scene" / "scene_request.json"
-        if not request_path.is_file():
-            return True
-        try:
-            retained = json.loads(request_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return True
-        if not isinstance(retained, dict) or not isinstance(retained.get("aperture_inputs"), list):
-            continue
-        try:
-            retained_paths = [Path(item["path"]) for item in retained["aperture_inputs"]]
-        except (KeyError, TypeError, ValueError):
-            return True
-        if any(not path.is_file() or not _complete_fits(path) for path in retained_paths):
-            return True
-    return False
-
-
-def _flattened(curves, rows, period, epoch, duration):
-    """Native photometry with each sector's slow trend divided out around masked events.
-
-    The masked windows are every TOI's transits and this TOI's half-phase window
-    (the circular secondary that ``calibrate_trex_noise`` also excludes), so the
-    trend under them is interpolated, not fitted to the eclipse.
-    """
-    parts, cadence_days = [], {}
-    for sector, curve in sorted(curves.items()):
-        cadence = float(curve.meta["TIMEDEL"])
-        time = np.asarray(curve.time.value, dtype=float)
-        half_phase = (time - epoch) % period - 0.5 * period
-        masked = ~_outside_transits(time, rows, cadence) | (np.abs(half_phase) <= 0.5 * (duration + cadence))
-        window = max(TREND_WINDOW_DURATIONS * duration, MINIMUM_TREND_WINDOW_DAYS)
-        flat = curve.flatten(window_length=int(np.ceil(window / cadence)) | 1, mask=masked)
-        cadence_days[sector] = cadence
-        parts.append((np.asarray(flat.time.value, dtype=float), np.asarray(flat.flux.value, dtype=float),
-                      np.asarray(flat.flux_err.value, dtype=float), np.full(len(flat), sector)))
-    time, flux, sigma, sectors = (np.concatenate(column) for column in zip(*parts))
-    return time, flux, sigma, sectors, cadence_days
-
-
-def _ephemeris(row):
-    epoch = _positive(row, "pl_tranmid")
-    duration = _positive(row, "pl_trandurh")
-    if epoch is None or duration is None:
-        raise ValueError(
-            f"{_label(row)} has no published epoch or duration in the NASA Exoplanet Archive TOI table; "
-            "choose a TOI with a published ephemeris or supply one"
-        )
-    return _positive(row, "pl_orbper"), epoch - BTJD_OFFSET_DAYS, duration / HOURS_PER_DAY
-
-
-def _runnable_ephemeris(row):
-    """Ephemeris and depth required before downloading or folding a TOI."""
-    period, epoch, duration = _ephemeris(row)
-    if period is None:
-        raise ValueError(
-            f"{_label(row)} has no published period in the NASA Exoplanet Archive TOI table; "
-            "choose a TOI with a published period or supply one"
-        )
-    depth = _positive(row, "pl_trandep")
-    if depth is None:
-        raise ValueError(
-            f"{_label(row)} has no published depth in the NASA Exoplanet Archive TOI table; "
-            "choose a TOI with a published depth or supply one"
-        )
-    return period, epoch, duration, depth
-
-
-def _outside_transits(time, rows, cadence_days):
-    """Cadences outside every listed TOI's transits, padded by half a cadence."""
-    keep = np.ones(time.size, dtype=bool)
-    for row in rows:
-        period, epoch, duration = _ephemeris(row)
-        offset = time - epoch if period is None else (time - epoch + 0.5 * period) % period - 0.5 * period
-        keep &= np.abs(offset) > 0.5 * (duration + cadence_days)
-    return keep
-
-
-def _placed_sectors(row, rows, curves):
-    """The TOI with an ephemeris that fits the light curve, the sectors it places, and those it cannot.
-
-    A catalogue ephemeris that places every transit to ``TIMING_WARNING_DURATION_FRACTION`` of T14, or has no
-    errors, places every sector. Otherwise a slightly wrong period moves the event by a good part of its duration
-    after hundreds of orbits, so it is looked for sector by sector, best placed first, and each one found narrows
-    the period and epoch (a linear Gaussian update of the catalogue values) for the next. A sector stays out
-    when its event is neither placed nor found. ``_aligned`` then removes what is left, a common offset or a drift between the sectors.
-    """
-    period, epoch, duration = _runnable_ephemeris(row)[:3]
-    timing = {sector: _timing_uncertainty_days(row, np.asarray(curve.time.value, dtype=float), period, epoch)
-              for sector, curve in curves.items()}
-    limit = TIMING_WARNING_DURATION_FRACTION * duration
-    if not timing or None in timing.values() or max(timing.values()) <= limit:
-        refined, shifts, alignment = _aligned(row, row, rows, curves, {}) if curves else (row, {}, {})
-        return refined, dict(curves), {}, shifts, alignment
-    time_btjd, flux, sigma, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
-    free = _outside_transits(time_btjd, [other for other in rows if other is not row], max(cadence_days.values()))
-    correction = np.zeros(2)  # epoch and period [d]
-    covariance = np.diag([_positive(row, "pl_tranmiderr1") ** 2, _positive(row, "pl_orbpererr1") ** 2])
-    kept, dropped, shifts = {}, {}, {}
-    for sector in sorted(timing, key=timing.get):
-        used = free & (sectors == sector)
-        if not used.any():
-            dropped[int(sector)] = timing[sector]
-            continue
-        orbits = np.array([1.0, np.round((np.median(time_btjd[used]) - epoch) / period)])
-        predicted, spread = float(orbits @ correction), math.sqrt(orbits @ covariance @ orbits)
-        found = None
-        if 3.0 * spread < 0.5 * period:
-            found = _event_shift_days(time_btjd[used], flux[used], sigma[used], period, epoch, duration, predicted, spread)
-        if found is None and spread > limit:
-            dropped[int(sector)] = spread
-            continue
-        kept[sector] = curves[sector]
-        if found is not None:
-            shift, error = found
-            gain = covariance @ orbits / spread ** 2
-            correction = correction + gain * (shift - predicted)
-            covariance = covariance - np.outer(gain, gain) * (spread ** 2 - error ** 2)
-            shifts[int(sector)] = shift
-    refined = {**row, "pl_tranmid": row["pl_tranmid"] + float(correction[0]), "pl_orbper": period + float(correction[1])}
-    alignment = {}
-    if kept:
-        refined, shifts, alignment = _aligned(row, refined, rows, kept, shifts)
-    return refined, kept, dropped, shifts, alignment
-
-
-def _timing_uncertainty_days(row, time, period, epoch):
-    """1-sigma catalogue mid-transit uncertainty at the observed transit farthest from the epoch."""
-    period_error, epoch_error = _positive(row, "pl_orbpererr1"), _positive(row, "pl_tranmiderr1")
-    if period_error is None or epoch_error is None:
-        return None
-    cycles = float(np.max(np.abs(np.round((time - epoch) / period))))
-    return math.hypot(epoch_error, cycles * period_error)
-
-
-def _unplaced_message(row, unplaced):
-    worst = min(unplaced.values()) * HOURS_PER_DAY
-    return (f"{_label(row)} has no usable sector: the catalogue ephemeris places its transits only to "
-            f"{worst:.1f} h or worse in sectors {sorted(unplaced)}, and the light curve does not show the "
-            f"{_positive(row, 'pl_trandurh'):.1f} h transit there; use a refined period and epoch")
-
-
-def _folded(time, flux, sigma, sectors, period, epoch, duration, exposure):
-    """Inverse-variance phase bins over two periods: cadence-wide in transit, a quarter of T14 outside.
-
-    A secondary eclipse can fall anywhere outside the transit, so those bins stay
-    narrower than its edges; at T14 width a binary evidence errs by about 0.6 nats.
-
-    Folding at 2P keeps odd and even transits apart, so a binary with twice the
-    period must match their depths and spacing instead of a stacked average.
-    Returns times, fluxes, errors, the box widths that stand for the exposures of
-    each bin, and the inverse variance each sector gave to each bin.
-    """
-    phase = (time - epoch + 0.5 * period) % (2.0 * period) - 0.5 * period
-    norm = np.median(flux)
-    transit_bins = max(2, int(np.ceil(duration / exposure)))
-    baseline_bins = max(1, int(np.ceil((0.5 * period - 0.5 * duration) / (BASELINE_BIN_DURATION_FRACTION * duration))))
-    orbit = np.concatenate((
-        np.linspace(-0.5 * period, -0.5 * duration, baseline_bins + 1)[:-1],
-        np.linspace(-0.5 * duration, 0.5 * duration, transit_bins + 1),
-        np.linspace(0.5 * duration, 0.5 * period, baseline_bins + 1)[1:-1],
-    ))
-    edges = np.concatenate((orbit, orbit + period, [1.5 * period]))
-    binned = weighted_phase_bins(phase, flux / norm, sigma / norm, edges)
-    order = np.argsort(binned["time_days"])
-    kept = binned["bin_indices"][order]
-    shares = {int(sector): np.histogram(phase[sectors == sector], bins=edges,
-                                        weights=sigma[sectors == sector] ** -2.0)[0][kept]
-              for sector in np.unique(sectors)}
-    return (binned["time_days"][order], binned["flux"][order], binned["flux_err"][order],
-            binned["response_days"][order], shares)
-
-
-def _event_depth_ppm(time_days, flux, sigma, period, duration):
-    """Depth of the folded event's centre below its surroundings, and its 1-sigma error [ppm]."""
-    offset = np.abs((time_days + 0.5 * period) % period - 0.5 * period)
-    beside = (offset > 0.6 * duration) & (offset <= 3.0 * duration)
-    if offset.min() > 0.5 * duration or not beside.any():
-        raise ValueError("the light curve has no data " + ("beside" if offset.min() <= 0.5 * duration else "during")
-                         + " the transit, so its depth cannot be measured")
-
-    def level(selected):
-        weights = sigma[selected] ** -2.0
-        return float(np.sum(weights * flux[selected]) / np.sum(weights)), float(np.sum(weights)) ** -0.5
-
-    centre, centre_error = level(offset <= max(0.2 * duration, float(offset.min())))
-    around, around_error = level(beside)
-    return (PARTS_PER_MILLION * (1.0 - centre / around),
-            PARTS_PER_MILLION * math.hypot(centre_error, around_error * centre / around) / around)
-
-
-def _event_shift_days(time_days, flux, sigma, period, epoch, duration, predicted, spread):
-    """The event's offset from the ephemeris and its error [d], or ``None`` when the light curve does not show it.
-
-    The offset has the normal density ``predicted`` +- ``spread``; the data enter as the likelihood of a box of
-    the listed duration. The event counts as seen when the box is a ``TRANSIT_DETECTION_SIGMA`` detection and
-    its offset is known to ``TIMING_WARNING_DURATION_FRACTION`` of T14.
-    """
-    step = duration / 50.0
-    shifts = predicted + step * np.arange(-math.ceil(3.0 * spread / step), math.ceil(3.0 * spread / step) + 1)
-    offset = (time_days - epoch - predicted + 0.5 * period) % period - 0.5 * period + predicted
-    near = np.abs(offset - predicted) <= 3.0 * spread + 2.0 * duration
-    offset, flux, weights = offset[near], flux[near], sigma[near] ** -2.0
-    detection = np.zeros(shifts.size)
-    for index, shift in enumerate(shifts):
-        inside = np.abs(offset - shift) <= 0.5 * duration
-        beside = ~inside & (np.abs(offset - shift) <= 1.5 * duration)
-        inner, outer = float(weights[inside].sum()), float(weights[beside].sum())
-        if inner and outer:
-            depth = (float(np.sum((weights * flux)[beside])) / outer - float(np.sum((weights * flux)[inside])) / inner)
-            detection[index] = max(depth, 0.0) / math.sqrt(1.0 / inner + 1.0 / outer)
-    score = 0.5 * detection ** 2 - 0.5 * ((shifts - predicted) / spread) ** 2
-    density = np.exp(score - score.max())
-    density /= density.sum()
-    mean = float(density @ shifts)
-    error = max(math.sqrt(float(density @ (shifts - mean) ** 2)), step)
-    if detection[int(np.argmax(score))] < TRANSIT_DETECTION_SIGMA or error > TIMING_WARNING_DURATION_FRACTION * duration:
-        return None
-    return mean, error
-
-
-def _trapezoid_shift_days(offset, flux, sigma, duration):
-    """Offset of the event from zero and its error [d] by a trapezoid on a parabola, or ``None`` when it is not timed."""
-    near = np.abs(offset) <= 1.5 * duration
-    phase, root = offset[near] / duration, 1.0 / sigma[near]
-    if phase.size < 10:
-        return None
-
-    def solve(shape):
-        centre, width, ingress = shape
-        dip = np.clip((0.5 * width - np.abs(phase - centre)) / ingress, 0.0, 1.0)
-        design = np.column_stack((np.ones(phase.size), phase, phase ** 2, dip)) * root[:, None]
-        coefficients = np.linalg.lstsq(design, root * flux[near], rcond=None)[0]
-        return design, coefficients, root * flux[near] - design @ coefficients
-
-    fit = least_squares(lambda shape: solve(shape)[2], (0.0, 1.0, 0.15), bounds=((-0.3, 0.5, 0.02), (0.3, 1.5, 0.75)),
-                        x_scale=(0.05, 0.1, 0.1))
-    design, coefficients, _ = solve(fit.x)
-    curvature, normal = fit.jac.T @ fit.jac, design.T @ design
-    if (not fit.success or fit.active_mask[0] or np.linalg.matrix_rank(curvature) < 3
-            or np.linalg.matrix_rank(normal) < 4):
-        return None
-    scatter = max(1.0, math.sqrt(2.0 * fit.cost / (phase.size - 7)))
-    if -coefficients[3] < SECTOR_TIMING_SIGMA * scatter * math.sqrt(np.linalg.inv(normal)[3, 3]):
-        return None
-    error = duration * scatter * math.sqrt(np.linalg.inv(curvature)[0, 0])
-    return (duration * float(fit.x[0]), error) if error <= TIMING_WARNING_DURATION_FRACTION * duration else None
-
-
-def _aligned(listed, row, rows, curves, shifts):
-    """``row`` and ``shifts`` moved to the transit times the sectors themselves show, when these differ from ``row``.
-
-    The box search places an event to minutes, and a catalogue ephemeris can be wrong by more than its error. The
-    models hold mid-transit at the fold's zero, so a common offset skews the fitted shape, and a drift between sectors
-    smears the ingress into one that no circular orbit has. A common offset moves the epoch; a drift is replaced by
-    the straight line through the sector times, only when that line keeps every sector placed. When the sectors still
-    lie off that line, each measured sector offset is returned so the sector can be folded at its own mid-transit time.
-    """
-    period, epoch, duration = _runnable_ephemeris(row)[:3]
-    rows = [row if other is listed else other for other in rows]
-    time_btjd, flux, sigma, sectors, cadence_days = _flattened(curves, rows, period, epoch, duration)
-    free = _outside_transits(time_btjd, [other for other in rows if other is not row], max(cadence_days.values()))
-    orbits, timed = {}, {}
-    for sector in curves:
-        used = free & (sectors == sector)
-        if used.any():
-            orbits[sector] = float(np.round((np.median(time_btjd[used]) - epoch) / period))
-            offset = (time_btjd[used] - epoch + 0.5 * period) % period - 0.5 * period
-            found = _trapezoid_shift_days(offset, flux[used], sigma[used], duration)
-            if found is not None:
-                timed[sector] = found
-    if not timed:
-        return row, shifts, {}
-    orbit = np.array([orbits[sector] for sector in timed])
-    offset, error = np.array(list(timed.values())).T
-    common = float(np.average(offset, weights=error ** -2.0))
-    alignment = {}
-    if np.max(np.abs(offset - common) / error) > 3.0 and np.unique(orbit).size > 1:
-        line, covariance = np.polyfit(orbit, offset, 1, w=1.0 / error, cov="unscaled")
-        placed = np.column_stack((list(orbits.values()), np.ones(len(orbits))))
-        if np.sqrt(np.einsum("ij,jk,ik->i", placed, covariance, placed)).max() > TIMING_WARNING_DURATION_FRACTION * duration:
-            return row, shifts, {}
-        scatter = offset - np.polyval(line, orbit)
-        if np.max(np.abs(scatter) / error) > 5.0:
-            print(f"warning: {_label(row)}: the sector transit times lie up to {np.max(np.abs(scatter)) * 1440.0:.0f} min off any "
-                  "constant period; each sector is folded on its own measured mid-transit time", file=sys.stderr, flush=True)
-            alignment = {int(sector): float(value) for sector, value in zip(timed, scatter)}
-    elif abs(common) > 3.0 / math.sqrt(np.sum(error ** -2.0)):
-        line = (0.0, common)
-    else:
-        return row, shifts, {}
-    listed_period, listed_epoch = _runnable_ephemeris(listed)[:2]
-    measured = {int(sector): float(epoch - listed_epoch + orbits[sector] * (period - listed_period) + timed[sector][0])
-                for sector in timed}
-    return ({**row, "pl_tranmid": row["pl_tranmid"] + float(line[1]), "pl_orbper": period + float(line[0])},
-            {**shifts, **measured}, alignment)
-
-
-def _event_depths_ppm(row, catalogue, measured, error):
-    """The event's depth, its error, and the shallowest depth that decides which stars can host it [ppm].
-
-    A listed depth can come from other photometry and be wrong by a large factor, so the light curve's own
-    depth is used once it is a detection. A star whose light falls just short of that depth can still fit
-    the noisy light curve, so a possible host is judged by the depth ``HOST_DEPTH_SIGMA`` errors shallower.
-    The fourth return says whether the light curve itself detected the transit; False means the listed
-    depth was kept and the result must state that the transit was not detected.
-    """
-    if not 0.5 < measured / catalogue < 2.0:
-        print(f"warning: {_label(row)}: the listed depth is {catalogue:.0f} ppm, this light curve shows "
-              f"{measured:.0f} +- {error:.0f} ppm; the shallower one decides which stars can cause the event",
-              file=sys.stderr, flush=True)
-    detected = measured >= HOST_DEPTH_SIGMA * error
-    if not detected and measured + HOST_DEPTH_SIGMA * error < 0.5 * catalogue:
-        raise ValueError(f"the light curve shows no transit at the listed period and epoch: {measured:.0f} +- "
-                         f"{error:.0f} ppm where {catalogue:.0f} ppm is listed; a wrong period or epoch does this")
-    depth, depth_error = (measured, error) if detected else (catalogue, _positive(row, "pl_trandeperr1"))
-    return depth, depth_error, min(catalogue, max(measured - HOST_DEPTH_SIGMA * error, 1.0)), detected
 
 
 def _add_transit_not_detected_diagnostic(diagnostics, measured, error, catalogue, catalogue_error=None):
@@ -774,13 +161,26 @@ def _add_transit_not_detected_diagnostic(diagnostics, measured, error, catalogue
                      "ephemeris, aperture and dilution")
     else:
         statement = f"the light curve is too noisy to show whether the listed transit is there: {depths}"
-    diagnostic = TrexDiagnostic(
-        name="transit-not-detected",
-        status="warn",
-        message=f"{statement}; the listed depth is used for scenario screening",
-        value=float(measured),
-        threshold=float(catalogue),
-    )
+    return _insert_warning(diagnostics, "transit-not-detected",
+                           f"{statement}; the listed depth is used for scenario screening", measured, catalogue)
+
+
+def _add_ruwe_diagnostic(diagnostics, scene_directory):
+    """Say when Gaia's astrometry of the target hints at a companion; the probabilities do not use it."""
+    context = json.loads((scene_directory / "field" / FIELD_CONTEXT_FILE).read_text(encoding="utf-8"))
+    ruwe = (context["target"] or {}).get("ruwe")
+    if ruwe is None or not ruwe > RUWE_SINGLE_STAR_LIMIT:
+        return None
+    return _insert_warning(
+        diagnostics, "target-ruwe",
+        f"Gaia's RUWE of this star is {ruwe:.2f}, above {RUWE_SINGLE_STAR_LIMIT}: it may have an unseen companion. "
+        "FPP and NFPP do not use this; high-resolution imaging and radial velocities can test it",
+        ruwe, RUWE_SINGLE_STAR_LIMIT)
+
+
+def _insert_warning(diagnostics, name, message, value, threshold):
+    diagnostic = TrexDiagnostic(name=name, status="warn", message=message, value=float(value),
+                                threshold=float(threshold))
     diagnostics.insert(
         next((index for index, item in enumerate(diagnostics) if item.name == "overall"), len(diagnostics)),
         diagnostic,
@@ -792,87 +192,6 @@ def _log_step(step, started):
     seconds = time.monotonic() - started
     host_logger(__name__).info("trex.toi step %s took %.1f s", step, seconds,
                                extra={"event": "trex.toi.step", "phase": step, "wall_seconds": seconds})
-
-
-def _remove_result_path(path):
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(path)
-
-
-def _discard_result_path(path):
-    try:
-        _remove_result_path(path)
-    except OSError:
-        pass
-
-
-def _refuse_symlink_result(result):
-    if result.is_symlink():
-        raise FileExistsError(f"output path must not be a symlink: {result}; move it aside and rerun")
-
-
-def _publish_result(star, directory):
-    """Write a fresh result beside any retained one, then replace it after success.
-
-    A failed run never replaces a retained success: its record goes to ``result-failed``.
-    """
-    result = Path(directory) / "result"
-    _refuse_symlink_result(result)
-    if star.failure_record is not None and (result / "summary.json").exists():
-        print(f"warning: this run failed; the earlier result in {result} is kept and the failure is recorded in "
-              f"{result}-failed", file=sys.stderr, flush=True)
-        result = result.with_name("result-failed")
-        _refuse_symlink_result(result)
-    temporary = Path(directory) / f".result-new-{uuid4().hex}"
-    try:
-        star.write_outputs(temporary)
-    except BaseException:
-        _discard_result_path(temporary)
-        raise
-    if result.is_symlink():
-        _discard_result_path(temporary)
-        _refuse_symlink_result(result)
-    if not result.exists():
-        try:
-            temporary.rename(result)
-        except BaseException:
-            _discard_result_path(temporary)
-            raise
-        return
-    backup = Path(directory) / f".result-old-{uuid4().hex}"
-    try:
-        result.rename(backup)
-    except OSError as error:
-        _discard_result_path(temporary)
-        raise RuntimeError(
-            f"could not move the previous result aside at {result}; the previous result was left in place: {error}; "
-            "check directory permissions and free space and rerun"
-        ) from error
-    try:
-        temporary.rename(result)
-    except BaseException as error:
-        try:
-            backup.rename(result)
-        except OSError as restore_error:
-            raise RuntimeError(
-                f"could not place the new result at {result} and could not restore the previous result "
-                f"from {backup}: {restore_error}; restore the previous result from the backup path manually"
-            ) from error
-        _discard_result_path(temporary)
-        raise RuntimeError(
-            f"could not place the new result at {result}; the previous result was restored: {error}; "
-            "check directory permissions and free space and rerun"
-        ) from error
-    try:
-        _remove_result_path(backup)
-    except OSError as error:
-        print(
-            f"warning: new result written to {result}, but the previous result could not be removed from "
-            f"{backup}: {error}; remove that backup manually",
-            file=sys.stderr, flush=True,
-        )
 
 
 def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, prepare_only=False,
@@ -1002,9 +321,11 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
         # Per version: a checkpoint resumes only under the code that wrote it, so an upgrade starts its own.
         star.calc_probs(folded_time, folded_flux, folded_sigma, period, exptime=exposure, N=draws,
                         escalation_checkpoint_directory=str(directory / f"escalation-{__version__}"))
-        if not detected and star.trex_result is not None:
-            _add_transit_not_detected_diagnostic(
-                star.trex_result.diagnostics, shown_depth, shown_error, framed["pl_trandep"], depth_sigma)
+        if star.trex_result is not None:
+            _add_ruwe_diagnostic(star.trex_result.diagnostics, scene_directory)
+            if not detected:
+                _add_transit_not_detected_diagnostic(
+                    star.trex_result.diagnostics, shown_depth, shown_error, framed["pl_trandep"], depth_sigma)
     except TrexEvidenceUnavailableError:
         # An unconverged evidence is a deferral with its diagnosis in failure.json,
         # not a probability; only a recorded numerical failure stops the run.
@@ -1220,7 +541,7 @@ def main(arguments=None):
                 print(f"{label}: without the pixel evidence (not calibrated), estimated "
                       f"FPP={pixels['fpp_without_pixels']:.3g} NFPP={pixels['nfpp_without_pixels']:.3g}", flush=True)
             for item in star.trex_result.diagnostics:
-                if item.name in {"unsampled-support", "winning-explanation-fit", "transit-not-detected"} and item.status == "warn":
+                if item.name in {"unsampled-support", "winning-explanation-fit", "transit-not-detected", "target-ruwe"} and item.status == "warn":
                     print(f"{label}: {item.message}", flush=True)
     if not options.prepare and (options.directory / NOT_RUN_FILE).is_file():
         not_run = json.loads((options.directory / NOT_RUN_FILE).read_text(encoding="utf-8"))

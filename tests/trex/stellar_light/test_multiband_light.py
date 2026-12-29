@@ -282,7 +282,7 @@ def test_limb_darkening_routes_tess_exactly_and_refuses_other_bands():
 def test_cool_and_evolved_hosts_keep_their_own_published_atmosphere_domains():
     from dataclasses import replace
     from trex.foundation.constants import G, Msun, Rsun
-    from trex.stellar_light.host_limb_darkening import CLARET_SOURCE_ID, PHOENIX_SOURCE_ID
+    from trex.stellar_light.limb_darkening_grid import CLARET_SOURCE_ID, PHOENIX_SOURCE_ID
 
     cool_spectra = [_spectrum(teff=3200.0, logg=logg, mh=0.0)
                     for logg in (4.0, 4.5, 5.0)]

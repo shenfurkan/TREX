@@ -89,7 +89,7 @@ def test_packaged_plato_fcam_channels_read_their_own_semicolon_table():
 
 
 def test_roman2024_trilegal_columns_are_the_packaged_wfi_bands():
-    from trex.acquisition.trilegal import TRILEGAL_ROMAN_COLUMNS
+    from trex.acquisition.trilegal_form import TRILEGAL_ROMAN_COLUMNS
 
     lines = _data_lines(_raw(_ROMAN, "Roman_effarea_v8_SCA07_20240301.ecsv"))
     header = [cell.strip() for cell in lines[0].split(",")]

@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from trex.foundation.physical_constants import SECONDS_PER_DAY
-from trex.app.scene import TargetScene
+from trex.acquisition.target_scene import TargetScene
 from trex.app.target import target
 
 DEMONSTRATION_DRAWS = 4096

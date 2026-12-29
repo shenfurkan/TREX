@@ -22,7 +22,7 @@ explicit validity flag; -inf marks structural zero support only.
 Only the exactly specified cases are admitted: a fixed scenario host (the
 target or a resolved neighbor) with one explicit physical StellarLight per
 band, or one of the unresolved population slots through the sibling module
-:mod:`trex.accelerators._jax_joint_population_integrand` (bound-companion
+:mod:`trex.evidence._jax_joint_population_integrand` (bound-companion
 ``P*``/``S*`` and background-star ``D*``/``B*`` families). Every other joint
 configuration — a characterized host distribution above all — returns no
 callback and keeps the scalar ``JointLikelihood`` path, so a scenario the
@@ -54,6 +54,7 @@ from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.models.flux_calibration import binary_flux_weights
 from trex.models.orbital_mechanics import transit_cosine_limit
 from trex.populations import priors
+from trex.populations import radius_prior
 from trex.stellar_light.native import NativeStellarLight
 
 if models.HAS_JAX_TREX:
@@ -225,7 +226,7 @@ class JointPlanetUnitIntegrand(FixedHostPlanetUnitIntegrand):
         self.host_teff = _positive(reference.host_teff, "host_teff")
         self.host_metallicity = _finite(reference.target_feh, "target_feh")
         self.flat_radius_prior = bool(reference.use_flat_priors)
-        self.high_mass_radius_prior = self.host_mass > priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
+        self.high_mass_radius_prior = self.host_mass > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
         # Fixed-host joint scenarios carry no unresolved dilutor; the scalar
         # ``simulate_TP`` receives the same zero fraction and host flag.
         self.companion_fluxratio = 0.0
@@ -427,94 +428,3 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
             lambda _unused: jax.lax.cond(jnp.all((point >= 0.0) & (point < 1.0)), on_cube, lambda _unused: zero, None),
             lambda _unused: failure, None,
         )
-
-
-class _JointCallback:
-    """Picklable boundary from the scalar integrand to its device joint twin."""
-
-    def __init__(self, reference, factory):
-        self.reference = reference
-        self.factory = factory
-
-    def __call__(self, *, device):
-        return self.factory(self.reference, device=device)
-
-
-def joint_planet_callback(reference):
-    """Device factory for a supported joint TP scenario, or ``None``.
-
-    The fixed-host family uses the twin in this module; the unresolved
-    population slots (diluting ``PTP``/``DTP``, hosted ``STP``/``BTP``) use
-    the population twin. Characterized-host configurations keep the scalar
-    joint integrand, so the caller neither reuses a single-band callback nor
-    fabricates a band flux.
-    """
-    joint = getattr(reference, "joint_observations", None)
-    if joint is None:
-        raise ValueError("joint callback requested for a scenario without joint observations")
-    if not models.HAS_JAX_TREX or not models.jax.config.jax_enable_x64:
-        return None
-    population = reference.population
-    if population is None and not getattr(reference, "hosted", False):
-        return _JointCallback(reference, JointPlanetUnitIntegrand)
-    from functools import partial
-
-    from trex.evidence.nested_population import (
-        _BackgroundStarPopulation,
-        _BoundCompanionPopulation,
-    )
-
-    if isinstance(population, _BoundCompanionPopulation):
-        from trex.accelerators._jax_joint_population_integrand import (
-            JointBoundPopulationUnitIntegrand,
-        )
-
-        return _JointCallback(reference, partial(JointBoundPopulationUnitIntegrand, planet=True))
-    if isinstance(population, _BackgroundStarPopulation):
-        from trex.accelerators._jax_joint_population_integrand import (
-            JointBackgroundPopulationUnitIntegrand,
-        )
-
-        return _JointCallback(
-            reference, partial(JointBackgroundPopulationUnitIntegrand, planet=True))
-    return None
-
-
-def joint_eclipsing_pair_callback(reference):
-    """Device factory for a supported joint EB scenario, or ``None``.
-
-    The same routing rule as :func:`joint_planet_callback`: the fixed-host
-    family uses the twin in this module, the unresolved population slots
-    (diluting ``PEB``/``PEBx2P``/``DEB``/``DEBx2P``, hosted
-    ``SEB``/``SEBx2P``/``BEB``/``BEBx2P``) use the population twin, and
-    characterized hosts keep the scalar joint integrand.
-    """
-    joint = getattr(reference, "joint_observations", None)
-    if joint is None:
-        raise ValueError("joint callback requested for a scenario without joint observations")
-    if not models.HAS_JAX_TREX or not models.jax.config.jax_enable_x64:
-        return None
-    population = reference.population
-    if population is None and not getattr(reference, "hosted", False):
-        return _JointCallback(reference, JointEclipsingPairUnitIntegrand)
-    from functools import partial
-
-    from trex.evidence.nested_population import (
-        _BackgroundStarPopulation,
-        _BoundCompanionPopulation,
-    )
-
-    if isinstance(population, _BoundCompanionPopulation):
-        from trex.accelerators._jax_joint_population_integrand import (
-            JointBoundPopulationUnitIntegrand,
-        )
-
-        return _JointCallback(reference, partial(JointBoundPopulationUnitIntegrand, planet=False))
-    if isinstance(population, _BackgroundStarPopulation):
-        from trex.accelerators._jax_joint_population_integrand import (
-            JointBackgroundPopulationUnitIntegrand,
-        )
-
-        return _JointCallback(
-            reference, partial(JointBackgroundPopulationUnitIntegrand, planet=False))
-    return None

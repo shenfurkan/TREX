@@ -13,6 +13,7 @@ import warnings
 import pytest
 
 from trex.runtime import logging as trex_logging
+from trex.runtime import logging_format, logging_vocabulary
 
 
 _barrier = None
@@ -339,7 +340,7 @@ def test_cli_keeps_safe_reason_and_actual_failure_record_write_note(tmp_path, mo
     ("unrecognized private detail token=sample-secret", "details omitted"),
 ])
 def test_failure_record_notes_keep_safe_reason_without_private_detail(detail, expected):
-    safe = trex_logging._failure_record_note("TREX failure record not written: " + detail)
+    safe = logging_format._failure_record_note("TREX failure record not written: " + detail)
     assert safe == "TREX failure record not written: " + expected
     assert "sample-secret" not in safe and "/private/" not in safe
 
@@ -458,7 +459,7 @@ def test_warning_hook_setup_failure_is_visible_without_aborting(monkeypatch, cap
 
 
 def test_engine_fields_and_chained_traceback_survive_without_payloads(tmp_path):
-    from trex.app.doctor import record_engine_execution
+    from trex.app.diagnosis import record_engine_execution
 
     def operation(*, n_draws, nsamples, n_jobs, random_seed, escalation_state_in, escalation_state_out):
         try:
@@ -508,7 +509,7 @@ def test_engine_fields_and_chained_traceback_survive_without_payloads(tmp_path):
 
 
 def test_structured_fields_never_copy_unreviewed_text():
-    for field in sorted(trex_logging._METRIC_FIELDS):
+    for field in sorted(logging_vocabulary._METRIC_FIELDS):
         for payload in ("value 12.34", "unreviewedcontext"):
             record = logging.makeLogRecord(
                 {"name": "trex", "msg": "probe", "event": "trex.engine.phase", field: payload})

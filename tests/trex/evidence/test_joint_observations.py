@@ -7,6 +7,7 @@ import pytest
 from scipy.stats import norm
 
 from trex.evidence import nested_evidence as ne
+from trex.evidence import nested_routes
 from trex.evidence.evidence_escalation import run_nested_escalation
 from trex.evidence.joint_observations import ScenarioObservations
 from trex.evidence.marginal_likelihoods import N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS
@@ -69,7 +70,7 @@ def test_nested_uses_the_joint_normalized_density_and_preserves_geometric_prior(
                               period_days=3., inc_deg=89., a_cm=a_cm, ecc=.1, argp_deg=70., **physical)
     geometric = 1-ne._transit_band_low(ratio, .1, 70., a_rs)
     assert integrand.log_likelihood(values) == pytest.approx(expected + np.log(geometric), abs=1e-10)
-    assert not ne._refinement_native_capable(integrand)
+    assert not nested_routes._refinement_native_capable(integrand)
 
 
 def test_tess_zero_share_does_not_exclude_a_ground_host(tmp_path):

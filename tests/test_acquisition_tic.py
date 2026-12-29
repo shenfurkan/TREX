@@ -7,9 +7,9 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from trex.acquisition import transport as network
+from trex.runtime import transport as network
 from trex.acquisition.tic import fetch_tic_by_gaia, fetch_tic_by_gaia_batch, fetch_tic_cone, fetch_tic_target, tic_neighbor_entry
-from trex.acquisition.transport import AcquisitionError
+from trex.runtime.transport import AcquisitionError
 
 
 def test_tic_unique_usable_row_and_ambiguous_rows():

@@ -26,12 +26,12 @@ def _inputs():
 
 
 def test_observation_arrays_are_uploaded_once_not_for_every_chunk(monkeypatch):
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX:
         pytest.skip("JAX/jaxoplanet unavailable")
     inputs = _inputs()
-    monkeypatch.setenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
+    monkeypatch.setenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
     transfers = {"time": 0, "flux_obs": 0}
     original = models.jnp.asarray
 
@@ -56,25 +56,27 @@ def _accelerator_chosen(monkeypatch, models):
     when the per-kernel pilot chooses an accelerator. The pilot's own choice
     is covered by tests/trex/accelerators/test_device_pilot.py; it is not asserted here.
     """
-    monkeypatch.setattr(models, "_device_pilot", lambda evaluate, devices, *args: (
+    from trex.accelerators import _jax_dispatch
+
+    monkeypatch.setattr(_jax_dispatch, "_device_pilot", lambda evaluate, devices, *args: (
         tuple(device for device in devices if device.platform not in ("cpu", "interpreter")), 0))
 
 
 def test_gpu_working_set_is_not_limited_by_unrelated_host_model_grid_memory(monkeypatch):
     import trex.runtime.hardware as hardware
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX or not any(
         device.platform not in ("cpu", "interpreter")
-        for device in models.JAX_USABLE_DEVICES
+        for device in _jax_devices.JAX_USABLE_DEVICES
     ):
         pytest.skip("requires an actual accelerator for compiler memory analysis")
     _accelerator_chosen(monkeypatch, models)
     inputs = _inputs()
-    monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
+    monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
     # Only the external OS memory counter is substituted. Host arrays already
     # exist; GPU temporaries belong to VRAM, not this host-grid estimate.
-    nominal = inputs["time"].size * np.dtype(float).itemsize * models._JAX_BATCH_MEMORY_OVERHEAD
+    nominal = inputs["time"].size * np.dtype(float).itemsize * _jax_devices._JAX_BATCH_MEMORY_OVERHEAD
     monkeypatch.setattr(hardware, "memory_resource_profile", lambda: {"available_bytes": nominal})
     plan = {}
     actual = models.batch_lnL_TP(**inputs, _chunk_plan=plan)
@@ -84,18 +86,18 @@ def test_gpu_working_set_is_not_limited_by_unrelated_host_model_grid_memory(monk
 
 @pytest.mark.usefixtures("float64_model")  # compared across block shapes to float64 rounding
 def test_batch_reduces_working_set_until_it_fits_instead_of_abandoning_gpu(monkeypatch):
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX:
         pytest.skip("JAX/jaxoplanet unavailable")
     inputs = _inputs()
-    monkeypatch.setenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
+    monkeypatch.setenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
     device = models.jax.devices("cpu")[0]
     with models.jax.default_device(device):
         expected = models.batch_lnL_TP(**inputs)
-    nominal = inputs["time"].size * np.dtype(float).itemsize * models._JAX_BATCH_MEMORY_OVERHEAD
+    nominal = inputs["time"].size * np.dtype(float).itemsize * _jax_devices._JAX_BATCH_MEMORY_OVERHEAD
     # TEST_POLICY: allow just one draw to be uploaded, force repeated halving.
-    monkeypatch.setenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(nominal * 8))
+    monkeypatch.setenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(nominal * 8))
     original = models.jnp.asarray
     attempted = []
 
@@ -133,7 +135,7 @@ def test_kernel_blocks_do_not_depend_on_the_chunk_plan(monkeypatch):
     EB lnL by 1.6e-16 between shapes 1 and 2), so plan invariance must come from
     the kernel calls themselves: identical aligned blocks whatever the budget.
     """
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX:
         pytest.skip("JAX/jaxoplanet unavailable")
@@ -151,9 +153,9 @@ def test_kernel_blocks_do_not_depend_on_the_chunk_plan(monkeypatch):
     observed = []
     for budget in (None, "1"):  # measured headroom (one chunk) and a one-draw budget
         if budget is None:
-            monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
+            monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
         else:
-            monkeypatch.setenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, budget)
+            monkeypatch.setenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, budget)
         calls.clear()
         with models.jax.default_device(models.jax.devices("cpu")[0]):
             values = models.batch_lnL_TP(**inputs)
@@ -170,17 +172,17 @@ def test_the_next_block_is_dispatched_before_the_current_one_is_read(monkeypatch
     exercise compiler memory analysis or adaptive warm-up. Observe only actual
     uploads/readbacks here; retain byte-exact values, block shapes and ordering.
     """
-    from trex.accelerators import _jax_batch, _jax_models as models
+    from trex.accelerators import _jax_batch, _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX:
         pytest.skip("JAX/jaxoplanet unavailable")
     inputs = _inputs()
     _force_blocks(monkeypatch, inputs, 4)
-    monkeypatch.setenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, "1")
+    monkeypatch.setenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, "1")
     device = models.jax.devices("cpu")[0]
     with models.jax.default_device(device):
         expected = models.batch_lnL_TP(**inputs)
-    monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE)
+    monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE)
     monkeypatch.setattr(_jax_batch, "pipeline_capacity", lambda *args, **kwargs: {
         "capacity_blocks": 2, "reason": "explicit test hardware admission"})
     original_upload = models.jnp.asarray
@@ -211,17 +213,17 @@ def test_the_next_block_is_dispatched_before_the_current_one_is_read(monkeypatch
 
 
 def test_auto_gpu_tail_reuses_the_planned_compiled_shape(monkeypatch):
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX or not any(
         device.platform not in ("cpu", "interpreter")
-        for device in models.JAX_USABLE_DEVICES
+        for device in _jax_devices.JAX_USABLE_DEVICES
     ):
         pytest.skip("requires accelerator compiler memory analysis")
     _accelerator_chosen(monkeypatch, models)
     inputs = _inputs()
     _force_blocks(monkeypatch, inputs, 4)
-    monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
+    monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
     original = models.jnp.asarray
     transferred = []
 
@@ -243,21 +245,21 @@ def test_auto_gpu_tail_reuses_the_planned_compiled_shape(monkeypatch):
 def test_auto_batch_reduces_a_compiler_allocation_failure_before_reference_fallback(monkeypatch):
     import trex.runtime.hardware as hardware
     from trex.runtime.accelerator_pool import observe_accelerator_admissions
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX or not any(
         device.platform not in ("cpu", "interpreter")
-        for device in models.JAX_USABLE_DEVICES
+        for device in _jax_devices.JAX_USABLE_DEVICES
     ):
         pytest.skip("requires accelerator compiler memory analysis")
     _accelerator_chosen(monkeypatch, models)
     from jax.stages import Lowered
 
     inputs = _inputs()
-    monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
+    monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
     actual_headroom = hardware.device_memory_available_bytes
     probed = set()
-    nominal = inputs["time"].size * np.dtype(float).itemsize * models._JAX_BATCH_MEMORY_OVERHEAD
+    nominal = inputs["time"].size * np.dtype(float).itemsize * _jax_devices._JAX_BATCH_MEMORY_OVERHEAD
 
     def headroom(device):
         # External counter race: the pilot starts small; newly freed capacity

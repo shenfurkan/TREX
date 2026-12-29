@@ -8,7 +8,7 @@ from types import MappingProxyType
 import numpy as np
 from astropy.time import Time
 
-from trex.models.flux_calibration import validate_flux_uncertainty
+from trex.foundation.flux_uncertainty import validate_flux_uncertainty
 from trex.photometry.baseline import GaussianBaseline
 from trex.photometry.exposure import ExposureResponse
 from trex.photometry.time_axis import TimeAxis, _days, _tdb_reference

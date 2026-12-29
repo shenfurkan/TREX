@@ -10,7 +10,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from trex.accelerators._jax_runtime import MONTE_CARLO_PRECISION
+from trex.runtime._jax_runtime import MONTE_CARLO_PRECISION
 from trex.models.flux_calibration import renorm_flux_to_host
 from trex.runtime.hardware import resolve_n_jobs
 
@@ -105,7 +105,7 @@ def _accelerator_nested_estimator_available() -> bool:
     """Whether an admitted accelerator can host the native nested path."""
     if os.environ.get("JAX_PLATFORMS", "").strip().lower() == "cpu":
         return False
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
 
     if not models.HAS_JAX_TREX:
         return False
@@ -114,7 +114,7 @@ def _accelerator_nested_estimator_available() -> bool:
         return configured.platform not in ("cpu", "interpreter")
     return any(
         device.platform not in ("cpu", "interpreter")
-        for device in models._usable_jax_devices()
+        for device in _jax_devices._usable_jax_devices()
     )
 
 

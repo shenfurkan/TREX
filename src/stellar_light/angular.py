@@ -7,7 +7,7 @@ profile evaluated at averaged mu. Integration commutes with this linear sum.
 
 import numpy as np
 
-from .interpolation import _interpolation_cell
+from trex.stellar_light._grid_cells import _interpolation_cell
 
 TABULATED_MODEL_ID = "phoenix-specint-2011-tess-photon-tabulated-angular-rmethod-v3"
 V3_TABULATED_MODEL_ID = "phoenix-specint-gridv3-tess-photon-tabulated-angular-rmethod-v2"

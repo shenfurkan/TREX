@@ -15,11 +15,11 @@ from zipfile import BadZipFile
 import numpy as np
 
 from trex.evidence.nested_checkpoint import (
-    CheckpointInputMismatch,
     NestedCheckpointPaused,
     load_importance_adaptation,
     save_importance_adaptation,
 )
+from trex.foundation.errors import CheckpointInputMismatch
 from trex.evidence.nested_controls import _IMPORTANCE_CHECKPOINT_SECONDS
 
 BLOCK_FORMAT = "trex-importance-blocks-v1"

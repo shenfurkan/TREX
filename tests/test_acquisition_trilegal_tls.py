@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from trex.acquisition import trilegal_tls
-from trex.acquisition.transport import NetworkPolicy
+from trex.runtime.transport import NetworkPolicy
 from trex.acquisition.trilegal_errors import TrilegalUnavailableError
 
 ISSUER_URL = "https://crt.sectigo.com/ca.der"

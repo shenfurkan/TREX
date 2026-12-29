@@ -20,7 +20,7 @@ import numpy as np
 from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
 from trex.photometry.photometric_relations import flux_ratio_to_delta_mag
 from trex.foundation.errors import NumericalLikelihoodError
-from trex.populations._validation import boolean, real_array
+from trex.foundation._validation import boolean, real_array
 from trex.stellar_light.contrast_bands import canonical_contrast_band_id
 from trex.stellar_light.passband import band_surface_brightness_ratio, tess_surface_brightness_ratio
 

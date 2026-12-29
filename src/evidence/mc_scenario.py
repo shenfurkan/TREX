@@ -15,12 +15,13 @@ from time import perf_counter
 from typing import Any, Dict, Mapping, Optional
 import numpy as np
 from trex.accelerators._jax_models import HAS_JAX_TREX, batch_lnL_EB, batch_lnL_TP
-from trex.foundation._numerics import _log_mean_exp, _log_weight_ess
+from trex.foundation._numerics import _log_mean_exp, _log_weight_ess, exposure_widths
 from trex.foundation.constants import Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
-from trex.models.likelihoods import alias_fold_shift_days, lnL_EB, lnL_TP
+from trex.models.likelihoods import lnL_EB, lnL_TP
+from trex.models.prepared_observations import alias_fold_shift_days
 from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_limit
-from trex.populations.companion_priors import companion_hierarchical_stability_supported
+from trex.populations.companion_orbits import companion_hierarchical_stability_supported
 from trex.populations.priors import sample_ecc, sample_inc, sample_w
 from trex.stellar.stellar_relations import stellar_relations
 from trex.evidence.host_measure import HostMeasure
@@ -109,12 +110,12 @@ def _retry_jax_batch(batch, *args, _prepared=None, **kwargs):
 
 
 def _planned_devices():
-    from trex.accelerators import _jax_models
+    from trex.accelerators import _jax_devices, _jax_models
     from trex.runtime.accelerator_pool import execution_devices
 
     configured = _jax_models.jax.config.jax_default_device
     return ((configured,) if configured is not None and configured.platform in ("cpu", "interpreter")
-            else execution_devices(_jax_models._usable_jax_devices())
+            else execution_devices(_jax_devices._usable_jax_devices())
             or (_jax_models.jax.devices("cpu")[0],))
 
 
@@ -123,9 +124,9 @@ def _real_accelerator_admitted() -> bool:
     if not HAS_JAX_TREX:
         return False
     try:
-        from trex.accelerators import _jax_models
+        from trex.accelerators import _jax_devices, _jax_models
 
-        usable = _jax_models._usable_jax_devices()
+        usable = _jax_devices._usable_jax_devices()
         if not usable:
             return False
         real = tuple(
@@ -175,7 +176,7 @@ def _cached_full_grid_cpu_device(prepared, time, flux, sigma, bin_integration_da
     if prepared is None or not HAS_JAX_TREX:
         return None
     try:
-        from trex.accelerators import _jax_models
+        from trex.accelerators import _jax_devices, _jax_models
 
         shared = getattr(_jax_models, "_shared_observation_inputs", None)
         if shared is None:
@@ -188,7 +189,7 @@ def _cached_full_grid_cpu_device(prepared, time, flux, sigma, bin_integration_da
             kernel = getattr(getattr(prepared, "evaluate", None), "kernel", None)
         work = int(eval_times.size) * max(int(exposure_samples), 1)
         key = (kernel, work, tuple(str(device) for device in _planned_devices()))
-        decision = _jax_models._DEVICE_DECISIONS.get(key)
+        decision = _jax_devices._DEVICE_DECISIONS.get(key)
         return decision[0] if _all_cpu_decision(decision) else None
     except (AttributeError, ImportError, KeyError, TypeError, ValueError):
         return None
@@ -409,7 +410,7 @@ def _scenario_stages(
     audit = audits is not None and log_name in audits
     started = perf_counter()
     if joint_observations is None:
-        exptime_days = _validate_scalar(exptime_days, "exptime_days", positive=True)
+        exptime_days = exposure_widths(exptime_days, bin_integration_days)
     elif exptime_days is not None:
         raise ValueError("joint observations own their exposure responses; exptime_days must be None")
     period_days = _validate_scalar(period_days, "period_days", positive=True)
@@ -461,7 +462,7 @@ def _scenario_stages(
     imaging_constraints = []
     dataset_dilutions = []
     companion_stability_out = None
-    from trex.evidence.mc_importance import pilot_seed
+    from trex.evidence.importance_pilot import pilot_seed
     capture_pilot = pilot_seed.get() is not None and importance_centres_out is not None
     population_variates = [] if capture_pilot else None
     occultor_quantile = [] if capture_pilot else None
@@ -827,7 +828,7 @@ def _scenario_stages(
                 return partial(
                     batch, at_points(time), at_points(flux), at_points(sigma), *occultor_args, eff_period, inc[draws],
                     a_cm[draws] if isinstance(a_cm, np.ndarray) else a_cm,
-                    R_host[draws], host_u1[draws], host_u2[draws], exptime_days,
+                    R_host[draws], host_u1[draws], host_u2[draws], at_points(exptime_days),
                     ecc_arr=ecc[draws], w_arr=w[draws],
                     companion_fluxratio=companion_fluxratio[draws],
                     companion_is_host=companion_is_host, nsamples=nsamples,
@@ -1109,7 +1110,7 @@ def _scenario_stages(
     if capture_pilot and not failure_count and math.isfinite(log_evidence) and ess_out and (
         not math.isfinite(ess_out[-1]) or ess_out[-1] < MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
     ):
-        from trex.evidence.mc_importance import make_centres
+        from trex.evidence.importance_pilot import make_centres
 
         # Centres follow the transit geometry, so a draw the screen skipped still counts.
         centres = make_centres(

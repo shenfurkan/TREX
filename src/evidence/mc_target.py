@@ -4,7 +4,7 @@ import math
 from functools import partial
 from typing import Any, Dict, Mapping, Optional, Tuple
 import numpy as np
-from trex.foundation._numerics import phase_bin_widths
+from trex.foundation._numerics import exposure_widths, phase_bin_widths
 from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC, G, Msun, Rsun
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
@@ -12,12 +12,6 @@ from trex.models.flux_calibration import renorm_flux_to_host
 from trex.models.orbital_mechanics import semi_major_axis_cgs
 from trex.populations._parameters import MOE2017_Q_TWIN_THRESHOLD
 from trex.populations.companion_priors import companion_population_frequency
-from trex.populations.period_priors import TWIN_PERIOD_PRIOR_MAX_DAYS
-from trex.populations.priors import (
-    PERIOD_PRIOR_MAX_DAYS,
-    PERIOD_PRIOR_MIN_DAYS,
-    scenario_period_log_prior,
-)
 from trex.runtime.progress import emit_progress
 from trex.stellar.stellar_relations import (
     STELLAR_RELATIONS_MASS_MAX_SOLAR,
@@ -29,113 +23,17 @@ from trex.evidence.joint_observations import require_joint_stellar_light
 from trex.evidence.mc_population import _host_grid_coefficients
 from trex.evidence import mc_scenario
 from trex.evidence.nested_controls import _validate_scalar
-
-# Scenario identifiers and the target-scenario table. Each spec row is
-# ``(is_planet, is_EB, use_2xP, companion_is_host, companion_fluxratio,
-# use_flat_priors, lnprior_comp, bound_companion, background_star)``, exactly
-# the arguments ``_eval_scenario`` receives from ``calc_target_evidences``.
-# It is module-level so the nested-evidence escalation path can route the same
-# scenario slots without duplicating (and drifting from) this table.
-_SCENARIO_NAMES: Dict[int, str] = {
-    0: "TP", 1: "EB", 2: "EBx2P", 3: "PTP", 4: "PEB", 5: "PEBx2P",
-    6: "STP", 7: "SEB", 8: "SEBx2P", 9: "DTP", 10: "DEB", 11: "DEBx2P",
-    12: "BTP", 13: "BEB", 14: "BEBx2P",
-}
-
-N_TARGET_SCENARIOS: int = 15
-N_NEIGHBOR_SCENARIOS: int = 3
-NEIGHBOR_SCENARIO_NAMES: Tuple[str, ...] = ("NTP", "NEB", "NEBx2P")
-
-TARGET_SCENARIO_SPECS: Tuple[tuple, ...] = (
-    (True, False, False, False, 0.0, False, 0.0, None, None),     # 0 TP
-    (False, True, False, False, 0.0, False, 0.0, None, None),     # 1 EB
-    (False, True, True, False, 0.0, False, 0.0, None, None),      # 2 EBx2P
-    (True, False, False, False, 0.0, False, 0.0, "primary", None),     # 3 PTP
-    (False, True, False, False, 0.0, False, 0.0, "primary", None),     # 4 PEB
-    (False, True, True, False, 0.0, False, 0.0, "primary", None),      # 5 PEBx2P
-    (True, False, False, True, 0.0, False, 0.0, "secondary", None),    # 6 STP
-    (False, True, False, True, 0.0, False, 0.0, "secondary", None),    # 7 SEB
-    (False, True, True, True, 0.0, False, 0.0, "secondary", None),     # 8 SEBx2P
-    (True, False, False, False, 0.0, False, 0.0, None, "diluted"),     # 9 DTP
-    (False, True, False, False, 0.0, True, 0.0, None, "diluted"),      # 10 DEB
-    (False, True, True, False, 0.0, True, 0.0, None, "diluted"),       # 11 DEBx2P
-    (True, False, False, True, 0.0, False, 0.0, None, "background"),   # 12 BTP
-    (False, True, False, True, 0.0, True, 0.0, None, "background"),    # 13 BEB
-    (False, True, True, True, 0.0, True, 0.0, None, "background"),     # 14 BEBx2P
+from trex.evidence.scenario_table import (
+    NEIGHBOR_SCENARIO_NAMES,
+    N_NEIGHBOR_SCENARIOS,
+    N_TARGET_SCENARIOS,
+    TARGET_SCENARIO_SPECS,
+    _SCENARIO_NAMES,
+    prior_unsupported_scenarios,
 )
+
 if any(is_planet and is_EB for is_planet, is_EB, *_ in TARGET_SCENARIO_SPECS):
     raise ValueError("target scenario cannot be both a planet and an eclipsing binary")
-
-
-def scenario_period_log_priors(period_days: float, count: int) -> np.ndarray:
-    """Per-scenario log P_orb prior for the first ``count`` scenario slots.
-
-    G21 Sect. 2.4.1 applies the planet prior to transiting-planet scenarios and
-    the eclipsing-binary prior to every EB scenario; ``x2P`` scenarios apply
-    ``2 P_orb`` to the model and therefore take the prior at that physical
-    period.  The assignment follows :data:`TARGET_SCENARIO_SPECS` and the
-    neighbour slots (NTP planet; NEB and NEBx2P EB), not the upstream code's
-    unused function names.
-    """
-    if isinstance(count, (bool, np.bool_)) or not isinstance(count, (int, np.integer)) or count < 0:
-        raise ValueError("scenario count must be a non-negative integer")
-    period_days = _validate_scalar(period_days, "period_days", positive=True)
-    values = np.zeros(count, dtype=float)
-    categories = {}
-    for index in range(values.size):
-        if index < N_TARGET_SCENARIOS:
-            is_planet = bool(TARGET_SCENARIO_SPECS[index][0])
-            use_2xP = bool(TARGET_SCENARIO_SPECS[index][2])
-        else:
-            offset = (index - N_TARGET_SCENARIOS) % N_NEIGHBOR_SCENARIOS
-            is_planet = offset == 0
-            use_2xP = offset == 2
-        key = (is_planet, use_2xP)
-        if key not in categories:
-            categories[key] = scenario_period_log_prior(period_days, planet=is_planet, use_2xP=use_2xP)
-        values[index] = categories[key]
-    return values
-
-
-def _scenario_prior_category(index: int) -> tuple[bool, bool]:
-    """Return ``(is_planet, use_2xP)`` for one scenario index."""
-    if index < N_TARGET_SCENARIOS:
-        spec = TARGET_SCENARIO_SPECS[index]
-        return bool(spec[0]), bool(spec[2])
-    offset = (index - N_TARGET_SCENARIOS) % N_NEIGHBOR_SCENARIOS
-    return offset == 0, offset == 2
-
-
-def prior_unsupported_scenarios(period_days: Optional[float], count: int) -> Dict[int, str]:
-    """Scenarios whose G21 period prior density is exactly zero, with the reason.
-
-    The G21 Sect. 2.4.1 density covers model periods of 0.1-50 d, and 0.1-100 d
-    for a ``2 P_orb`` scenario, which takes the prior at that doubled period. A
-    model period outside that support has zero prior mass: it is prior-unsupported,
-    not an evaluated scenario whose sampled likelihood happened to be zero.
-    """
-    if period_days is None:
-        return {}
-    period_days = _validate_scalar(period_days, "period_days", positive=True)
-    reasons: Dict[int, str] = {}
-    for index in range(count):
-        is_planet, use_2xP = _scenario_prior_category(index)
-        if scenario_period_log_prior(period_days, planet=is_planet, use_2xP=use_2xP) != -math.inf:
-            continue
-        model_period = period_days * (2.0 if use_2xP else 1.0)
-        reasons[index] = (
-            "G21 2021, AJ 161, 24, Sect. 2.4.1 period prior density is zero at "
-            "model period {0:.12g} d (support {1:g}-{2:g} d)".format(
-                model_period, PERIOD_PRIOR_MIN_DAYS,
-                TWIN_PERIOD_PRIOR_MAX_DAYS if use_2xP else PERIOD_PRIOR_MAX_DAYS)
-        )
-    return reasons
-
-
-def _period_weighted_evidences(lnZ: np.ndarray, period_days: Optional[float]) -> np.ndarray:
-    """Add the observed-period scenario factors without changing stored evidence."""
-    values = np.asarray(lnZ, dtype=float)
-    return values if period_days is None else values + scenario_period_log_priors(period_days, values.size)
 
 
 def _unevaluated_scenario_record(index, scenario, diagnostic_key, source_id, neighbor_index,
@@ -567,7 +465,7 @@ def calc_target_evidences(
     """
     require_joint_stellar_light(joint_observations, stellar_light)
     if joint_observations is None:
-        exptime_days = _validate_scalar(exptime_days, "exptime_days", positive=True)
+        exptime_days = exposure_widths(exptime_days, bin_integration_days)
     elif exptime_days is not None or baseline is not None or np.any(np.asarray(bin_integration_days) != 0):
         raise ValueError("joint observations own their exposure and baseline; no legacy integration is allowed")
     bin_integration_days = phase_bin_widths(bin_integration_days, np.asarray(time).size)

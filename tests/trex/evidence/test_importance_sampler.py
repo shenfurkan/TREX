@@ -10,12 +10,14 @@ import pytest
 from scipy import stats
 from scipy.special import ndtr, ndtri
 
-from trex.accelerators import _jax_models as models
+from trex.accelerators import _jax_devices, _jax_models as models
 from trex.evidence import evidence_escalation as escalation
 from trex.evidence import mc_importance as stage
 from trex.evidence import nested_controls as controls
 from trex.evidence import nested_evidence as nested
+from trex.evidence import nested_routes
 from trex.evidence import nested_importance as importance
+from trex.evidence import importance_proposal
 
 
 def _gaussian_scenario(mode, width):
@@ -110,12 +112,12 @@ def test_scenarios_without_a_native_callback_keep_the_scalar_stage(monkeypatch):
             raise AssertionError("capability selection must not execute the callback")
 
     monkeypatch.setattr(models, "HAS_JAX_TREX", True)
-    assert nested._cpu_refinement_integrand(ScalarOnly()) is None
-    assert nested._native_refinement_integrand(ScalarOnly()) is None
+    assert nested_routes._cpu_refinement_integrand(ScalarOnly()) is None
+    assert nested_routes._native_refinement_integrand(ScalarOnly()) is None
     candidate = Native()
-    assert nested._cpu_refinement_integrand(candidate) is candidate
+    assert nested_routes._cpu_refinement_integrand(candidate) is candidate
     monkeypatch.setattr(models, "HAS_JAX_TREX", False)
-    assert nested._cpu_refinement_integrand(candidate) is None
+    assert nested_routes._cpu_refinement_integrand(candidate) is None
 
 
 @pytest.mark.skipif(not models.HAS_JAX_TREX, reason="JAX is unavailable")
@@ -165,12 +167,13 @@ def test_scalar_only_scenario_runs_the_real_refinement_when_jax_is_installed(mon
         log_likelihood = staticmethod(_checkpoint_gaussian)
 
     monkeypatch.setattr(models, "HAS_JAX_TREX", True)
-    monkeypatch.setattr(models, "_usable_jax_devices", lambda: [object()])
+    monkeypatch.setattr(_jax_devices, "_usable_jax_devices", lambda: [object()])
     monkeypatch.setattr(importance, "_IMPORTANCE_CENTRES", 32)
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", 32)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_DRAWS", 2048)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_ROUNDS", 1)
     sampler = nested._run_importance_sampler
-    monkeypatch.setattr(nested, "_run_importance_sampler",
+    monkeypatch.setattr(nested_routes, "_run_importance_sampler",
                         lambda *args, **kwargs: sampler(*args, n_draws=4096, **kwargs))
     pilot = np.random.default_rng(21).normal([.31, .72], .02, (128, 2))
     posteriors = [(pilot, np.full(128, 1/128))]
@@ -192,6 +195,7 @@ def test_partial_importance_resume_refuses_another_integrand_model(monkeypatch, 
     from trex.accelerators import _native_unit_batch
 
     monkeypatch.setattr(importance, "_IMPORTANCE_CENTRES", 32)
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", 32)
     monkeypatch.setattr(importance, "_IMPORTANCE_EVALUATION_CHUNK", 8)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_ROUNDS", 0)
     monkeypatch.setattr(_native_unit_batch, "evaluation_block", lambda count, _size: min(count, 8))
@@ -244,14 +248,14 @@ def test_probit_gaussian_draws_fill_the_cube_and_its_density_normalizes():
     """Complete support and the exact Jacobian: the defensive mixture integrates to one."""
     rng = np.random.default_rng(41)
     samples = rng.beta(2.0, 5.0, (50_000, 1))
-    mixture = importance._probit_mixture(samples, np.full(50_000, 1.0/50_000))
-    draws, inside = importance._probit_draws(mixture, np.random.default_rng(42), 20_000, 1)
+    mixture = importance_proposal._probit_mixture(samples, np.full(50_000, 1.0/50_000))
+    draws, inside = importance_proposal._probit_draws(mixture, np.random.default_rng(42), 20_000, 1)
     assert inside.size == 20_000 and np.all((draws > 0.0) & (draws < 1.0))
     # Integrate in probit coordinates: x = Phi(z), dx = phi(z) dz. A uniform-x
     # grid under-resolves the integrable growth of the Gaussian near x = 1;
     # the change of variables is exact and avoids that quadrature artefact.
     z = np.linspace(-7.5, 7.5, 15_001)
-    density = np.exp(importance._probit_log_density(mixture, ndtr(z)[:, None]))
+    density = np.exp(importance_proposal._probit_log_density(mixture, ndtr(z)[:, None]))
     weight = np.exp(-0.5*z**2)/math.sqrt(2.0*math.pi)
     # The defensive mixture is 0.1 * prior + 0.9 * Gaussian and must normalize.
     # This trapezoid is an independent numerical oracle (it never reuses the
@@ -262,9 +266,9 @@ def test_probit_gaussian_draws_fill_the_cube_and_its_density_normalizes():
 
 def test_probit_fit_refuses_weighted_boundary_samples():
     with pytest.raises(ValueError, match="strictly inside"):
-        importance._probit_mixture(np.array([[0.0], [0.5], [1.0]]), np.full(3, 1.0/3.0))
+        importance_proposal._probit_mixture(np.array([[0.0], [0.5], [1.0]]), np.full(3, 1.0/3.0))
     # A zero-weight boundary sample cannot influence the fit.
-    mixture = importance._probit_mixture(np.array([[0.0], [0.5], [1.0]]), np.array([0.0, 1.0, 0.0]))
+    mixture = importance_proposal._probit_mixture(np.array([[0.0], [0.5], [1.0]]), np.array([0.0, 1.0, 0.0]))
     np.testing.assert_allclose(mixture["mean"], [0.0], atol=1e-15)
 
 
@@ -291,9 +295,9 @@ def test_probit_draws_neither_clip_nor_redraw(z, prior_draw, outcome):
     mixture = {"mean": np.zeros(1), "chol": np.eye(1)}
     if outcome == "raises":
         with pytest.raises(ArithmeticError, match="nonfinite Gaussian coordinate"):
-            importance._probit_draws(mixture, rng, count, 1)
+            importance_proposal._probit_draws(mixture, rng, count, 1)
     else:
-        draws, inside = importance._probit_draws(mixture, rng, count, 1)
+        draws, inside = importance_proposal._probit_draws(mixture, rng, count, 1)
         assert draws.shape == (count, 1)
         if gaussian:
             np.testing.assert_array_equal(draws[:, 0], ndtr(z))
@@ -302,12 +306,12 @@ def test_probit_draws_neither_clip_nor_redraw(z, prior_draw, outcome):
 
 
 def test_single_weight_probit_fit_stays_proper():
-    mixture = importance._probit_mixture(np.array([[0.25], [0.7]]), np.array([1.0, 0.0]))
+    mixture = importance_proposal._probit_mixture(np.array([[0.25], [0.7]]), np.array([1.0, 0.0]))
     # One atom has zero covariance plus the documented 1e-10 ridge.
     np.testing.assert_allclose(mixture["chol"], [[1e-5]], rtol=1e-14, atol=0.0)
     np.testing.assert_allclose(mixture["mean"], [ndtri(0.25)], atol=1e-14)
     points = np.linspace(np.nextafter(0.0, 1.0), np.nextafter(1.0, 0.0), 101)[:, None]
-    assert np.all(np.isfinite(importance._probit_log_density(mixture, points)))
+    assert np.all(np.isfinite(importance_proposal._probit_log_density(mixture, points)))
 
 
 def test_probit_adaptation_refits_a_normalized_tempered_sample(monkeypatch):
@@ -415,8 +419,8 @@ def test_single_probit_gaussian_is_only_a_limitation_on_a_bimodal_target():
     assert abs(result.log_evidence) <= 0.1
     assert 0.0 < result.maximum_weight_share <= 1.0
     assert 0.0 < result.effective_sample_size <= result.n_draws
-    mixture = importance._probit_mixture(pilot[:, None], posteriors[0][1])
-    draws, inside = importance._probit_draws(mixture, np.random.default_rng(62), 20_000, 1)
+    mixture = importance_proposal._probit_mixture(pilot[:, None], posteriors[0][1])
+    draws, inside = importance_proposal._probit_draws(mixture, np.random.default_rng(62), 20_000, 1)
     assert inside.size == 20_000 and np.all((draws > 0.0) & (draws < 1.0))
 
 
@@ -462,6 +466,7 @@ def test_importance_provenance_times_the_two_host_phases_without_changing_lnz(mo
         return math.log(rate) - rate*point[0]
 
     monkeypatch.setattr(importance, "_IMPORTANCE_CENTRES", 64)
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", 64)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_DRAWS", 2_000)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_ROUNDS", 1)
 
@@ -472,8 +477,10 @@ def test_importance_provenance_times_the_two_host_phases_without_changing_lnz(mo
 
     ticks = itertools.count(0.0, 0.125)
     monkeypatch.setattr(importance, "_perf_counter", lambda: next(ticks))
+    monkeypatch.setattr(importance_proposal, "_perf_counter", lambda: next(ticks))
     measured = run()
     monkeypatch.setattr(importance, "_perf_counter", lambda: 0.0)
+    monkeypatch.setattr(importance_proposal, "_perf_counter", lambda: 0.0)
     frozen = run()
     # The clock lives only in the counters; every draw, weight and reduction is identical.
     assert measured.log_evidence == frozen.log_evidence
@@ -526,6 +533,7 @@ def test_known_mixture_and_trapped_mode_controls_hold_for_both_proposals(monkeyp
     the second. The truth is analytic, not another run of either proposal.
     """
     monkeypatch.setattr(importance, "_IMPORTANCE_CENTRES", 128)
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", 128)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_DRAWS", 2_000)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_ROUNDS", 2)
     result = nested._run_importance_sampler(
@@ -544,10 +552,10 @@ class _DensityFailure(RuntimeError):
 def test_proposal_density_thread_reproduces_the_probit_log_density_bit_for_bit():
     rng = np.random.default_rng(31)
     samples = rng.beta(2.0, 5.0, (2_000, 2))
-    mixture = importance._probit_mixture(samples, np.full(2_000, 1.0/2_000))
+    mixture = importance_proposal._probit_mixture(samples, np.full(2_000, 1.0/2_000))
     points = rng.uniform(1e-6, 1.0 - 1e-6, (500, 2))
 
-    expected = importance._proposal_log_density("probit-gaussian", mixture, points)
+    expected = importance_proposal._proposal_log_density("probit-gaussian", mixture, points)
     density = importance._ProposalDensity("probit-gaussian", mixture, points).start()
     values = density.result()
 
@@ -560,10 +568,10 @@ def test_proposal_density_worker_error_reaches_the_caller(monkeypatch):
     def fail(_proposal, _mixture, _points):
         raise _DensityFailure("proposal density failed")
 
-    monkeypatch.setattr(importance, "_proposal_log_density", fail)
+    monkeypatch.setattr(importance_proposal, "_proposal_log_density", fail)
     rng = np.random.default_rng(32)
     samples = rng.beta(2.0, 5.0, (16, 1))
-    mixture = importance._probit_mixture(samples, np.full(16, 1.0/16))
+    mixture = importance_proposal._probit_mixture(samples, np.full(16, 1.0/16))
 
     with pytest.raises(_DensityFailure) as raised:
         importance._ProposalDensity(
@@ -587,7 +595,7 @@ def test_a_failing_likelihood_stage_does_not_wait_for_the_density_thread(monkeyp
         assert entered.wait(30)
         raise _DensityFailure("likelihood stage failed")
 
-    monkeypatch.setattr(importance, "_proposal_log_density", blocked_density)
+    monkeypatch.setattr(importance_proposal, "_proposal_log_density", blocked_density)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_DRAWS", 64)
     monkeypatch.setattr(controls, "_IMPORTANCE_ADAPTATION_ROUNDS", 1)
     try:

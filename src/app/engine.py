@@ -42,31 +42,38 @@ from trex.foundation.environment import read_environment
 from trex.models.flux_calibration import validate_flux_uncertainty
 from trex.populations.spatial_prior import neighbor_log_priors
 from trex.stellar_light.host_limb_darkening import TARGET_HOST_LDC_ROLE, LimbDarkeningNode, load_triceratops_tess_grid
-from trex.app.scene import TargetScene
+from trex.acquisition.target_scene import TargetScene
 from trex.acquisition.gaia_constraints import require_neutral_release_constraints
 from trex.evidence.diagnostics import MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE, TrexDiagnostic, TrexResult, generate_diagnostics
 from trex.evidence.prior_robustness import prior_robustness
 from trex.foundation.errors import TrexEvidenceUnavailableError
-from trex.app.observation_vetting import run_observation_vetting as run_observation_vetting
 from trex.evidence.evidence_escalation import evidence_needs_escalation, residual_could_flip_decision, run_nested_escalation
 from trex.evidence.nested_evidence import NestedCheckpointPaused, _selected_nested_estimator
 from trex.evidence.mc_target import _any_orbit_fits
-from trex.evidence.marginal_likelihoods import _SCENARIO_NAMES, N_NEIGHBOR_SCENARIOS, N_TARGET_SCENARIOS, NEIGHBOR_SCENARIO_NAMES, SCENARIO_DTP, SCENARIO_PTP, SCENARIO_TP, calc_target_evidences, resolved_neighbor_host
+from trex.evidence.marginal_likelihoods import (
+    _SCENARIO_NAMES,
+    N_NEIGHBOR_SCENARIOS,
+    N_TARGET_SCENARIOS,
+    NEIGHBOR_SCENARIO_NAMES,
+    calc_target_evidences,
+    resolved_neighbor_host,
+)
+from trex.evidence.scenario_table import SCENARIO_DTP, SCENARIO_PTP, SCENARIO_TP
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION, PARTS_PER_MILLION
-from trex.foundation._numerics import phase_bin_widths
+from trex.foundation._numerics import exposure_widths, phase_bin_widths
 from trex.evidence.monte_carlo_state import _monte_carlo_state_record as _monte_carlo_state_record, _publish_mc_ldc_provenance, _restore_importance as _restore_importance, _restore_monte_carlo_state as _restore_monte_carlo_state, _summarize_mc_ldc_events
 from trex.evidence.monte_carlo_state import InitialMonteCarloRecovery
 from trex.evidence.mc_importance import make_state as _make_mc_importance_state
-from trex.evidence.mc_importance import pilot_seed as _mc_importance_pilot_seed
+from trex.evidence.importance_pilot import pilot_seed as _mc_importance_pilot_seed
 from trex.evidence.mc_importance import run_mc_importance as _run_mc_importance
 from trex.evidence.mc_importance import validate_state as _validate_mc_importance_state
-from trex.app.doctor import INPUT_ADMISSION, record_engine_execution
+from trex.app.diagnosis import INPUT_ADMISSION, record_engine_execution
 from trex.runtime.logging import host_logger
 from trex.runtime.memory import configure_host_allocator, release_host_memory
 from trex.runtime.jax_profile import monte_carlo_profile
-from trex.populations._validation import real_scalar
+from trex.foundation._validation import real_scalar
 from trex.populations.companion_priors import MOE2017_PRIMARY_MASS_MAXIMUM_SOLAR
-from trex.populations.mass_ratio_priors import MOE2017_Q_BREAK_LOW
+from trex.stellar.mass_ratio_floor import MOE2017_Q_BREAK_LOW
 
 
 # Historical solar-analog quadratic coefficients; automatic target selection
@@ -241,7 +248,7 @@ def _joint_native_covers_scene(scene, population, nearby_stars=None,
     The native joint twins cover the fixed-host TP/EB families and the
     unresolved population slots (bound-companion ``P*``/``S*`` and
     background-star ``D*``/``B*`` through
-    ``trex.accelerators._jax_joint_population_integrand``), so a retained
+    ``trex.evidence._jax_joint_population_integrand``), so a retained
     bound or background population no longer forces the scalar joint route.
     Two configurations still keep it: a resolved neighbour whose retained
     record carries a stellar-parameter distribution is a characterized host
@@ -298,15 +305,10 @@ def prepare_vetting_inputs(
     for name, value in (("n_draws", n_draws), ("nsamples", nsamples)):
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value <= 0:
             raise ValueError(f"{name} must be a positive integer")
-    for name, value, zero_allowed in (("period_days", period_days, False),
-                                      ("depth_ppm", depth_ppm, False),
-                                      ("exptime_days", exptime_days, False)):
-        if name == "exptime_days" and joint_observations is not None:
-            continue
+    for name, value in (("period_days", period_days), ("depth_ppm", depth_ppm)):
         if (isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating))
-                or not math.isfinite(value) or value < 0.0 or (value == 0.0 and not zero_allowed)):
-            domain = "non-negative" if zero_allowed else "positive"
-            raise ValueError(f"{name} must be finite and {domain}")
+                or not math.isfinite(value) or value <= 0.0):
+            raise ValueError(f"{name} must be finite and positive")
     time, flux, sigma = admitted_photometry(time, flux, sigma)
     if folding is not None and "odd_even_apart" in folding and not isinstance(folding["odd_even_apart"], bool):
         raise ValueError("folding odd_even_apart must be boolean")
@@ -319,6 +321,8 @@ def prepare_vetting_inputs(
         raise ValueError("the observations span at most one period; specify folding.odd_even_apart "
                          "as true for separate transits or false for a curve folded on one period")
     bin_integration_days = phase_bin_widths(bin_integration_days, time.size)
+    if joint_observations is None:
+        exposure_widths(exptime_days, bin_integration_days)
     if not sector_weights and joint_observations is None:
         raise ValueError(
             "observed per-sector inverse-variance weights are required to apply "
@@ -568,7 +572,8 @@ def run_trex_vetting(
         random_seed: Nonnegative RNG seed. None generates one seed before MC;
             escalation handoffs retain it and resume restores it.
         progress_callback: Optional callable(step, done, total).
-        exptime_days: TESS exposure time [days].
+        exptime_days: Exposure time [days]; one per point when ``bin_integration_days``
+            is also per point and the bins hold sectors of different exposure times.
         bin_integration_days: Separate phase-bin averaging width [days].
         baseline: Explicit GaussianBaseline on native chronological TDB days
             from conjunction, reported aperture errors and a proper external
@@ -656,6 +661,8 @@ def run_trex_vetting(
         raise
     (time, flux, sigma, bin_integration_days, u1, u2,
      nearby_stars, target_aperture_flux_fraction, population) = prepared
+    if joint_observations is None:
+        exptime_days = exposure_widths(exptime_days, bin_integration_days)
     excluded_scene_scenarios = _excluded_scene_scenario_records(scene, nearby_stars)
     if period_posterior is not None:
         try:
@@ -737,7 +744,7 @@ def run_trex_vetting(
     )
     # The model precision is fixed per process and changes every likelihood, so a
     # checkpoint from the other precision is never resumed.
-    from trex.accelerators._jax_runtime import MONTE_CARLO_PRECISION
+    from trex.runtime._jax_runtime import MONTE_CARLO_PRECISION
 
     input_identity = _input_identity(
         scene,
@@ -984,7 +991,7 @@ def run_trex_vetting(
             # Publish the factor for audit; the adopted marginalized lnZ
             # already includes it, unlike the fixed-period diagnostics.
             result.period_prior_period_days = float(period_posterior.periods_days[0])
-            from trex.evidence.mc_target import scenario_period_log_priors as _scenario_priors
+            from trex.evidence.scenario_table import scenario_period_log_priors as _scenario_priors
 
             priors = _scenario_priors(
                 result.period_prior_period_days, len(result.scenario_fits))
@@ -1214,7 +1221,7 @@ def run_trex_vetting(
     result.fit_evaluation = {
         **({"stellar_light": stellar_light.model_configuration()} if stellar_light is not None else {}),
         **({"noise_model": baseline.provenance()} if baseline is not None else {}),
-        "exptime_days": None if exptime_days is None else float(exptime_days),
+        "exptime_days": None if exptime_days is None else np.asarray(exptime_days, dtype=float).tolist(),
         "bin_integration_days": (bin_integration_days.tolist() if isinstance(bin_integration_days, np.ndarray)
                                  else float(bin_integration_days)),
         "nsamples": int(nsamples),
@@ -1559,7 +1566,6 @@ def unavailable_scenario_records(result: TrexResult) -> list[dict[str, Any]]:
 __all__ = [
     "TREX_PRODUCTION_N_DRAWS",
     "run_trex_vetting",
-    "run_observation_vetting",
     "scenario_evidence_refinement",
     "scenario_monte_carlo_evidence",
     "scenario_status_records",

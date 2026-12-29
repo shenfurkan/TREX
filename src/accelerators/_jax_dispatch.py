@@ -9,118 +9,22 @@ from functools import partial
 from threading import Event, Lock
 from typing import Callable, Optional, Tuple
 import numpy as np
+from trex.accelerators import _jax_devices
 from trex.accelerators._jax_batch import BatchEvaluator
-
-
-def _models():
-    """The ``_jax_models`` facade: tests patch names there, so look them up late."""
-    from trex.accelerators import _jax_models
-
-    return _jax_models
-
-
-def _jax_batch_device_memory_bytes(device=None) -> Optional[int]:
-    """Measured driver/allocator headroom on the actual execution device.
-
-    An explicit device is probed directly, without allocating on the default
-    device. Legacy no-argument calls probe actual default placement. The shared
-    hardware probe bounds driver-free VRAM by allocator headroom when both
-    counters exist; an allocator capacity alone is not available memory.
-    ``None`` means unknown memory, never zero. CPU memory uses OS counters.
-    """
-    if not _models().HAS_JAX_TREX:
-        return None
-    try:
-        from trex.runtime.hardware import device_memory_available_bytes
-
-        devices = (device,) if device is not None else _models().jnp.zeros(()).devices()
-        reported = [device_memory_available_bytes(item) for item in devices]
-    except Exception:  # noqa: BLE001 - an unreadable device is "unknown", never zero
-        return None
-    known = [limit for limit in reported if isinstance(limit, int) and limit >= 0]
-    return min(known) if known else None
-
-
-def _jax_batch_memory_budget_bytes(device=None) -> Optional[int]:
-    """Bytes one vmapped chunk may occupy on the device it will run on.
-
-    ``TREX_JAX_BATCH_MEMORY_BYTES`` wins when set. Accelerators budget the
-    compiled working set from measured driver/allocator headroom, leaving ten percent
-    outside it. GPU temporaries are not capped by a host-RAM model-grid guess.
-    CPU estimates use remaining host/cgroup RAM. Unknown accelerator headroom
-    permits a one-draw probe, not a host-RAM guess; unknown CPU RAM raises a
-    recorded capacity failure. There is no fabricated byte budget or floor.
-    This is a working-set estimate, not a guarantee against concurrent OOM.
-
-    Raises:
-        ValueError: If the override is set to something that is not a positive
-            integer. A misread override would silently serialize a batch or
-            exhaust the device, so it fails instead of falling back.
-    """
-    override = read_environment(
-        _models().JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, "EXONYM_JAX_BATCH_MEMORY_BYTES"
-    )
-    if override is not None and override.strip():
-        try:
-            parsed = int(override.strip())
-        except ValueError as exc:
-            raise ValueError(
-                "{0} must be a positive integer, got {1!r}".format(
-                    _models().JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, override
-                )
-            ) from exc
-        if parsed < 1:
-            raise ValueError(
-                "{0} must be a positive integer, got {1!r}".format(
-                    _models().JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, override
-                )
-            )
-        return parsed
-    from trex.runtime.hardware import memory_resource_profile
-
-    reported = (
-        _models()._jax_batch_device_memory_bytes() if device is None
-        else _models()._jax_batch_device_memory_bytes(device)
-    )
-    if device is None:
-        device = _models().jax.config.jax_default_device
-        if device is None:
-            device = next(iter(_models().jnp.zeros(()).devices()))
-    if device.platform not in ("cpu", "interpreter"):
-        if reported is None:
-            from trex.runtime.accelerator_pool import record_accelerator_event
-
-            record_accelerator_event("device-memory-unavailable", device, batch=1)
-            host_logger("trex").warning("%s: device memory unavailable; probing with one draw, no guessed RAM/VRAM budget", device)
-            return None
-        # GPU model grids live in VRAM, not the notebook instance's host RAM.
-        budget = reported * _models()._JAX_COMPILED_MEMORY_FRACTION.numerator // _models()._JAX_COMPILED_MEMORY_FRACTION.denominator
-    else:
-        available = memory_resource_profile()["available_bytes"]
-        counters = [value for value in (reported, available) if value is not None]
-        if not counters:
-            raise MemoryError("memory counters unavailable for a TREX JAX batch; no budget can be inferred")
-        budget = min(counters) // _models()._JAX_BATCH_MEMORY_DEVICE_DIVISOR
-        # Host devices share one address space; each batch keeps its own share
-        # so concurrent CPU workers do not exhaust the process allocation.
-        host_devices = max(1, len(_models().jax.devices("cpu")))
-        budget = max(1, budget // host_devices)
-    if budget <= 0:
-        raise MemoryError("no measured memory headroom remains for a TREX JAX batch")
-    return budget
+from trex.runtime import _jax_runtime
 
 
 def _jax_chunk_size(n_points: int, nsamples: int, device=None) -> int:
     """Largest number of draws whose vmapped evaluation fits the memory budget."""
-    per_draw = max(int(n_points) * max(int(nsamples), 1) * np.dtype(np.float64).itemsize * _models()._JAX_BATCH_MEMORY_OVERHEAD, 1)
-    budget = _models()._jax_batch_memory_budget_bytes(device)
+    per_draw = max(int(n_points) * max(int(nsamples), 1) * np.dtype(np.float64).itemsize * _jax_devices._JAX_BATCH_MEMORY_OVERHEAD, 1)
+    budget = _jax_devices._jax_batch_memory_budget_bytes(device)
     return max(1, budget // per_draw) if budget is not None else 1
 
 
 def _pilot_tolerance() -> float:
-    return (_models().DEVICE_PILOT_LNL_TOLERANCE_FLOAT32
-            if _models().MONTE_CARLO_PRECISION == "float32"
-            else _models().DEVICE_PILOT_LNL_TOLERANCE)
+    return (_jax_devices.DEVICE_PILOT_LNL_TOLERANCE_FLOAT32
+            if _jax_runtime.MONTE_CARLO_PRECISION == "float32"
+            else _jax_devices.DEVICE_PILOT_LNL_TOLERANCE)
 
 
 def _pilot_parity(reference: np.ndarray, values: np.ndarray) -> dict:
@@ -130,7 +34,7 @@ def _pilot_parity(reference: np.ndarray, values: np.ndarray) -> dict:
     )
     finite = np.isfinite(reference) & np.isfinite(values)
     if finite.any():
-        relevant = finite & (reference >= reference[finite].max() - _models()._FLOAT64_LOG_ROUNDOFF)
+        relevant = finite & (reference >= reference[finite].max() - _jax_devices._FLOAT64_LOG_ROUNDOFF)
         max_abs = float(np.max(np.abs(values[relevant] - reference[relevant])))
     else:
         max_abs = 0.0
@@ -148,12 +52,12 @@ def _compile_pilot(evaluate: BatchEvaluator, device) -> tuple[int, int | None]:
     import time as _time
 
     started = _time.perf_counter()
-    with _models().jax.default_device(device):
+    with _jax_runtime.jax.default_device(device):
         while True:
             block = evaluate._block_for(device)
             try:
                 required = evaluate._compiled_bytes(block)
-                _models().jax.block_until_ready(evaluate._shared_arguments())
+                _jax_runtime.jax.block_until_ready(evaluate._shared_arguments())
                 break
             except Exception as exc:
                 if block <= 1 or not is_memory_exhaustion(exc):
@@ -188,7 +92,7 @@ def _decision_key(evaluate, devices, n_points: int, nsamples: int) -> tuple:
 
 def _cached_decision(key):
     with _DECISIONS_LOCK:
-        return _models()._DEVICE_DECISIONS.get(key)
+        return _jax_devices._DEVICE_DECISIONS.get(key)
 
 
 def _terminal_exhaustion(evaluate) -> bool:
@@ -197,7 +101,7 @@ def _terminal_exhaustion(evaluate) -> bool:
     Smaller scheduler slices cannot shrink that working set further, so
     repeating the same draws would only repeat the same failure.
     """
-    return isinstance(evaluate, _models().BatchEvaluator)
+    return isinstance(evaluate, BatchEvaluator)
 
 
 def _timed_pilot(evaluate: Callable[[slice], np.ndarray], device, draws: int) -> Tuple[np.ndarray, float, int]:
@@ -210,9 +114,9 @@ def _timed_pilot(evaluate: Callable[[slice], np.ndarray], device, draws: int) ->
 
     while True:
         try:
-            with _models().jax.default_device(device):
-                if isinstance(evaluate, _models().BatchEvaluator):
-                    _models()._compile_pilot(evaluate, device)
+            with _jax_runtime.jax.default_device(device):
+                if isinstance(evaluate, BatchEvaluator):
+                    _compile_pilot(evaluate, device)
                 else:
                     evaluate(slice(0, draws))
                 started = _time.perf_counter()
@@ -252,7 +156,7 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
     cached = _cached_decision(key)
     if cached is not None:
         return cached, 0
-    cpu = _models().jax.devices("cpu")[0]
+    cpu = _jax_runtime.jax.devices("cpu")[0]
     if prepared is not None:
         # A measured CPU reference and CPU rate describe the same draws on the
         # same CPU device whatever set admission finally leases, so narrowing
@@ -263,9 +167,9 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
         # batch for fewer draws than its prepared predecessor measured.
         draws = min(draws, n_items)
     else:
-        draws = _models()._whole_blocks(min(n_items, _models().DEVICE_PILOT_DRAWS, _models()._jax_chunk_size(n_points, nsamples, cpu)),
+        draws = _whole_blocks(min(n_items, _jax_devices.DEVICE_PILOT_DRAWS, _jax_chunk_size(n_points, nsamples, cpu)),
                                evaluate, n_items, cpu)
-        reference, cpu_seconds, draws = _models()._timed_pilot(evaluate, cpu, draws)
+        reference, cpu_seconds, draws = _timed_pilot(evaluate, cpu, draws)
         cpu_draws = draws
         overlap = None
     rows = [{"device": str(cpu), "draws": cpu_draws, "seconds": cpu_seconds,
@@ -277,16 +181,16 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
             continue
         row = {"device": str(device), "reference": False}
         try:
-            values, seconds, used = _models()._timed_pilot(evaluate, device, draws)
+            values, seconds, used = _timed_pilot(evaluate, device, draws)
         except Exception as exc:  # noqa: BLE001 - a failing pilot makes the device ineligible, recorded
             row.update(eligible=False, reason=f"pilot failed: {type(exc).__name__}: {exc}")
         else:
-            parity = _models()._pilot_parity(reference[:used], values)
+            parity = _pilot_parity(reference[:used], values)
             rate = used / seconds if seconds > 0 else float("inf")
             row.update(draws=used, seconds=seconds, draws_per_second=rate, parity=parity,
                        eligible=parity["passed"],
                        reason=None if parity["passed"] else (
-                           f"{_models().MONTE_CARLO_PRECISION} parity with the CPU reference failed"))
+                           f"{_jax_runtime.MONTE_CARLO_PRECISION} parity with the CPU reference failed"))
             if parity["passed"]:
                 eligible.append(device)
                 accelerator_rate += rate
@@ -300,9 +204,9 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
     # share the accelerator would hand the run to the CPU the accelerator outpaces.
     chosen = tuple(eligible) if eligible else (cpu,)
     reason = (
-        f"accelerators reproduced the CPU reference at {_models().MONTE_CARLO_PRECISION} parity"
+        f"accelerators reproduced the CPU reference at {_jax_runtime.MONTE_CARLO_PRECISION} parity"
         if eligible
-        else f"no accelerator passed {_models().MONTE_CARLO_PRECISION} parity"
+        else f"no accelerator passed {_jax_runtime.MONTE_CARLO_PRECISION} parity"
     )
     for row, device in zip(rows, (cpu, *(d for d in devices if d.platform not in ("cpu", "interpreter")))):
         row["compile_seconds"] = getattr(evaluate, "_pilot_compile_seconds", {}).get(device)
@@ -319,7 +223,7 @@ def _device_pilot(evaluate: Callable[[slice], np.ndarray], devices: tuple, n_ite
     measured = chosen
     with _DECISIONS_LOCK:
         # A concurrent worker may have measured the same key first; keep one answer.
-        chosen = _models()._DEVICE_DECISIONS.setdefault(key, chosen)
+        chosen = _jax_devices._DEVICE_DECISIONS.setdefault(key, chosen)
     if chosen == measured and chosen != (cpu,):
         # Report only the prefix every chosen accelerator reproduced, taken from
         # the device that will own the leading slice.
@@ -339,7 +243,7 @@ def _whole_blocks(draws: int, evaluate, n_items: int, device) -> int:
     A block is the evaluator's numerical granule; a budget below one block
     still evaluates a whole block, whose working set is bounded by design.
     """
-    block = evaluate._block_for(device) if isinstance(evaluate, _models().BatchEvaluator) else getattr(evaluate, "block", 1)
+    block = evaluate._block_for(device) if isinstance(evaluate, BatchEvaluator) else getattr(evaluate, "block", 1)
     return min(max(int(n_items), 1), max(block, int(draws) // block * block))
 
 
@@ -353,9 +257,9 @@ class _PreparedBatch:
         from trex.runtime.accelerator_pool import execution_devices, record_accelerator_event
 
         evaluate = self.evaluate
-        configured = _models().jax.config.jax_default_device
+        configured = _jax_runtime.jax.config.jax_default_device
         devices = ((configured,) if configured is not None and configured.platform in ("cpu", "interpreter")
-                   else execution_devices(_models()._usable_jax_devices()) or (_models().jax.devices("cpu")[0],))
+                   else execution_devices(_jax_devices._usable_jax_devices()) or (_jax_runtime.jax.devices("cpu")[0],))
         key = _decision_key(evaluate, devices, self.n_points, self.nsamples)
         decided = _cached_decision(key)
         # A preceding pilot of this same kernel will publish its decision before
@@ -363,13 +267,13 @@ class _PreparedBatch:
         if (any(d.platform not in ("cpu", "interpreter") for d in devices)
                 and decided is None
                 and (previous is None or previous[2] is not evaluate.kernel)):
-            cpu = _models().jax.devices("cpu")[0]
-            draws = _models()._whole_blocks(min(evaluate.n_items, _models().DEVICE_PILOT_DRAWS,
-                                      _models()._jax_chunk_size(self.n_points, self.nsamples, cpu)),
+            cpu = _jax_runtime.jax.devices("cpu")[0]
+            draws = _whole_blocks(min(evaluate.n_items, _jax_devices.DEVICE_PILOT_DRAWS,
+                                      _jax_chunk_size(self.n_points, self.nsamples, cpu)),
                                    evaluate, evaluate.n_items, cpu)
-            _models()._compile_pilot(evaluate, cpu)
+            _compile_pilot(evaluate, cpu)
             overlap = previous[1] if previous is not None and not previous[0].done() else None
-            reference, seconds, draws = _models()._timed_pilot(evaluate, cpu, draws)
+            reference, seconds, draws = _timed_pilot(evaluate, cpu, draws)
             # The reference and CPU rate are device-set independent, so dispatch
             # may reuse them after admission leases a different accelerator set.
             evaluate._cpu_pilot = (reference, seconds, draws, overlap)
@@ -377,11 +281,11 @@ class _PreparedBatch:
             # Compilation/upload is allowed during the preceding MC; accelerator
             # evaluation/timing occurs only after _ScenarioOverlap.wait().
             if device.platform in ("cpu", "interpreter"):
-                _models()._compile_pilot(evaluate, device)
+                _compile_pilot(evaluate, device)
             else:
                 try:
-                    _models()._compile_pilot(evaluate, device)
-                except (MemoryError, _models().jax.errors.JaxRuntimeError) as error:
+                    _compile_pilot(evaluate, device)
+                except (MemoryError, _jax_runtime.jax.errors.JaxRuntimeError) as error:
                     # Speculative XLA compilation or upload can fail on a device;
                     # serial admission owns retries and must see that refusal.
                     record_accelerator_event("device-compile-failed", device,
@@ -395,7 +299,7 @@ class _PreparedBatch:
                     continue
 
     def __call__(self, *, chunk_size_divisor=1, _chunk_plan=None):
-        return _models()._run_jax_chunks(self.evaluate.n_items, self.n_points, self.nsamples,
+        return _run_jax_chunks(self.evaluate.n_items, self.n_points, self.nsamples,
                                self.evaluate, chunk_size_divisor, _chunk_plan)
 
 
@@ -404,7 +308,7 @@ def _plan_batch_chunk(evaluate, initial, maximum, budget, device):
 
     if budget is None:
         return 1
-    block, required = _models()._compile_pilot(evaluate, device)
+    block, required = _compile_pilot(evaluate, device)
     log = host_logger("trex")
     if required is None or required <= 0:
         from trex.runtime.accelerator_pool import record_accelerator_event
@@ -453,9 +357,9 @@ def _run_jax_chunks(
         from trex.runtime.accelerator_pool import accelerator_execution_scope
 
         with accelerator_execution_scope(_requested_devices(chunk_plan)) as allocated:
-            return _models()._run_jax_chunks(
+            return _run_jax_chunks(
                 n_items, n_points, nsamples, evaluate, chunk_size_divisor, chunk_plan,
-                _allocated_devices=allocated or (_models().jax.devices("cpu")[0],),
+                _allocated_devices=allocated or (_jax_runtime.jax.devices("cpu")[0],),
                 _executor=_executor,
             )
     devices = _allocated_devices
@@ -466,11 +370,11 @@ def _run_jax_chunks(
     result = np.empty(n_items, dtype=float)
     first = 0
     if not chunk_plan and any(device.platform not in ("cpu", "interpreter") for device in devices):
-        devices, first = _models()._device_pilot(evaluate, devices, n_items, n_points, nsamples, result)
+        devices, first = _device_pilot(evaluate, devices, n_items, n_points, nsamples, result)
         if first >= n_items:
             return result
     per_device_items = (n_items - first + len(devices) - 1) // len(devices)
-    planner = (partial(_models()._plan_batch_chunk, evaluate) if isinstance(evaluate, _models().BatchEvaluator)
+    planner = (partial(_plan_batch_chunk, evaluate) if isinstance(evaluate, BatchEvaluator)
                else getattr(evaluate, "plan_chunk", None))
     chunks = _planned_chunks(evaluate, devices, n_items, n_points, nsamples, per_device_items,
                              planner, chunk_size_divisor, chunk_plan)
@@ -481,19 +385,19 @@ def _run_jax_chunks(
 
 
 def _requested_devices(chunk_plan) -> tuple:
-    configured = _models().jax.config.jax_default_device
+    configured = _jax_runtime.jax.config.jax_default_device
     if chunk_plan:
         # A retry keeps its original devices even if default placement changes.
         return tuple(chunk_plan)
     if configured is not None and configured.platform in ("cpu", "interpreter"):
         return (configured,)
-    return _models()._usable_jax_devices() or (_models().jax.devices("cpu")[0],)
+    return _jax_devices._usable_jax_devices() or (_jax_runtime.jax.devices("cpu")[0],)
 
 
 def _auto_budget(chunk_size_divisor) -> bool:
     """Compiled-memory planning applies unless the user pinned a budget or a retry halved it."""
     override = read_environment(
-        _models().JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, "EXONYM_JAX_BATCH_MEMORY_BYTES"
+        _jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, "EXONYM_JAX_BATCH_MEMORY_BYTES"
     )
     return not (override or "").strip() and chunk_size_divisor == 1
 
@@ -502,7 +406,7 @@ def _planned_chunks(evaluate, devices, n_items, n_points, nsamples, per_device_i
                     planner, chunk_size_divisor, chunk_plan) -> list:
     """First chunk per device, in whole evaluation blocks."""
     chunks = [
-        max(1, min(per_device_items, _models()._jax_chunk_size(n_points, nsamples, device)) // chunk_size_divisor)
+        max(1, min(per_device_items, _jax_chunk_size(n_points, nsamples, device)) // chunk_size_divisor)
         for device in devices
     ]
     # Pinned batches/CPU paths retain their conservative estimate. Accelerator
@@ -511,7 +415,7 @@ def _planned_chunks(evaluate, devices, n_items, n_points, nsamples, per_device_i
         def plan(device, chunk):
             if device.platform in ("cpu", "interpreter"):
                 return chunk
-            return planner(chunk, per_device_items, _models()._jax_batch_memory_budget_bytes(device), device)
+            return planner(chunk, per_device_items, _jax_devices._jax_batch_memory_budget_bytes(device), device)
 
         if len(devices) == 1:
             chunks = [plan(devices[0], chunks[0])]
@@ -531,7 +435,7 @@ def _planned_chunks(evaluate, devices, n_items, n_points, nsamples, per_device_i
             ]
         else:
             chunk_plan.update(zip(devices, chunks))
-    return [_models()._whole_blocks(chunk, evaluate, n_items, device) for device, chunk in zip(devices, chunks)]
+    return [_whole_blocks(chunk, evaluate, n_items, device) for device, chunk in zip(devices, chunks)]
 
 
 class _ChunkReplanner:
@@ -543,7 +447,7 @@ class _ChunkReplanner:
             per_device_items, chunk_size_divisor, chunk_plan)
 
     def __call__(self, device, chunk, working_chunk, allocation_reduced, n_items) -> int:
-        chunk = _models()._whole_blocks(min(chunk, working_chunk), self.evaluate, n_items, device)
+        chunk = _whole_blocks(min(chunk, working_chunk), self.evaluate, n_items, device)
         if self.chunk_plan is not None:
             self.chunk_plan[device] = min(self.chunk_plan[device], chunk)
         # Free memory can grow after another workload leaves. Auto
@@ -551,8 +455,8 @@ class _ChunkReplanner:
         # retry ceiling and explicit user budgets never grow.
         if (self.planner is not None and not allocation_reduced
                 and device.platform not in ("cpu", "interpreter") and _auto_budget(self.chunk_size_divisor)):
-            chunk = _models()._whole_blocks(
-                self.planner(chunk, self.per_device_items, _models()._jax_batch_memory_budget_bytes(device), device),
+            chunk = _whole_blocks(
+                self.planner(chunk, self.per_device_items, _jax_devices._jax_batch_memory_budget_bytes(device), device),
                 self.evaluate, n_items, device,
             )
             if self.chunk_plan is not None:
@@ -599,7 +503,7 @@ def _execute_chunks(evaluate, devices, chunks, first, n_items, result, replan, e
     def worker(device, offset, chunk):
         nonlocal next_start
         try:
-            with _models().jax.default_device(device):
+            with _jax_runtime.jax.default_device(device):
                 start, assigned_chunk = offset, chunk
                 # Sticky for this worker: once an allocation failed, its chunk never grows again.
                 allocation_reduced = False

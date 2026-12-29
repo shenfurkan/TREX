@@ -14,8 +14,9 @@ import math
 
 import numpy as np
 
-from trex.models.likelihoods import alias_fold_shift_days, simulate_EB, simulate_TP
-from trex.foundation._numerics import _require_positive_width, phase_bin_widths
+from trex.models.likelihoods import simulate_EB, simulate_TP
+from trex.models.prepared_observations import alias_fold_shift_days
+from trex.foundation._numerics import _require_positive_width, exposure_widths, phase_bin_widths
 
 
 def replay_representative_model(time, record, *, exptime_days, bin_integration_days, nsamples):
@@ -41,12 +42,12 @@ def replay_representative_model(time, record, *, exptime_days, bin_integration_d
                        else draw["fluxratio_comp"] < 1)
     if draw["fluxratio_comp"] < 0 or not upper_supported or type(draw.get("companion_is_host")) is not bool:
         raise ValueError("representative draw has invalid companion dilution")
-    _require_positive_width(exptime_days, "fit replay exposure")
     try:
         bin_integration_days = phase_bin_widths(bin_integration_days, values.size)
     except ValueError as exc:
         raise ValueError("fit replay requires a retained non-negative bin width [days], "
                          "or per-bin widths replayed on the observed bins") from exc
+    exptime_days = exposure_widths(exptime_days, bin_integration_days)
     if isinstance(nsamples, (bool, np.bool_)) or not isinstance(nsamples, (int, np.integer)) or nsamples <= 0:
         raise ValueError("fit replay requires positive integer supersampling")
     fraction = record.get("aperture_flux_fraction")

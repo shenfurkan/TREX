@@ -5,10 +5,7 @@ from __future__ import annotations
 from trex.runtime.logging import host_logger
 
 
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from functools import partial
-import gc
 import math
 import time as _time
 from pathlib import Path
@@ -19,7 +16,7 @@ from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavail
 from trex.foundation.physical_constants import FRACTION_PER_PART_PER_MILLION
 from trex.foundation._numerics import _normalize_probabilities
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS
-from trex.evidence.diagnostics import RESIDUAL_UNDERESTIMATE_FACTOR
+from trex.evidence.decision_residual import RESIDUAL_UNDERESTIMATE_FACTOR
 from trex.evidence.evidence_escalation_calls import (
     _BLACKJAX_SAMPLER_NAME,
     _DEFAULT_ESCALATION_WALL_SECONDS,
@@ -27,19 +24,18 @@ from trex.evidence.evidence_escalation_calls import (
     _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN,
     _bounded_escalation,
     _escalation_runtime,
-    _failing_indices,
     _importance_seed,
     _neighbor_plan_entry,
     _nested_call,
     _nested_dimensions,
     _population_blocks,
-    _scenario_name,
     _scenario_seeds,
     _target_plan_entry,
     _blackjax_likelihood_call_cap,
     _blackjax_live_points,
     NestedEvidenceUnavailableError,
 )
+from trex.evidence.decision_residual import _failing_indices, _scenario_name
 from trex.evidence.evidence_escalation_policy import (
     _MAXIMUM_ENSEMBLE_STANDARD_ERROR_NATS,
     _blackjax_accepts_stated_error,
@@ -49,15 +45,14 @@ from trex.evidence.evidence_escalation_policy import (
     _is_unresolved_nested_run,
     _nested_likelihood_call_cap,
     _scenario_record,
-    residual_could_flip_decision,
-    with_unresolved_estimates,
 )
+from trex.evidence.decision_residual import residual_could_flip_decision, with_unresolved_estimates
 from trex.evidence.marginal_likelihoods import (
     MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY,
     _period_weighted_evidences,
     unconverged_probability_mass,
 )
-from trex.evidence.mc_target import N_TARGET_SCENARIOS
+from trex.evidence.scenario_table import N_TARGET_SCENARIOS
 from trex.evidence.nested_checkpoint import NestedCheckpointPaused
 from trex.evidence.nested_controls import (
     _DEFAULT_EVIDENCE_TOLERANCE,
@@ -65,53 +60,13 @@ from trex.evidence.nested_controls import (
     _nested_estimator_requested,
     _selected_nested_estimator,
 )
-from trex.runtime.hardware import resolve_n_jobs
 from trex.runtime.hardware_resources import is_memory_exhaustion
-
-
-def _record_numerical_failure(outcome, name, exc):
-    """Record a scenario's failed supported evaluations, whichever error type carries them.
-
-    Every failure leaves the scenario unmet and the run continuing, so each
-    caller logs it at warning level with the ``trex.nested.failed`` event.
-    """
-    count = exc.count if isinstance(exc, NumericalLikelihoodError) else getattr(exc, "numerical_failure_count", 0)
-    if count:
-        outcome["numerical_failures"][name] = {"count": int(count), "reason": str(exc)}
-
-
-def _record_unmet(outcome, name, reason):
-    outcome["unmet_scenarios"].append(name)
-    outcome["unmet_reasons"][name] = reason
-    if outcome["unmet_reason"] is None:
-        outcome["unmet_reason"] = reason
-
-
-def _ensemble_extra_runs(plan, call_inputs, extra_seeds, n_live_points):
-    """Yield the additional ensemble runs in seed order, sharing workers when available."""
-    workers = resolve_n_jobs(call_inputs.get("n_jobs"))
-    if workers <= 1 or len(extra_seeds) <= 1:
-        for seed in extra_seeds:
-            yield _nested_call(plan, **call_inputs, random_seed=seed, n_live_points=n_live_points)
-        return
-    extra_inputs = {**call_inputs, "n_jobs": max(1, workers // len(extra_seeds))}
-    with ThreadPoolExecutor(max_workers=len(extra_seeds)) as pool:
-        futures = [
-            pool.submit(copy_context().run, partial(
-                _nested_call, plan, **extra_inputs, random_seed=seed, n_live_points=n_live_points,
-            ))
-            for seed in extra_seeds
-        ]
-        for future in futures:
-            yield future.result()
-
-
-def _release_card_memory() -> None:
-    import jax
-
-    gc.collect()
-    jax.clear_caches()
-    gc.collect()
+from trex.evidence.evidence_escalation_policy import (
+    _ensemble_extra_runs,
+    _record_numerical_failure,
+    _record_unmet,
+    _release_card_memory,
+)
 
 
 @_bounded_escalation

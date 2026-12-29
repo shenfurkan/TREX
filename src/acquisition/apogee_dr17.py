@@ -10,8 +10,8 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from .identity import gaia_identifier as _gaia_identifier
-from .storage import write_bytes
-from .transport import catalog_attempt
+from trex.runtime.storage import write_bytes
+from trex.runtime.transport import catalog_attempt
 from . import vizier
 
 APOGEE_DR17_URI = "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch"

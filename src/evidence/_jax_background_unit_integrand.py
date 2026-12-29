@@ -21,7 +21,7 @@ import math
 import numpy as np
 
 from trex.accelerators import _jax_models as models
-from trex.populations import priors
+from trex.populations import radius_prior
 from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _photometry_on_device, _quadratic_disc_flux, _planet_radius_quantile, _inverse_planet_eccentricity
 from trex.foundation.constants import G, Msun, Rearth, Rsun
 from trex.foundation.physical_constants import FULL_TURN_DEGREES
@@ -40,7 +40,7 @@ class BackgroundPlanetUnitIntegrand:
             raise ValueError("background TP requires the four orbit and two population dimensions")
         if not models.HAS_JAX_TREX or not models.jax.config.jax_enable_x64:
             raise RuntimeError("native background TP requires JAX/jaxoplanet float64")
-        for name in ("period_days", "exptime_days", "host_mass", "host_radius"):
+        for name in ("period_days", "host_mass", "host_radius"):
             value = getattr(reference, name)
             if isinstance(value, (bool, np.bool_)) or not math.isfinite(float(value)) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive")
@@ -132,7 +132,7 @@ class BackgroundPlanetUnitIntegrand:
             raise ValueError("background TP point must have shape (6,)")
         index = self._index(point)
         masses, radii, axes, _coefficients, _fractions, _contrasts, _clamped = self.rows
-        radius = _planet_radius_quantile(point[0], masses[index] > priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, self.flat_radius_prior)
+        radius = _planet_radius_quantile(point[0], masses[index] > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, self.flat_radius_prior)
         ecc = _inverse_planet_eccentricity(point[1])
         argp = point[2] * FULL_TURN_DEGREES
         k = radius * Rearth / (radii[index] * Rsun)

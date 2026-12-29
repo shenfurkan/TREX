@@ -9,8 +9,8 @@ from urllib.parse import urlencode, urlparse
 
 from .gaia_release import gaia_table
 from .identity import gaia_identifier as _gaia_identifier
-from .storage import write_bytes
-from .transport import AcquisitionError, AcquisitionFailure, AcquisitionTransport, catalog_attempt, fetch_tap_async
+from trex.runtime.storage import write_bytes
+from trex.runtime.transport import AcquisitionError, AcquisitionFailure, AcquisitionTransport, catalog_attempt, fetch_tap_async
 from .votable import parse_votable_bytes
 
 # Gaia DR3 documentation 1.3, section 16.3: true counterparts fall within ~100 mas,

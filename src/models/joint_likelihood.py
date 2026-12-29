@@ -11,7 +11,7 @@ from trex.models.likelihoods import simulate_EB, simulate_TP
 from trex.models.orbital_mechanics import impact_parameter
 from trex.photometry.baseline import GaussianBaseline
 from trex.photometry.observations import ObservationSet
-from trex.populations._validation import real_scalar, boolean
+from trex.foundation._validation import real_scalar, boolean
 
 
 class JointLikelihood:

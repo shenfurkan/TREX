@@ -187,7 +187,7 @@ per-sector aperture fractions onto the observed photometry.
 | `folding` | — | recommended for a folded curve: `{"odd_even_apart": True}` for a fold on twice the period, see [Inputs](inputs.md) |
 | `sector_weights` | inverse variance | folded: yes, positive weights covering exactly the scene sectors; joint: `None` |
 | `depth_ppm` | ppm | yes; `0 < depth < 10⁶` |
-| `exptime_days` | days | folded: yes, positive; joint: `None` |
+| `exptime_days` | days | folded: yes, positive; a scalar, or one per point when `bin_integration_days` is also per point; joint: `None` |
 | `input_artifacts` | path → SHA-256 | no; when omitted, the scene background file is hashed |
 | `bin_integration_days` | days | no; scalar `≥ 0` (`0` selects exposure-only integration), or one strictly positive width per photometry point |
 | `random_seed` | none | no; non-negative integer or `None`; `None` lets the run generate one seed and record it with the result or failure |
@@ -581,7 +581,7 @@ higher-level wrapper that adds the compatibility attributes.
 | `sigma` | normalized flux | Scalar shared by every point or one positive value per point |
 | `period_days` | days | Positive scalar |
 | `depth_ppm` | ppm | Positive scalar |
-| `exptime_days` | days | Positive scalar |
+| `exptime_days` | days | Positive scalar, or one per point when `bin_integration_days` is also per point |
 | `bin_integration_days` | days | Scalar `≥ 0` (`0` selects exposure-only integration), or one strictly positive width per photometry point |
 | `sector_weights` | inverse variance | Required: positive weights covering the observed sectors |
 | `u1`, `u2` | none | Explicit target coefficients; both or neither. Unset uses the target atmosphere lookup |

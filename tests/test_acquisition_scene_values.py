@@ -2,10 +2,14 @@
 
 import pytest
 
-from trex.acquisition.scene_values import (
-    SceneBuildError, flame_neighbor_properties, initial_neighbor_properties, select_neighbor_properties,
-    starhorse_neighbor_values, supplemental_neighbor_properties,
-    tic_neighbor_values, uncertainty_envelope,
+from trex.acquisition.scene_values import SceneBuildError, tic_neighbor_values
+from trex.acquisition.catalog_host_values import (
+    flame_neighbor_properties,
+    initial_neighbor_properties,
+    select_neighbor_properties,
+    starhorse_neighbor_values,
+    supplemental_neighbor_properties,
+    uncertainty_envelope,
 )
 
 
@@ -61,7 +65,7 @@ def test_supplemental_neighbor_prefers_valid_flame_over_starhorse():
 
 
 def test_gspphot_main_sequence_relation_refuses_an_evolved_log_g():
-    from trex.acquisition.scene_values import _gspphot_main_sequence
+    from trex.acquisition.catalog_host_values import _gspphot_main_sequence
 
     main_sequence, reason = _gspphot_main_sequence(5800.0, 3.5)
     assert reason is None and main_sequence["mass_solar"] > 0
@@ -315,7 +319,7 @@ def test_colourless_m_dwarf_passes_the_capability_gate_on_the_eq1_domain_bound()
 def test_flame_without_evolutionary_stage_is_admitted_by_its_documented_flags():
     # Gaia DR3: flags_flame "00" = nothing to report, parallax used; evolstage_flame may be null
     # (live TOI-181 b neighbour 6552346104699487872, 2026-11-08: mass 1.016, radius 1.629, age 10.4 Gyr).
-    from trex.acquisition.scene_values import flame_neighbor_properties
+    from trex.acquisition.catalog_host_values import flame_neighbor_properties
 
     values = flame_neighbor_properties({"mass_flame": 1.016, "radius_flame": 1.629, "flags_flame": "00",
                                         "evolstage_flame": None, "age_flame_gyr": 10.4}, "n")

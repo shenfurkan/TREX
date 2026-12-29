@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from trex.accelerators import _jax_models as models
+from trex.accelerators import _jax_dispatch, _jax_models as models
 from trex.accelerators import _kepler_culling as culling
 from trex.accelerators._jax_batch import (
     OrderedBlockPipeline, _required_bytes, contiguous_range, evaluation_block, pad_to_block,
@@ -326,7 +326,7 @@ class NativeUnitCubeBatch:
     def _evaluate_points(self):
         if len(self.points) == 0:
             return np.empty(0, dtype=np.float64)
-        result = models._run_jax_chunks(len(self.points), len(self.reference.time), self.reference.nsamples,
+        result = _jax_dispatch._run_jax_chunks(len(self.points), len(self.reference.time), self.reference.nsamples,
                                         self, 1)
         # The shared auto-device pilot can demote a failed accelerator. A
         # supported numerical/dtype/callback failure is not merely a slower

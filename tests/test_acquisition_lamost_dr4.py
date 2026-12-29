@@ -9,7 +9,7 @@ from astropy.io.votable.tree import Info
 from astropy.table import MaskedColumn, Table
 
 from trex.acquisition.metallicity import acquire_metallicity
-from trex.acquisition.transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
+from trex.runtime.transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
 
 TARGET = {"source_id": "991", "ra_deg": 81.0, "dec_deg": 21.0, "reference_epoch_jyear": 2016.0,
           "pmra_mas_per_year": 0.0, "pmdec_mas_per_year": 0.0}

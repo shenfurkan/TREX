@@ -10,7 +10,8 @@ its separation [arcsec] (Giacalone et al. 2021, AJ 161, 24, DOI
 import numpy as np
 import pytest
 
-from trex.app.scene import MEASURED_CONTRAST_CURVE_KIND, TargetScene
+from trex.app.scene import TargetScene
+from trex.acquisition.contrast_curve import MEASURED_CONTRAST_CURVE_KIND
 from trex.app.target import target
 from trex.foundation.physical_constants import SECONDS_PER_DAY
 from trex.populations.companion_imaging import imaging_log_prior

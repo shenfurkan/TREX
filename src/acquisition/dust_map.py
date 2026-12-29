@@ -39,8 +39,8 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.wcs.utils import pixel_to_skycoord, skycoord_to_pixel
 
-from .storage import write_bytes
-from .transport import AcquisitionTransport
+from trex.runtime.storage import write_bytes
+from trex.runtime.transport import AcquisitionTransport
 from .trilegal_errors import TrilegalUnavailableError
 
 FIELD_AREA_SQ_DEG = 0.1

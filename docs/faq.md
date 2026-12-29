@@ -91,7 +91,7 @@ differences. Do not treat either number as ground truth.
 
 ### Which version is this documentation for?
 
-These pages describe TREX 1.0.5. Check `python -m pip show trex` and use the
+These pages describe TREX 1.0.6.dev0. Check `python -m pip show trex` and use the
 corresponding release tag for another installed version. The
 [changelog](../CHANGELOG.md) lists what each release changed.
 For earlier `trex.toi` releases, see the [aperture correction](inputs.md#flux-and-its-uncertainty).

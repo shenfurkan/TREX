@@ -8,7 +8,8 @@ import pytest
 
 from tests.trex.evidence.escalation_support import _base_kwargs, _binding_evidence
 from trex.evidence import evidence_escalation_run, mc_importance, nested_controls
-from trex.evidence.nested_checkpoint import CheckpointInputMismatch
+from trex.evidence import evidence_escalation_policy
+from trex.foundation.errors import CheckpointInputMismatch
 
 
 @pytest.mark.parametrize(
@@ -29,6 +30,7 @@ def test_nested_escalation_does_not_hide_a_checkpoint_failure(monkeypatch, tmp_p
 
     monkeypatch.setattr(dynesty.DynamicNestedSampler, "run_nested", base_run_only)
     monkeypatch.setattr(evidence_escalation_run, "_MAXIMUM_ENSEMBLE_STANDARD_ERROR_NATS", 0.)
+    monkeypatch.setattr(evidence_escalation_policy, "_MAXIMUM_ENSEMBLE_STANDARD_ERROR_NATS", 0.)
     calls = 0
     failed = False
     failure = error_type(message)

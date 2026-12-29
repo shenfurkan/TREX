@@ -4,9 +4,12 @@ import math
 from typing import List, Tuple
 
 from trex.populations.background import (
-    TRILEGAL_FOOTER_MARKER, TRILEGAL_LOGG_COLUMN, TRILEGAL_LOGTE_COLUMN,
-    TRILEGAL_MASS_COLUMN, TRILEGAL_METALLICITY_COLUMN, TRILEGAL_TESS_COLUMN,
+    TRILEGAL_LOGG_COLUMN,
+    TRILEGAL_LOGTE_COLUMN,
+    TRILEGAL_MASS_COLUMN,
+    TRILEGAL_TESS_COLUMN,
 )
+from trex.populations.trilegal_table import TRILEGAL_FOOTER_MARKER, TRILEGAL_METALLICITY_COLUMN
 from .trilegal_errors import TrilegalUnavailableError
 
 TRILEGAL_NORMAL_TERMINATION = "#TRILEGAL normally terminated"

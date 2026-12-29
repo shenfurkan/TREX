@@ -8,12 +8,13 @@ import numpy as np
 import pytest
 
 from trex.app.aij_loader import read_aij_observation
-from trex.app.engine import run_observation_vetting
+from trex.app.observation_vetting import run_observation_vetting
 from trex.app.observation_io import export_observation_input
 from trex.app.run import load_input
 from trex.app.scene import TargetScene
 from trex.evidence.marginal_likelihoods import TARGET_SCENARIO_SPECS, NEIGHBOR_SCENARIO_NAMES
-from trex.evidence.nested_checkpoint import CheckpointInputMismatch, NestedCheckpointPaused
+from trex.evidence.nested_checkpoint import NestedCheckpointPaused
+from trex.foundation.errors import CheckpointInputMismatch
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.models.joint_likelihood import JointLikelihood
 from trex.photometry.observations import ObservationSet
@@ -193,7 +194,7 @@ import os, signal, sys
 from pathlib import Path
 from time import monotonic
 from tests.fixtures.joint_observations import joint_case
-from trex.app.engine import run_observation_vetting
+from trex.app.observation_vetting import run_observation_vetting
 
 def die_at_first_scenario(step, **update):
     if step == "Scenario TP":

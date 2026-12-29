@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
-from trex.evidence.mc_target import _SCENARIO_NAMES, scenario_period_log_priors
+from trex.evidence.scenario_table import _SCENARIO_NAMES, scenario_period_log_priors
 from trex.evidence.period_evidence import _save_cursor, evaluate_period_measure
 from trex.evidence.period_posterior import PeriodMeasure
 

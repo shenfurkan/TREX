@@ -10,7 +10,7 @@ from trex.acquisition.gaia_sources import (
     GAIA_DR3_REFERENCE_EPOCH_JYEAR, GAIA_SOURCE_COLUMNS, GaiaReleaseError, fetch_gaia_sources,
     gaia_position_at_epoch, normalize_and_match_gaia,
 )
-from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
+from trex.runtime.transport import AcquisitionError, AcquisitionFailure
 
 
 def _response(status="OK", source_id="9000000000000000001", ref_epoch="2016.0", ra="1.0"):

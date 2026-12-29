@@ -148,7 +148,8 @@ def resolve_target_mass(target: Dict[str, Any], tic_mass) -> tuple:
     mass_solar_err, field_source)``; ``field_source`` is ``None`` exactly when
     no permitted source applies.
     """
-    from .scene_values import SceneBuildError, flame_neighbor_properties
+    from .scene_values import SceneBuildError
+    from trex.acquisition.catalog_host_values import flame_neighbor_properties
 
     try:
         flame = flame_neighbor_properties(target, str(target.get("source_id", "target")))

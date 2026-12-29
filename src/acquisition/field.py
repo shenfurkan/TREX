@@ -6,9 +6,9 @@ from uuid import uuid4
 from .gaia_crossmatch import dr2_counterparts, query_gaia_neighborhood
 from .gaia_sources import GAIA_CONE_QUERY_FILE, fetch_gaia_sources, normalize_and_match_gaia
 from .identity import gaia_identifier
-from .storage import write_json
+from trex.runtime.storage import write_json
 from .tic import TIC_TARGET_QUERY_FILE, fetch_tic_by_gaia_batch, fetch_tic_cone, fetch_tic_target, tic_neighbor_entry
-from .transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
+from trex.runtime.transport import AcquisitionError, AcquisitionTransport, NetworkPolicy
 
 FIELD_CONTEXT_FILE = "field_context.json"
 TIC_NEIGHBORS_QUERY_FILE = "tic_neighbors_query.json"

@@ -19,14 +19,11 @@ import zipfile
 import numpy as np
 
 from trex.foundation.errors import TrexEvidenceUnavailableError
+from trex.foundation.errors import CheckpointInputMismatch
 
 
 class NestedCheckpointPaused(TrexEvidenceUnavailableError):
     """An operational deadline retained state for a later bounded session."""
-
-
-class CheckpointInputMismatch(ValueError):
-    """Retained execution state belongs to different integration inputs."""
 
 
 checkpoint_context = ContextVar("trex_nested_checkpoint", default=None)
@@ -257,7 +254,7 @@ class SamplerCheckpoint:
         # total would overshoot the continuous run's.
         pool = getattr(sampler, "pool", None)
         if pool is not None and getattr(pool, "_processes", 0) > 0:
-            from trex.evidence.nested_sampling import _flush_worker_monitored_counter, _monitored_likelihood_count
+            from trex.evidence.monitored_calls import _flush_worker_monitored_counter, _monitored_likelihood_count
 
             pool.map(_flush_worker_monitored_counter, range(int(pool._processes)), chunksize=1)
             calls = _monitored_likelihood_count()

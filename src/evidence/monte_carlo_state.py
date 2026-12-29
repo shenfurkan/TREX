@@ -12,10 +12,9 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from trex.evidence.nested_checkpoint import (
-    CheckpointInputMismatch, NestedCheckpointPaused, _save_archive, checkpoint_identity,
-)
-from trex.stellar_light.host_limb_darkening import MC_LDC_ROLE as MC_LDC_ROLE
+from trex.evidence.nested_checkpoint import NestedCheckpointPaused, _save_archive, checkpoint_identity
+from trex.foundation.errors import CheckpointInputMismatch
+from trex.stellar_light.limb_darkening_grid import MC_LDC_ROLE as MC_LDC_ROLE
 
 MC_LDC_UNAVAILABLE = "provenance unavailable (state written before limb-darkening provenance was recorded)"
 INITIAL_MC_CHECKPOINT = "initial-mc.npz"

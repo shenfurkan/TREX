@@ -1,235 +1,40 @@
 """Calibrated detector-response operations for target-pixel scenes."""
 
-import json
 import math
 from functools import lru_cache
-import re
 from io import BytesIO
-from datetime import datetime, timezone
-from fractions import Fraction
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
 
 from .gaia_sources import gaia_position_at_epoch
-from .photometry import STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T, STASSUN_2019_EQ2_G_MINUS_T
-from .storage import write_bytes, write_json
-from .transport import AcquisitionError
+from trex.runtime.storage import write_bytes, write_json
+from trex.runtime.transport import AcquisitionError
 from trex.runtime.logging import host_logger
-
-# Official SPOC PRF product geometry, from PRF_BASE_URL + start_s0001/00README.txt and
-# start_s0004/00README.txt (STScI).
-TESS_PRF_PHYSICAL_PIXELS_PER_AXIS = 13
-TESS_PRF_SAMPLES_PER_PIXEL = 9
-TESS_PRF_ARRAY_PIXELS_PER_AXIS = TESS_PRF_PHYSICAL_PIXELS_PER_AXIS * TESS_PRF_SAMPLES_PER_PIXEL
-PRF_BASE_URL = "https://archive.stsci.edu/missions/tess/models/prf_fitsfiles/"
-_GRID_FILE_PATTERN = re.compile(r'href="(tess\d+-prf-(\d)-(\d)-row(\d{4})-col(\d{4})\.fits)"')
-
-
-class ApertureSceneError(RuntimeError):
-    """Required aperture-scene evidence is absent, invalid, or inapplicable."""
-
-
-class MissingCatalogPhotometry(ApertureSceneError):
-    """The catalogue lacks a required measured flux, not a failed calculation."""
-
-
-CATALOG_METHOD_ID = "giacalone2021-gaussian-psf-catalog-flux-ratio-v1"
-CATALOG_METHOD_REFERENCE = "10.3847/1538-3881/abc6af"
-# Giacalone et al. (2021), Sec. 2.1: "we adopt a standard deviation of 0.75
-# pixels for all stars, regardless of CCD location".
-GIACALONE_2021_PSF_SIGMA_PIXELS = Fraction(3, 4)
-# Stassun et al. (2019), TIC v8 Gaia-to-TESS magnitude relation.
-TESS_MAGNITUDE_RELATION_REFERENCE = "10.3847/1538-3881/ab3467"
-
-
-def gaussian_psf_aperture_throughput(aperture_mask, x_pixel, y_pixel, sigma_pixels):
-    """Return the fraction of a unit-flux circular Gaussian PSF inside the aperture.
-
-    Pixel ``(row j, column i)`` spans ``[i - 1/2, i + 1/2] x [j - 1/2, j + 1/2]``
-    in the zero-based astropy convention, so the integral of the separable
-    Gaussian over each pixel is a product of two error-function differences.
-    """
-    from scipy.special import erf
-
-    sigma = float(sigma_pixels)
-    if not math.isfinite(sigma) or sigma <= 0.0:
-        raise ApertureSceneError("Gaussian PSF width must be positive and finite")
-    if not math.isfinite(float(x_pixel)) or not math.isfinite(float(y_pixel)):
-        raise ApertureSceneError("Gaussian PSF centre must be finite")
-    rows, columns = np.nonzero(np.asarray(aperture_mask, dtype=bool))
-    half = float(Fraction(1, 2))
-    scale = sigma * math.sqrt(2.0)
-    along_x = half * (erf((columns + half - x_pixel) / scale) - erf((columns - half - x_pixel) / scale))
-    along_y = half * (erf((rows + half - y_pixel) / scale) - erf((rows - half - y_pixel) / scale))
-    return float(math.fsum((along_x * along_y).tolist()))
-
-
-def catalog_tess_magnitudes(sources):
-    """Return each source's (TESS magnitude, Stassun et al. relation).
-
-    The first source is the target: its TESS magnitude sets every relative flux
-    and must be measured. A source without a finite G magnitude uses the
-    measured G_RP offset when G_RP is present; a source with neither magnitude
-    is refused, named, because no retained epoch-matched observation bounds its
-    TESS flux.
-    """
-    from .photometry import tess_magnitude_from_gaia_photometry
-
-    magnitudes, unavailable = [], []
-    for index, row in enumerate(sources):
-        source_id = str(row.get("source_id") or "unknown-source")
-        magnitude, relation = tess_magnitude_from_gaia_photometry(
-            row.get("phot_g_mean_mag"), row.get("phot_bp_mean_mag"), row.get("phot_rp_mean_mag"))
-        if magnitude is not None and relation is not None and math.isfinite(float(magnitude)):
-            magnitudes.append((float(magnitude), relation))
-            continue
-        if index == 0:
-            unavailable.append("{0} (target lacks measured G and G_RP magnitudes)".format(source_id))
-        else:
-            unavailable.append(
-                "{0} (no measured G or G_RP magnitude and no epoch-matched TESS-band flux ceiling)".format(source_id))
-    if unavailable:
-        raise MissingCatalogPhotometry(
-            "archival Gaia source(s) {0} have neither a measured G nor G_RP magnitude in the retained Gaia DR3 "
-            "rows. Gaia omits a mean G magnitude for sources with fewer than 10 valid G transits and after the "
-            "poor-SSC photometric filter (Gaia Collaboration et al. 2021, A&A 649, A1, Sec. 7.1.2; Riello et al. "
-            "2021, A&A 649, A3, Sec. 8.2; Gaia EDR3/DR3 known issues); a measured G_RP is used when present, but "
-            "these sources have neither magnitude. A Gaia DR2 catalogue G from the TIC is a measurement at the "
-            "2014-2016 epoch, not an upper bound on the source's TESS-epoch flux: a variable source can brighten "
-            "by more than the 0.1 mag DR2-to-DR3 G-band scatter, and no retained TESS-band measurement or "
-            "background model bounds that flux. The catalog flux-ratio scene cannot model these sources".format(
-                ", ".join(unavailable)))
-    return magnitudes
-
-
-# Flux ratio between the brightest Eq. (1) colour-domain T and Eq. (2)'s solar-colour T (3.19x).
-EQ2_BRIGHT_END_FLUX_FACTOR = 10.0 ** (0.4 * (STASSUN_2019_EQ1_DOMAIN_MAX_G_MINUS_T - STASSUN_2019_EQ2_G_MINUS_T))
-
-
-def colourless_aperture_upper_fraction(aperture_flux, total=1.0):
-    """Bright-end share holding other aperture fluxes fixed, not a credibility limit."""
-    bright = aperture_flux * EQ2_BRIGHT_END_FLUX_FACTOR
-    return bright / (total - aperture_flux + bright)
-
-
-def catalog_source_contributions(aperture, positions, magnitudes, relative_fluxes, sector):
-    """Giacalone et al. (2021) Sec. 2.1 flux shares: catalog flux times Gaussian-PSF aperture throughput.
-
-    Returns ``(contributions, total)``; ``relative_fluxes`` are linear TESS
-    fluxes relative to the target, ``total`` their summed aperture flux.
-    A non-target source placed by Stassun Eq. (2) (no valid colour) also carries
-    ``aperture_flux_fraction_upper_95``: its fraction at the brightest T that Eq. (1)
-    assigns in TICv8's colour domain. That is a domain bound, not a 95% statistical
-    limit; the key is the one host scenarios read for a source's upper fraction.
-    """
-    sigma = float(GIACALONE_2021_PSF_SIGMA_PIXELS)
-    throughputs = [gaussian_psf_aperture_throughput(aperture, source["x_pixel"], source["y_pixel"], sigma)
-                   for source in positions]
-    aperture_fluxes = [flux * throughput for flux, throughput in zip(relative_fluxes, throughputs)]
-    total = math.fsum(aperture_fluxes)
-    if not math.isfinite(total) or total <= 0.0:
-        raise ApertureSceneError("no modeled catalog source flux falls inside the sector {0} SPOC aperture".format(sector))
-    contributions = []
-    for source, (magnitude, relation), flux, throughput, aperture_flux in zip(
-            positions, magnitudes, relative_fluxes, throughputs, aperture_fluxes):
-        contributions.append({
-            "source_id": source["source_id"], "is_target": bool(source["is_target"]),
-            "x_pixel": float(source["x_pixel"]), "y_pixel": float(source["y_pixel"]),
-            "tess_mag": magnitude, "tess_mag_relation": relation, "relative_total_flux": flux,
-            "aperture_throughput": throughput, "relative_aperture_flux": aperture_flux,
-            "aperture_flux_fraction": aperture_flux / total,
-        })
-        if relation == "stassun2019-eq2-no-valid-color" and not source["is_target"]:
-            contributions[-1]["aperture_flux_fraction_upper_95"] = colourless_aperture_upper_fraction(
-                aperture_flux, total)
-    return contributions, total
-
-
-def load_empirical_prf_template(path):
-    """Load and normalize a finite, nonnegative empirical PRF FITS image."""
-    try:
-        from astropy.io import fits
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError("astropy is required to read the calibrated PRF FITS template") from exc
-    try:
-        with fits.open(path, memmap=False) as hdul:
-            template = np.asarray(hdul[0].data, dtype=float)
-    except (OSError, ValueError, IndexError) as exc:
-        raise RuntimeError("calibrated PRF template FITS is unreadable") from exc
-    if template.ndim != 2 or template.size == 0 or not np.all(np.isfinite(template)) or np.any(template < 0.0):
-        raise RuntimeError("calibrated PRF template must be a finite non-negative 2-D image")
-    total = float(np.sum(template))
-    if total <= 0.0:
-        raise RuntimeError("calibrated PRF template has zero total response")
-    return template / total
-
-
-def validate_official_prf_fits(path):
-    """Validate documented STScI PRF arrays and metadata without normalizing."""
-    from astropy.io import fits
-
-    try:
-        with fits.open(path, memmap=False) as hdul:
-            primary = hdul[0]
-            template = np.asarray(primary.data, dtype=float)
-            uncertainty = np.asarray(hdul[1].data, dtype=float)
-            samples_per_pixel = int(primary.header["NSAMP"])
-            datatype = str(primary.header["DATATYPE"]).strip()
-    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
-        raise RuntimeError("official TESS PRF FITS structure is unreadable") from exc
-    expected_shape = (TESS_PRF_ARRAY_PIXELS_PER_AXIS, TESS_PRF_ARRAY_PIXELS_PER_AXIS)
-    if template.shape != expected_shape or uncertainty.shape != expected_shape:
-        raise RuntimeError("official TESS PRF FITS arrays do not match the documented dimensions")
-    if samples_per_pixel != TESS_PRF_SAMPLES_PER_PIXEL or datatype != "PRF":
-        raise RuntimeError("official TESS PRF FITS metadata does not match the documented product")
-    if not np.all(np.isfinite(template)) or np.any(template < 0.0) or not np.any(template > 0.0):
-        raise RuntimeError("official TESS PRF image must contain finite non-negative response values")
-    if not np.all(np.isfinite(uncertainty)) or np.any(uncertainty < 0.0):
-        raise RuntimeError("official TESS PRF uncertainty image must be finite and non-negative")
-    return {"array_shape": [int(template.shape[0]), int(template.shape[1])],
-            "physical_pixels_per_axis": TESS_PRF_PHYSICAL_PIXELS_PER_AXIS,
-            "samples_per_pixel": samples_per_pixel}
-
-
-def target_detector_position(cube):
-    """Resolve target CCD position from the TPF aperture WCS and CRVALnP [pixels].
-
-    Uses the loaded cube's ``aperture_header`` (TPF HDU 2); only a cube without
-    it reopens ``cube["path"]``.
-    """
-    from astropy.io import fits
-    from astropy.wcs import WCS
-
-    header = cube["header"]
-    try:
-        camera = int(header["CAMERA"])
-        ccd = int(header["CCD"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RuntimeError("candidate TPF header lacks a usable CAMERA/CCD assignment") from exc
-    aperture_header = cube.get("aperture_header")
-    if aperture_header is None:
-        with fits.open(cube["path"], memmap=False) as hdul:
-            aperture_header = hdul[2].header.copy()
-    try:
-        corner_column = float(aperture_header["CRVAL1P"])
-        corner_row = float(aperture_header["CRVAL2P"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RuntimeError("TPF aperture header lacks the physical-WCS CRVAL1P/CRVAL2P keywords") from exc
-    wcs = equatorial_celestial_wcs(WCS(aperture_header))
-    if wcs is None:
-        raise RuntimeError("TPF aperture WCS is not a two-axis equatorial celestial WCS")
-    # CRPIX is the target's observation-epoch WCS reference, not RA_OBJ/DEC_OBJ.
-    local_x, local_y = (float(value) - 1.0 for value in wcs.wcs.crpix)
-    ny, nx = cube["flux"].shape[1:]
-    if not (0.0 <= local_x < nx and 0.0 <= local_y < ny):
-        raise RuntimeError("target sky position projects outside the ingested TPF cutout")
-    if not (math.isfinite(local_x) and math.isfinite(local_y)):
-        raise RuntimeError("target pixel position is not finite")
-    return {"local_x": local_x, "local_y": local_y, "absolute_column": corner_column + local_x,
-            "absolute_row": corner_row + local_y, "camera": camera, "ccd": ccd}
-
+from trex.acquisition.tpf import ApertureSceneError, pipeline_aperture_mask
+from trex.acquisition.aperture_prf import (
+    acquire_official_prf,
+    equatorial_celestial_wcs,
+    load_empirical_prf_template,
+    TESS_PRF_PHYSICAL_PIXELS_PER_AXIS as TESS_PRF_PHYSICAL_PIXELS_PER_AXIS,
+    TESS_PRF_SAMPLES_PER_PIXEL as TESS_PRF_SAMPLES_PER_PIXEL,
+    TESS_PRF_ARRAY_PIXELS_PER_AXIS as TESS_PRF_ARRAY_PIXELS_PER_AXIS,
+    validate_official_prf_fits as validate_official_prf_fits,
+    target_detector_position as target_detector_position,
+)
+from trex.acquisition.aperture_catalog import (
+    CATALOG_METHOD_ID,
+    CATALOG_METHOD_REFERENCE,
+    GIACALONE_2021_PSF_SIGMA_PIXELS,
+    TESS_MAGNITUDE_RELATION_REFERENCE,
+    catalog_source_contributions,
+    catalog_tess_magnitudes,
+    MissingCatalogPhotometry as MissingCatalogPhotometry,
+    gaussian_psf_aperture_throughput as gaussian_psf_aperture_throughput,
+    EQ2_BRIGHT_END_FLUX_FACTOR as EQ2_BRIGHT_END_FLUX_FACTOR,
+    colourless_aperture_upper_fraction as colourless_aperture_upper_fraction,
+)
 
 def aperture_reach_arcsec(cube):
     """Radius [arcsec] around the target that holds every star able to light the SPOC aperture.
@@ -260,125 +65,6 @@ def _catalog_aperture_reach(header, mask):
     return (farthest + 4.0 * float(GIACALONE_2021_PSF_SIGMA_PIXELS)) * scale_arcsec
 
 
-def _retained_official_prf(output, position, sector, camera, ccd):
-    """Reuse a validated PRF product retained for the same detector grid selection."""
-    for manifest in sorted(output.glob("prf_query_*.json")):
-        try:
-            record = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (not isinstance(record, dict) or record.get("status") != "available"
-                or record.get("sector") != sector or record.get("camera") != camera
-                or record.get("ccd") != ccd):
-            continue
-        listing = record.get("listing")
-        product = record.get("product")
-        if not isinstance(listing, dict) or not isinstance(product, dict):
-            continue
-        listing_name, product_name = listing.get("path"), product.get("path")
-        if (not isinstance(listing_name, str) or not isinstance(product_name, str)
-                or Path(listing_name).name != listing_name or Path(product_name).name != product_name):
-            continue
-        listing_path, product_path = output / listing_name, output / product_name
-        if not listing_path.is_file() or not product_path.is_file():
-            continue
-        try:
-            body = listing_path.read_bytes()
-        except OSError:
-            continue
-        grid = [(int(row), int(col)) for _name, cam, chip, row, col in
-                _GRID_FILE_PATTERN.findall(body.decode("utf-8", errors="replace"))
-                if int(cam) == camera and int(chip) == ccd]
-        if not grid:
-            continue
-        row, column = min(grid, key=lambda item: (item[0] - position["absolute_row"]) ** 2
-                          + (item[1] - position["absolute_column"]) ** 2)
-        field = product.get("field_position")
-        if not isinstance(field, dict) or field.get("row") != row or field.get("column") != column:
-            continue
-        try:
-            structure = validate_official_prf_fits(product_path)
-        except RuntimeError:
-            continue
-        return product_path, {**record, "product_structure": structure}
-    return None
-
-
-def acquire_official_prf(cube, output_dir, transport):
-    """Retain the STScI listing and nearest validated detector PRF for a TPF."""
-    position = target_detector_position(cube)
-    sector = cube["sector"]
-    if isinstance(sector, bool) or not isinstance(sector, int) or sector < 1:
-        raise ValueError("sector must be a positive integer")
-    camera, ccd = position["camera"], position["ccd"]
-    if camera not in range(1, 5) or ccd not in range(1, 5):
-        raise ValueError("TESS camera and CCD must be between 1 and 4")
-    output = Path(output_dir)
-    retained = _retained_official_prf(output, position, sector, camera, ccd)
-    if retained is not None:
-        return retained
-    directory = "start_s0001" if sector <= 3 else "start_s0004"
-    url = f"{PRF_BASE_URL}{directory}/cam{camera}_ccd{ccd}/"
-    body = transport._http_get_bytes(url, "text/html")
-    if body is None:
-        failure = transport.transport_failures[-1] if transport.transport_failures else None
-        detail = getattr(failure, "reason", None)
-        reason = "STScI PRF listing request failed" + (f": {detail}" if detail else "")
-        error = AcquisitionError(reason, retryable=bool(failure and failure.retryable))
-        error.network_failure = failure
-        raise error
-    identifier = uuid4().hex
-    listing = output / f"prf_grid_{identifier}.html"
-    write_bytes(listing, body)
-    retrieved = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    record = {"status": "in-progress", "sector": sector, "camera": camera, "ccd": ccd,
-              "detector_position": position, "listing": {"path": listing.name, "uri": url, "retrieved_utc": retrieved}}
-    manifest = output / f"prf_query_{identifier}.json"
-    write_json(manifest, record)
-    grid = [(int(row), int(col), name) for name, cam, chip, row, col in
-            _GRID_FILE_PATTERN.findall(body.decode("utf-8", errors="replace"))
-            if int(cam) == camera and int(chip) == ccd]
-    if not grid:
-        record.update(status="unavailable", reason="STScI PRF listing has no matching detector grid")
-        write_json(manifest, record)
-        raise AcquisitionError(record["reason"])
-    row, column, name = min(grid, key=lambda item: (item[0] - position["absolute_row"]) ** 2
-                            + (item[1] - position["absolute_column"]) ** 2)
-    product = output / f"prf_{identifier}.fits"
-    downloaded = transport.download(url + name, product)
-    if downloaded is None:
-        failure = transport.transport_failures[-1] if transport.transport_failures else None
-        detail = getattr(failure, "reason", None)
-        record.update(status="unavailable", reason="STScI PRF FITS download failed"
-                      + (f": {detail}" if detail else ""))
-        if failure is not None:
-            record["network_failure"] = failure.to_manifest()
-        write_json(manifest, record)
-        error = AcquisitionError(record["reason"], retryable=bool(failure and failure.retryable))
-        error.network_failure = failure
-        raise error
-    record["product"] = {"path": product.name, "uri": url + name, "retrieved_utc":
-                         datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                         "field_position": {"row": row, "column": column}}
-    try:
-        record["product_structure"] = validate_official_prf_fits(product)
-    except RuntimeError as exc:
-        record.update(status="unavailable", reason=str(exc))
-        write_json(manifest, record)
-        raise AcquisitionError("STScI PRF FITS validation failed") from exc
-    record["status"] = "available"
-    write_json(manifest, record)
-    return product, record
-
-
-def pipeline_aperture_mask(aperture, shape):
-    """Select SPOC pipeline-aperture bit 1 and require a nonempty matching image."""
-    mask = (np.asarray(aperture) & 2) != 0
-    if mask.shape != shape or not np.any(mask):
-        raise ApertureSceneError("TPF has no declared SPOC pipeline aperture mask")
-    return mask
-
-
 def out_of_transit_image(cube, in_transit):
     """Median native electron/s TPF pixels outside the supplied transit mask."""
     time = np.asarray(cube.get("time"), dtype=float)
@@ -395,23 +81,6 @@ def out_of_transit_image(cube, in_transit):
     if not np.all(np.isfinite(image)):
         raise ApertureSceneError("out-of-transit TPF image is non-finite")
     return image
-
-
-def equatorial_celestial_wcs(wcs):
-    """Return a two-axis equatorial RA/Dec WCS, refusing swapped or non-equatorial axes."""
-    try:
-        if not bool(wcs.has_celestial):
-            return None
-        celestial = wcs.celestial
-        if celestial.pixel_n_dim != 2 or celestial.world_n_dim != 2:
-            return None
-        if (celestial.wcs.lng, celestial.wcs.lat) != (0, 1):
-            return None
-        if (celestial.wcs.lngtyp, celestial.wcs.lattyp) != ("RA", "DEC"):
-            return None
-    except (AttributeError, TypeError, ValueError):
-        return None
-    return celestial
 
 
 def source_positions(wcs_header, target, neighbors, epoch_jyear=None, *, wcs_factory=None):

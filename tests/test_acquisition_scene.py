@@ -17,10 +17,11 @@ from pathlib import Path
 import pytest
 
 from trex.acquisition import scene as scene_module
+from trex.acquisition import scene_inputs
 from trex.acquisition.aperture import catalog_source_contributions, catalog_tess_magnitudes
 from trex.acquisition.scene import acquire_target_scene
-from trex.acquisition.storage import write_json
-from trex.acquisition.transport import AcquisitionError
+from trex.runtime.storage import write_json
+from trex.runtime.transport import AcquisitionError
 from trex.acquisition.trilegal import FIELD_SUBMISSION
 from trex.acquisition.trilegal_errors import TrilegalUnavailableError
 from trex.target import target
@@ -473,7 +474,7 @@ def test_target_separations_match_the_per_neighbour_projection():
 
 def test_mist_release_refuses_symlinks_and_an_unreadable_receipt(tmp_path):
     from types import SimpleNamespace
-    from trex.acquisition.scene import _mist_archive
+    from trex.acquisition.scene_inputs import _mist_archive
 
     name = "MIST_v1.2_vvcrit0.0_UBVRIplus.txz"
     real = tmp_path / "real.txz"
@@ -490,11 +491,11 @@ def test_mist_release_refuses_symlinks_and_an_unreadable_receipt(tmp_path):
 
 def test_mist_release_downloads_once_and_records_a_utc_retrieval(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from trex.acquisition.scene import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
+    from trex.acquisition.scene_inputs import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
 
     name = "MIST_v1.2_vvcrit0.0_UBVRIplus.txz"
     synthetic = b"synthetic"
-    monkeypatch.setattr(scene_module, "MIST_RELEASE_SHA256", hashlib.sha256(synthetic).hexdigest())
+    monkeypatch.setattr(scene_inputs, "MIST_RELEASE_SHA256", hashlib.sha256(synthetic).hexdigest())
     downloads = []
 
     def download(url, path):
@@ -526,10 +527,10 @@ def test_mist_release_downloads_once_and_records_a_utc_retrieval(tmp_path, monke
 
 def test_mist_release_discards_a_route_with_wrong_bytes_for_the_next(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from trex.acquisition.scene import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
+    from trex.acquisition.scene_inputs import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
 
     published = b"synthetic published release"
-    monkeypatch.setattr(scene_module, "MIST_RELEASE_SHA256", hashlib.sha256(published).hexdigest())
+    monkeypatch.setattr(scene_inputs, "MIST_RELEASE_SHA256", hashlib.sha256(published).hexdigest())
     downloads, absent_before_alternate = [], []
 
     def download(url, path):
@@ -553,9 +554,9 @@ def test_mist_release_discards_a_route_with_wrong_bytes_for_the_next(tmp_path, m
 
 def test_mist_release_with_two_wrong_routes_leaves_no_archive(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from trex.acquisition.scene import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
+    from trex.acquisition.scene_inputs import MIST_ALTERNATE_URL, MIST_URL, _mist_archive
 
-    monkeypatch.setattr(scene_module, "MIST_RELEASE_SHA256", hashlib.sha256(b"published").hexdigest())
+    monkeypatch.setattr(scene_inputs, "MIST_RELEASE_SHA256", hashlib.sha256(b"published").hexdigest())
 
     def download(url, path):
         path.write_bytes(b"wrong bytes from " + url.encode("utf-8"))
@@ -571,7 +572,7 @@ def test_mist_release_with_two_wrong_routes_leaves_no_archive(tmp_path, monkeypa
 
 
 def test_a_retained_scene_stage_with_other_source_ids_is_not_reused(tmp_path, monkeypatch):
-    from trex.acquisition.scene import _find_available
+    from trex.acquisition.scene_inputs import _find_available
 
     write_json(tmp_path / "host_tables_old.json", {"status": "available", "source_ids": ["999"]})
     write_json(tmp_path / "host_tables_new.json", {"status": "available", "source_ids": ["123"]})
@@ -580,7 +581,7 @@ def test_a_retained_scene_stage_with_other_source_ids_is_not_reused(tmp_path, mo
 
 
 def test_a_symlinked_scene_stage_record_is_not_reused(tmp_path):
-    from trex.acquisition.scene import _find_available
+    from trex.acquisition.scene_inputs import _find_available
 
     write_json(tmp_path / "real.json", {"status": "available", "source_ids": ["123"]})
     (tmp_path / "host_tables_link.json").symlink_to(tmp_path / "real.json")
@@ -588,7 +589,7 @@ def test_a_symlinked_scene_stage_record_is_not_reused(tmp_path):
 
 
 def test_neighbour_retrieval_time_is_the_latest_host_table_date():
-    from trex.acquisition.scene import _latest_retrieval
+    from trex.acquisition.scene_inputs import _latest_retrieval
 
     queries = {
         "astrophysical_parameters": {"source_queries": {

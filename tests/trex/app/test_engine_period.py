@@ -9,7 +9,7 @@ import pytest
 from scipy.special import logsumexp
 
 from trex.app import engine
-from trex.evidence.mc_target import _SCENARIO_NAMES, scenario_period_log_priors
+from trex.evidence.scenario_table import _SCENARIO_NAMES, scenario_period_log_priors
 from trex.evidence.period_posterior import PeriodMeasure, photometry_identity
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from tests.fixtures.synthetic_observations import synthetic_portable_trex_inputs

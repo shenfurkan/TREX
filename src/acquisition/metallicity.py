@@ -5,7 +5,7 @@ from typing import Any, Mapping
 
 from .gspspec import calibrate_gspspec_mh
 from .identity import gaia_identifier
-from .transport import AcquisitionError
+from trex.runtime.transport import AcquisitionError
 
 ANDRAE_LIMITATION = (
     "Andrae et al. (2023) XP is refused: its documented full table publishes no per-star "
@@ -234,12 +234,12 @@ def acquire_metallicity(output_dir, cache_dir, service, source_ids, *, target=No
     from pathlib import Path
     from uuid import uuid4
 
-    from trex.app.scene import _metallicity_record
+    from trex.acquisition.scene_records import _metallicity_record
 
     from .host_distributions import shboost_target_values
     from .lamost_dr4 import acquire_lamost_dr4
     from .neighbor_tables import SHBOOST_TABLE, SHBOOST_TARGET_COLUMNS, fetch_neighbor_table, neighbor_backends
-    from .storage import write_json
+    from trex.runtime.storage import write_json
     from .vizier import gaia_field_cone
 
     output = Path(output_dir)

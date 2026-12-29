@@ -13,11 +13,8 @@ import math
 import numpy as np
 import pytest
 
-from trex.evidence.nested_population import (
-    PopulationDataset,
-    background_star_population,
-    bound_companion_population,
-)
+from trex.evidence.nested_population import PopulationDataset, bound_companion_population
+from trex.evidence.nested_background_population import background_star_population
 from trex.populations.background import load_trilegal_population
 
 _TRILEGAL = (

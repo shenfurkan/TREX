@@ -33,7 +33,7 @@ under slightly different argument names:
 | `flux_err_0` / `sigma` | scalar, or same shape as `flux` | normalized relative flux | real, finite, strictly positive |
 | `P_orb` / `period_days` | scalar | days | finite, positive; a period interval is refused |
 | `depth_ppm` | scalar | ppm | finite, positive; binding also requires `< 10⁶` |
-| `exptime` / `exptime_days` | scalar | days | finite, positive; `calc_probs` also requires equality with the bound exposure |
+| `exptime` / `exptime_days` | scalar, or one per point when `bin_integration_days` is also per point | days | finite, positive; `calc_probs` also requires equality with the bound exposure |
 | `bin_integration_days` | scalar, or one value per point | days | scalar `>= 0`; per-point values strictly positive |
 | `N` / `n_draws` | integer | draws per scenario | positive; default 1,000,000 |
 | `nsamples` | integer | dimensionless | positive; default 20 |
@@ -103,8 +103,8 @@ the light-curve header, after dividing by the median: `F = c F_pdc + (1 − c)`,
 Use `depth_ppm` in that same frame. Never apply this conversion twice or
 assume a missing target share is one.
 
-**Version check for `trex.toi`.** Version 1.0.5 restores aperture
-light before inference. In version 1.0.4 and earlier, this command passed
+**Version check for `trex.toi`.** Aperture light is restored
+before inference since version 1.0.5. In version 1.0.4 and earlier, this command passed
 target-corrected PDCSAP to a model that accounted for neighbouring light
 again. This made the transit too deep. For affected runs, return to the
 original sector photometry and recheck depth, uncertainty and all dependent
@@ -163,6 +163,13 @@ See [Scenarios](scenarios.md).
 `exptime` is the native detector exposure. `calc_probs` compares it to the
 exposure bound by `from_scene`/`from_tic` and refuses a mismatch, so a default
 value cannot silently stand in for a measured cadence.
+
+Sectors with different exposure times can share one folded curve: bin each
+exposure separately, on common or separate bin edges, join the points in time
+order, and give each point its own exposure and bin width. With
+`folding={"sector_weights": ...}` each point also keeps the aperture shares of
+its own sectors. Points that average cadences of different exposures cannot be
+described this way.
 
 `bin_integration_days` is the separate phase-bin averaging width. With the
 scalar `0`, the model is averaged over `nsamples` exposure midpoints only. With

@@ -7,7 +7,7 @@ from trex.evidence.nested_population import _BoundCompanionPopulation
 from trex.foundation.constants import Msun, Rsun
 from trex.models.orbital_mechanics import semi_major_axis_cgs
 from trex.populations.companion_priors import companion_population_frequency
-from trex.populations.mass_ratio_priors import _stellar_mass_ratio_floor
+from trex.stellar.mass_ratio_floor import _stellar_mass_ratio_floor
 from trex.populations.priors import MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
 
 
@@ -226,7 +226,7 @@ class CharacterizedHostIntegrand:
 
     def jax_unit_integrand(self, *, device):
         from trex.evidence._jax_host_integrand import CharacterizedHostUnitIntegrand
-        from trex.evidence.nested_population import _BackgroundStarPopulation
+        from trex.evidence.nested_background_population import _BackgroundStarPopulation
 
         if self.population is not None:
             from trex.evidence._jax_host_population_integrand import (

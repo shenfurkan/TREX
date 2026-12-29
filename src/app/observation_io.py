@@ -9,7 +9,7 @@ import stat
 
 import numpy as np
 
-from trex.acquisition.storage import write_bytes, write_json
+from trex.runtime.storage import write_bytes, write_json
 from trex.evidence.joint_observations import ScenarioObservations
 from trex.models.joint_likelihood import JointLikelihood
 from trex.photometry.baseline import GaussianBaseline

@@ -17,6 +17,7 @@ import pytest
 
 from trex.accelerators import _jax_models as models
 from trex.evidence import nested_evidence
+from trex.evidence import nested_routes
 from trex.evidence._blackjax_kernel import NativeNestedKernel
 from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation
 from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
@@ -330,7 +331,7 @@ def test_batched_four_dimensional_directions_and_replacements_match_scalar(devic
     # the identical-key oracle is the unchanged scalar driver, not calibration.
     positions = np.random.default_rng(29).uniform(size=(32, 4))
     key = models.jax.random.PRNGKey(29)
-    kernels = [nested_evidence.native_nested_kernel(AnalyticIntegrand("exponential", device),
+    kernels = [nested_routes.native_nested_kernel(AnalyticIntegrand("exponential", device),
         n_dimensions=4, n_live_points=32, num_delete=4, num_inner_steps=2, batched=flag)
         for flag in (False, True)]
     expected, actual = [_integrate(kernel, positions, key, budget=5000, seed=29) for kernel in kernels]
@@ -624,7 +625,7 @@ def test_explicit_unsupported_native_refuses_while_default_keeps_dynesty(estimat
     integrand = SimpleNamespace(baseline_likelihood=None, prior_transform=None, log_likelihood=None, population=population, hosted=False,
                                 target_feh=None, jax_unit_integrand=(
                                     unsupported if estimator and population is None else native_never_called))
-    monkeypatch.setattr(nested_evidence, "_run_nested_sampler", lambda *args: "dynesty-run")
+    monkeypatch.setattr(nested_routes, "_run_nested_sampler", lambda *args: "dynesty-run")
     with models.jax.default_device(models.jax.devices("cpu")[0]):
         if estimator:
             with pytest.raises((NotImplementedError, ValueError)):
@@ -634,7 +635,7 @@ def test_explicit_unsupported_native_refuses_while_default_keeps_dynesty(estimat
 
 
 def _batch_case(kind, device, *, deletion=4, batched=True):
-    kernel = nested_evidence.native_nested_kernel(
+    kernel = nested_routes.native_nested_kernel(
         AnalyticIntegrand(kind, device), n_dimensions=1, n_live_points=32,
         num_delete=deletion, num_inner_steps=2, batched=batched)
     return kernel, np.random.default_rng(29).uniform(size=(32, 1)), models.jax.random.PRNGKey(29)
@@ -799,7 +800,7 @@ def test_opt_in_estimator_enables_batched_driver_and_retains_explicit_scalar_ove
     integrand = RoutedIntegrand("exponential", device)
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "blackjax")
     controls = _routing_controls(10_000)
-    expected = nested_evidence._run_native_nested_sampler(integrand, controls, 1, batched=False)
+    expected = nested_routes._run_native_nested_sampler(integrand, controls, 1, batched=False)
     actual = nested_evidence._integrate(integrand, controls, "TP", 1, None)
     assert actual.slice_execution == "vmapped-chains"
     assert expected.slice_execution == "scalar-device-loop"
@@ -960,7 +961,7 @@ def test_stage_timing_decomposition_is_disjoint_and_observation_only(device, mon
 
     # The vmapped-chain branch must keep the same partition discipline.
     batched = _integrate(
-        nested_evidence.native_nested_kernel(
+        nested_routes.native_nested_kernel(
             AnalyticIntegrand("exponential", device), n_dimensions=1, n_live_points=32,
             num_delete=4, num_inner_steps=2, batched=True),
         np.random.default_rng(29).uniform(size=(32, 1)), models.jax.random.PRNGKey(29),
@@ -1149,7 +1150,7 @@ def test_native_result_reports_policy_without_inheriting_default_calibration(dev
 
 
 def test_split_ensemble_factor_for_a_parent_in_the_first_half_comes_from_the_second_half():
-    from trex.evidence._blackjax_evidence import _ridge_cholesky_factor, _split_ensemble_chain_factors
+    from trex.evidence._blackjax_estimates import _ridge_cholesky_factor, _split_ensemble_chain_factors
 
     positions = np.random.default_rng(5).uniform(size=(12, 2))
     loglikelihood = np.linspace(-3.0, 0.0, 12)
@@ -1177,7 +1178,8 @@ def test_split_ensemble_factor_for_a_parent_in_the_first_half_comes_from_the_sec
 
 def test_checkpoint_identity_separates_opt_in_execution_policies(tmp_path, monkeypatch, device):
     from trex.evidence import _blackjax_evidence as evidence
-    from trex.evidence.nested_checkpoint import CheckpointInputMismatch, NestedCheckpointPaused
+    from trex.evidence.nested_checkpoint import NestedCheckpointPaused
+    from trex.foundation.errors import CheckpointInputMismatch
 
     tmp_path.chmod(0o700)
     positions = np.random.default_rng(17).uniform(size=(32, 1))

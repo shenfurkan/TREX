@@ -5,7 +5,7 @@ import json
 import pytest
 
 from trex.acquisition import field
-from trex.acquisition.transport import AcquisitionError, AcquisitionFailure, NetworkPolicy
+from trex.runtime.transport import AcquisitionError, AcquisitionFailure, NetworkPolicy
 
 
 def test_field_context_retains_association_to_both_raw_queries(tmp_path, monkeypatch):
@@ -122,7 +122,7 @@ def test_field_tic_batches_match_singleton_identity_and_raw_binding(tmp_path, mo
     from urllib.parse import parse_qs
     from unittest.mock import patch
 
-    from trex.acquisition import transport as network
+    from trex.runtime import transport as network
     from trex.acquisition.tic import fetch_tic_by_gaia, tic_neighbor_entry
 
     ids = [str(2000 + i) for i in range(9)]

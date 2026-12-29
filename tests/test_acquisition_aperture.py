@@ -5,12 +5,13 @@ import pytest
 from scipy.special import ndtr
 
 from trex.acquisition import aperture as acquisition
+from trex.acquisition import aperture_prf
 from trex.acquisition.aperture import (
     ApertureSceneError, acquire_aperture_images, acquire_catalog_aperture, detector_prf_image,
     fit_prf_scene, fit_sector_image, fit_target_offset, load_empirical_prf_template,
     out_of_transit_image, pipeline_aperture_mask, source_positions, target_detector_position,
 )
-from trex.acquisition.transport import AcquisitionError
+from trex.runtime.transport import AcquisitionError
 
 
 def test_pipeline_aperture_mask_requires_spoc_bit_and_matching_shape():
@@ -58,7 +59,7 @@ def test_official_prf_acquisition_retains_nearest_grid_and_validates(tmp_path, m
     from astropy.io import fits
 
     position = {"camera": 1, "ccd": 2, "absolute_row": 200., "absolute_column": 300.}
-    monkeypatch.setattr(acquisition, "target_detector_position", lambda _: position)
+    monkeypatch.setattr(aperture_prf, "target_detector_position", lambda _: position)
     listing = (b'<a href="tess123-prf-1-2-row0100-col0100.fits">a</a>'
                b'<a href="tess123-prf-1-2-row0200-col0300.fits">b</a>')
 

@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 from trex.app import toi
+from trex.app import toi_products
 from trex.evidence.diagnostics import TrexDiagnostic
 
 # IAU 2015 Resolution B3 nominal constants: equatorial Earth radius 6.3781e6 m
@@ -126,7 +127,7 @@ def test_crowded_star_depth_in_engine_curve_matches_sap_flux():
     raw, sector = _read("toi-1201-s109.fits")
     row = ROWS["1201"]
     share = float(raw.meta["CROWDSAP"])
-    engine_curve = toi._aperture_total(raw.remove_nans().normalize(), sector)
+    engine_curve = toi_products._aperture_total(raw.remove_nans().normalize(), sector)
     sap = lightkurve.read(str(DATA / "toi-1201-s109.fits"), flux_column="sap_flux").remove_nans().normalize()
     depth, error = _depth({sector: engine_curve}, row)
     sap_depth, sap_error = _depth({sector: sap}, row)
@@ -147,7 +148,7 @@ def test_crowded_star_radius_matches_the_published_radius():
     raw, sector = _read("toi-1201-s109.fits")
     row = ROWS["1201"]
     share = float(raw.meta["CROWDSAP"])
-    engine_curve = toi._aperture_total(raw.remove_nans().normalize(), sector)
+    engine_curve = toi_products._aperture_total(raw.remove_nans().normalize(), sector)
     depth_ppm, depth_error_ppm = _depth({sector: engine_curve}, row)
     intrinsic_depth_ppm = depth_ppm / share
     intrinsic_error_ppm = depth_error_ppm / share
@@ -179,7 +180,7 @@ def test_flat_real_light_curve_reports_no_transit(tmp_path):
     raw, sector = _read("toi-6974-s99.fits")
     row = ROWS["6974"]
     share = float(raw.meta["CROWDSAP"])
-    engine_curve = toi._aperture_total(raw.remove_nans().normalize(), sector)
+    engine_curve = toi_products._aperture_total(raw.remove_nans().normalize(), sector)
     measured, error = _depth({sector: engine_curve}, row)
     listed = share * row["pl_trandep"]
     listed_error = share * row["pl_trandeperr1"]
@@ -234,7 +235,7 @@ def test_shifted_sectors_keep_every_sector_and_recover_the_depth():
     for sector in (18, 58, 85):
         raw, loaded = _read(f"toi-1645-s{sector}.fits")
         assert loaded == sector
-        curves[sector] = toi._aperture_total(raw.remove_nans().normalize(), loaded)
+        curves[sector] = toi_products._aperture_total(raw.remove_nans().normalize(), loaded)
     independent_shifts, orbits, independent_period, independent_epoch = _independent_timing(row)
     # Independent offsets grow with orbit number: the catalogue period is long
     # by ~8.4e-5 d, giving a ~1.6 h drift by sector 85 (not random TTVs).

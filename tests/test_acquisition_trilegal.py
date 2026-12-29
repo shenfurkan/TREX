@@ -9,7 +9,9 @@ import pytest
 import requests
 
 from trex.acquisition import trilegal
-from trex.acquisition.transport import NetworkPolicy
+from trex.acquisition import trilegal_reply
+from trex.acquisition import trilegal_form
+from trex.runtime.transport import NetworkPolicy
 
 # The provider form offers both coordinate systems; these are placeholder defaults.
 FORM_DEFAULTS = {"gal_coord": "1", "gc_l": "0", "gc_b": "90", "eq_alpha": "0", "eq_delta": "0",
@@ -111,7 +113,7 @@ def test_unusable_result_links_are_refused(page, match):
 def test_http_status_errors_carry_the_status_and_map_retryability(status, retryable):
     from types import SimpleNamespace
 
-    error = trilegal._http_unavailable(SimpleNamespace(status_code=status), "result download")
+    error = trilegal_reply._http_unavailable(SimpleNamespace(status_code=status), "result download")
     manifest = error.to_manifest()
     assert error.retryable is retryable
     assert manifest["category"] == "http_status" and manifest["http_status"] == status
@@ -134,7 +136,7 @@ def test_polling_does_not_sleep_after_the_last_attempt():
 def _ranged_response(text, status=206):
     """A verified suffix reply: the last probe window of ``text`` with its Content-Range."""
     encoded = text.encode("utf-8")
-    tail = encoded[-trilegal._RESULT_TAIL_BYTES:]
+    tail = encoded[-trilegal_reply._RESULT_TAIL_BYTES:]
     reply = response(tail.decode("utf-8"), status)
     reply.headers["Content-Range"] = "bytes {0}-{1}/{2}".format(
         len(encoded) - len(tail), len(encoded) - 1, len(encoded))
@@ -143,7 +145,7 @@ def _ranged_response(text, status=206):
 
 def test_poll_reads_only_a_verified_tail_while_the_result_grows():
     growing = "TESS Mact logg logTe [M/H]\n" + "12 1 4.4 3.76 0.0\n" * 8000
-    assert len(growing.encode("utf-8")) > trilegal._RESULT_TAIL_BYTES
+    assert len(growing.encode("utf-8")) > trilegal_reply._RESULT_TAIL_BYTES
     replies = [_ranged_response(growing), response(growing), _ranged_response(RAW), response(RAW)]
     pending = iter(replies)
     requested = []
@@ -159,7 +161,7 @@ def test_poll_reads_only_a_verified_tail_while_the_result_grows():
     # Three probes asked for the suffix window; the whole-body read was only
     # requested after the verified tail carried the termination footer.
     assert [headers for _url, headers in requested] == [{"Range": "bytes=-65536"}] * 3 + [None]
-    assert replies[0].raw.getvalue() == growing.encode("utf-8")[-trilegal._RESULT_TAIL_BYTES:]
+    assert replies[0].raw.getvalue() == growing.encode("utf-8")[-trilegal_reply._RESULT_TAIL_BYTES:]
     assert replies[1].raw.getvalue() == growing.encode("utf-8")
     assert replies[3].raw.getvalue() == RAW.encode("utf-8")
     for reply in replies:
@@ -181,6 +183,7 @@ def test_the_absolute_deadline_stops_polling_before_any_request():
 def test_the_absolute_deadline_refuses_a_late_ready_tail(monkeypatch):
     elapsed = [10.0]
     monkeypatch.setattr(trilegal, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    monkeypatch.setattr(trilegal_reply, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
     reply = _ranged_response(RAW)
     requested = []
 
@@ -225,7 +228,7 @@ def test_the_standalone_poller_binds_one_absolute_deadline(tmp_path, monkeypatch
 
 
 def test_records_refuse_non_finite_json(tmp_path):
-    from trex.acquisition.storage import write_bytes
+    from trex.runtime.storage import write_bytes
 
     with pytest.raises(ValueError):
         trilegal._write_record(tmp_path / "record.json", write_bytes, {"value": float("nan")})
@@ -479,7 +482,7 @@ def test_a_local_write_failure_keeps_the_finished_submission_and_old_generation(
         tmp_path, monkeypatch, field_extinction, error_type):
     from pathlib import Path
 
-    from trex.acquisition.storage import write_bytes
+    from trex.runtime.storage import write_bytes
 
     class Session:
         def get(self, url, **kwargs):
@@ -679,7 +682,7 @@ def test_a_finished_result_resumes_the_same_submission_until_the_population_comm
     """A kill before any local write must leave the one remote job recoverable."""
     from pathlib import Path
 
-    from trex.acquisition.storage import write_bytes
+    from trex.runtime.storage import write_bytes
 
     posts = []
     writes = {}
@@ -724,7 +727,7 @@ def test_a_finished_result_resumes_the_same_submission_until_the_population_comm
 
 
 def test_interleaved_initial_publications_keep_the_query_bound_to_its_files(tmp_path, field_extinction):
-    from trex.acquisition.storage import write_bytes
+    from trex.runtime.storage import write_bytes
 
     submitted = [("gal_coord", "1"), ("extinction_infty", f"{field_extinction['av_infinity_mag']:.4f}")]
     result_url = "https://stev.oapd.inaf.it/tmp/output.dat"
@@ -765,9 +768,9 @@ def test_the_field_is_submitted_in_galactic_degrees_not_as_an_hour_angle():
     assert float(centre["gc_b"]) == pytest.approx(0.0, abs=1e-3)
     assert min(float(centre["gc_l"]), 360.0 - float(centre["gc_l"])) == pytest.approx(0.0, abs=1e-3)
     # A high-latitude target whose RA misread as hours would land near the plane.
-    _longitude, b = trilegal.galactic_field(352.172, -34.491)
+    _longitude, b = trilegal_form.galactic_field(352.172, -34.491)
     assert b == pytest.approx(-70.8, abs=0.1)
-    assert trilegal.galactic_field((352.172 % 24) * 15, -34.491)[1] == pytest.approx(12.5, abs=0.1)
+    assert trilegal_form.galactic_field((352.172 % 24) * 15, -34.491)[1] == pytest.approx(12.5, abs=0.1)
 
 
 def test_a_declared_field_area_is_submitted_and_recorded(tmp_path):
@@ -856,7 +859,7 @@ def test_records_carry_the_galactic_field_and_an_old_submission_is_not_resumed(t
     _population, query = trilegal.acquire_trilegal(1.0, 2.0, tmp_path, NetworkPolicy(True))
     assert session.posts == 1 and not any(url.endswith("/tmp/old.dat") for url in polled)
     record = json.loads(query.read_text())
-    expected_l, expected_b = trilegal.galactic_field(1.0, 2.0)
+    expected_l, expected_b = trilegal_form.galactic_field(1.0, 2.0)
     assert trilegal.is_galactic_field_record(record)
     assert (record["gc_l_deg"], record["gc_b_deg"]) == (expected_l, expected_b)
     assert trilegal.is_galactic_field_record(json.loads(request_path.read_text()))
@@ -967,7 +970,7 @@ def test_the_field_attenuation_envelope_reads_both_record_kinds(field_extinction
 
 
 def test_roman_form_submits_the_documented_roman2024_system(field_extinction):
-    values = trilegal.roman_form_overrides(
+    values = trilegal_form.roman_form_overrides(
         1.0, 2.0, field_extinction["av_infinity_mag"], magnitude_limit=24.0)
     assert values["photsys_file"] == "tab_mag_odfnew/tab_mag_Roman2024.dat"
     assert values["mag_lim"] == "24"
@@ -975,9 +978,9 @@ def test_roman_form_submits_the_documented_roman2024_system(field_extinction):
     assert values["gc_l"] == trilegal.form_overrides(
         1.0, 2.0, field_extinction["av_infinity_mag"])["gc_l"]
     with pytest.raises(ValueError, match="magnitude limit"):
-        trilegal.roman_form_overrides(1.0, 2.0, 0.5, magnitude_limit=0.0)
+        trilegal_form.roman_form_overrides(1.0, 2.0, 0.5, magnitude_limit=0.0)
     with pytest.raises(ValueError, match="magnitude limit"):
-        trilegal.roman_form_overrides(1.0, 2.0, 0.5, magnitude_limit=33.0)
+        trilegal_form.roman_form_overrides(1.0, 2.0, 0.5, magnitude_limit=33.0)
 
 
 # Parser and form rules owned by trex.acquisition.

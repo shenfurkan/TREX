@@ -126,7 +126,7 @@ def load_native(path, identity: str, *, device: Optional[Any] = None) -> Any:
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
         raise ValueError("BlackJAX checkpoint is corrupt or incomplete") from error
     if stored_identity != identity:
-        from trex.evidence.nested_checkpoint import CheckpointInputMismatch
+        from trex.foundation.errors import CheckpointInputMismatch
 
         raise CheckpointInputMismatch("BlackJAX checkpoint inputs do not match this integration")
     try:

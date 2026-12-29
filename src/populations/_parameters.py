@@ -3,7 +3,6 @@
 import fractions
 import math
 
-import numpy as np
 
 # Winters et al. (2019), AJ 157, 216, DOI 10.3847/1538-3881/ab05dc,
 # §5.2: corrected companion count 0.324 per primary (not the 0.268 system
@@ -44,12 +43,8 @@ MOE2017_EXP_SCALE = float(fractions.Fraction(10, 3))
 MOE2017_Q_SLOPE_LOW = 0.3
 MOE2017_Q_SLOPE_HIGH = -0.5
 MOE2017_TWIN_FRACTION = 0.30
-MOE2017_Q_BREAK_LOW = 0.1
 MOE2017_Q_BREAK_MID = 0.3
 MOE2017_Q_TWIN_THRESHOLD = 0.95
-# The stellar-grid secondary needs M2>=0.1 Msun; M1=0.1 has zero-width support.
-MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR = np.nextafter(MOE2017_Q_BREAK_LOW, np.inf)
-
 MOE2017_COMPANION_FRACTION_SLOPE = 0.018
 MOE2017_COMPANION_LOGPERIOD_BIN_DEX = 0.7
 MOE2017_LOGPERIOD_MIN_DAYS = 1.0
@@ -85,6 +80,3 @@ MOE2017_TWIN_CUTOFF_LOGPERIOD_MASSIVE_DAYS = 1.5
 # smooth-interval linear-inversion error is quadratic in node spacing.
 MOE2017_PERIOD_CUMULATIVE_GRID_POINTS = 4096
 
-# A correctly rounded secondary-mass product needs at most one ULP lift;
-# the larger bound guards the floor-adjustment loop, not physical support.
-_MASS_RATIO_FLOOR_MAX_ULP_STEPS = 8

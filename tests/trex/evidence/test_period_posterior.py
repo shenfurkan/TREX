@@ -10,7 +10,7 @@ from trex.evidence.marginal_likelihoods import (
     N_TARGET_SCENARIOS,
     compute_fpp_nfpp,
 )
-from trex.evidence.mc_target import scenario_period_log_priors
+from trex.evidence.scenario_table import scenario_period_log_priors
 from trex.evidence.period_posterior import (
     compute_fpp_nfpp_period_marginal,
     marginalize_period_evidences,

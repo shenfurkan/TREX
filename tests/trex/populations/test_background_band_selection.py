@@ -14,7 +14,8 @@ import numpy as np
 import pytest
 
 from trex.acquisition.lsst_sim import BULGE_POPULATION_HEADER
-from trex.evidence.nested_population import PopulationDataset, background_star_population
+from trex.evidence.nested_population import PopulationDataset
+from trex.evidence.nested_background_population import background_star_population
 from trex.populations.background import (
     declared_background_selection,
     load_trilegal_population,

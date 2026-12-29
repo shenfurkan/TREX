@@ -12,8 +12,8 @@ from trex.runtime.logging import host_logger
 from .gaia_release import gaia_table
 from .identity import gaia_identifier
 from .neighbor_tables import neighbor_backends
-from .storage import write_bytes
-from .transport import catalog_attempt
+from trex.runtime.storage import write_bytes
+from trex.runtime.transport import catalog_attempt
 from . import vizier
 from .votable import parse_votable_bytes
 

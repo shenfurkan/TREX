@@ -21,12 +21,8 @@ import pytest
 import scipy.stats
 
 from trex.accelerators import _jax_models as models
-from trex.accelerators._jax_joint_unit_integrand import (
-    JointEclipsingPairUnitIntegrand,
-    JointPlanetUnitIntegrand,
-    joint_eclipsing_pair_callback,
-    joint_planet_callback,
-)
+from trex.evidence._jax_joint_unit_integrand import JointEclipsingPairUnitIntegrand, JointPlanetUnitIntegrand
+from trex.evidence._jax_joint_callbacks import joint_eclipsing_pair_callback, joint_planet_callback
 from trex.app.engine import _joint_native_covers_scene, prepare_vetting_inputs
 from trex.evidence import nested_controls
 from trex.evidence import nested_evidence as ne
@@ -327,7 +323,7 @@ def test_joint_scenario_routing_attaches_only_the_joint_device_twin(monkeypatch)
     assert callable(population_twin), (
         "a population-diluted joint scenario must keep a joint device twin, "
         "not a single-band callback or the scalar path")
-    from trex.accelerators._jax_joint_population_integrand import (
+    from trex.evidence._jax_joint_population_integrand import (
         JointBoundPopulationUnitIntegrand,
     )
 

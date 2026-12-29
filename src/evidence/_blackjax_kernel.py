@@ -25,7 +25,8 @@ import math
 import numpy as np
 
 from trex.accelerators import _jax_models as models
-from trex.evidence._blackjax_evidence import _compression_log_evidences, _integrate_positions
+from trex.evidence._blackjax_evidence import _integrate_positions
+from trex.evidence._blackjax_estimates import _compression_log_evidences
 from trex.evidence._blackjax_slice import _build_batched_chains, _build_budgeted_slice
 from trex.evidence._blackjax_types import (
     BLACKJAX_VERSION,

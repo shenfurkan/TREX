@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from trex.accelerators import _jax_batch, _jax_models as models
+from trex.accelerators import _jax_batch, _jax_devices, _jax_models as models
 from trex.evidence import nested_evidence
 from trex.accelerators._jax_batch import OrderedBlockPipeline
 from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
@@ -56,7 +56,7 @@ def test_real_native_draws_scale_pipeline_without_changing_shape_order_or_values
     # hardware headroom is the measured two-block working set, not a device class.
     # No numerical evaluation or prior is mocked.
     monkeypatch.setattr(
-        models, "_jax_batch_memory_budget_bytes",
+        _jax_devices, "_jax_batch_memory_budget_bytes",
         lambda device=None: 2 * required + evaluator.block * np.dtype(np.float64).itemsize)
     values = evaluator(slice(0, len(points)))
     provenance = evaluator.provenance()
@@ -74,7 +74,7 @@ def test_real_native_draws_scale_pipeline_without_changing_shape_order_or_values
     assert provenance["logical_likelihood_calls"] == len(points)
     assert any(np.isfinite(values))
     # Missing headroom cannot be converted into a guessed pipeline budget.
-    monkeypatch.setattr(models, "_jax_batch_memory_budget_bytes", lambda device=None: None)
+    monkeypatch.setattr(_jax_devices, "_jax_batch_memory_budget_bytes", lambda device=None: None)
     conservative = NativeUnitCubeBatch(reference, points)
     expected = conservative(slice(0, len(points)))
     assert all(wave["in_flight_blocks"] == 1 for plan in conservative.provenance()["adaptive_pipeline"]
@@ -104,7 +104,7 @@ def test_live_capacity_shrink_clamps_inflight_not_the_numerical_granule(device, 
         calls.append(device)
         return required * (4 if len(calls) <= 2 else 1)
 
-    monkeypatch.setattr(models, "_jax_batch_memory_budget_bytes", headroom)
+    monkeypatch.setattr(_jax_devices, "_jax_batch_memory_budget_bytes", headroom)
     # Drive the block pipeline itself: above it, chunk ownership splits these
     # points into spans that never hold three blocks, so the capacity
     # observation would depend on chunk planning rather than on headroom.
@@ -122,7 +122,7 @@ def test_true_upload_boundary_failure_reduces_concurrency_only_for_oom(device, m
     reference, points = _case()
     evaluator = NativeUnitCubeBatch(reference, points)
     required = evaluator._compiled_bytes(device, evaluator.block)
-    monkeypatch.setattr(models, "_jax_batch_memory_budget_bytes", lambda device=None: required * 4)
+    monkeypatch.setattr(_jax_devices, "_jax_batch_memory_budget_bytes", lambda device=None: required * 4)
     original = models.jax.device_put
     uploads = []
 
@@ -145,7 +145,7 @@ def test_true_upload_boundary_failure_reduces_concurrency_only_for_oom(device, m
     assert evaluator.provenance()["adaptive_pipeline"][0]["oom_depth_limit"] == 1
     # The interrupted wave repeats the same retained input, not a fresh draw.
     np.testing.assert_array_equal(uploads[1], uploads[3])
-    monkeypatch.setattr(models, "_jax_batch_memory_budget_bytes", lambda device=None: None)
+    monkeypatch.setattr(_jax_devices, "_jax_batch_memory_budget_bytes", lambda device=None: None)
     expected = NativeUnitCubeBatch(reference, points)(slice(0, len(points)))
     np.testing.assert_array_equal(actual, expected)
 

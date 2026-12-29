@@ -12,14 +12,16 @@ from trex.populations._parameters import (
 )
 from trex.populations.companion_imaging import imaging_log_prior
 from trex.populations.companion_priors import (
-    _companion_log_period_from_log_separation,
-    companion_hierarchical_stability_supported,
     companion_log_separation_au,
     companion_law_quantile,
     companion_population_frequency,
     sample_companion_log_period,
-    sample_companion_log_semimajor_axis,
     sample_q_companion,
+)
+from trex.populations.companion_orbits import (
+    _companion_log_period_from_log_separation,
+    companion_hierarchical_stability_supported,
+    sample_companion_log_semimajor_axis,
 )
 from trex.populations.priors import background_population_expectation
 from trex.stellar.stellar_relations import stellar_relations
@@ -28,7 +30,7 @@ from trex.stellar_light.passband import tess_surface_brightness_ratio
 from trex.evidence.nested_controls import _validate_scalar
 from trex.evidence.nested_population import _angular_constraint
 from trex.evidence.mc_proposals import _per_draw_values
-from trex.populations.mass_ratio_priors import _stellar_mass_ratio_floor
+from trex.stellar.mass_ratio_floor import _stellar_mass_ratio_floor
 
 
 def _host_grid_coefficients(

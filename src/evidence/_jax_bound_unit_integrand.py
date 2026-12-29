@@ -25,6 +25,7 @@ import numpy as np
 
 from trex.accelerators import _jax_models as models
 from trex.populations import priors
+from trex.populations import radius_prior
 from trex.stellar import stellar_relations as stellar
 from trex.stellar_light import passband as bandpass
 from trex.foundation import physical_constants as physical
@@ -35,7 +36,11 @@ from trex.evidence._jax_eb_unit_integrand import FixedHostEclipsingPairUnitInteg
 from trex.foundation.physical_constants import MILLIARCSECONDS_PER_ARCSECOND
 from trex.foundation.constants import Msun, Rsun
 from trex.populations.companion_priors import _companion_frequency_by_law, _m_dwarf_mass_ratio_inverse, companion_law_quantile
-from trex.populations.companion_priors import _companion_log_period_from_log_separation as _companion_log_period_from_log_separation, winters_log_semimajor_axis_parameters as winters_log_semimajor_axis_parameters, companion_hierarchical_stability_supported as companion_hierarchical_stability_supported
+from trex.populations.companion_orbits import (
+    _companion_log_period_from_log_separation as _companion_log_period_from_log_separation,
+    winters_log_semimajor_axis_parameters as winters_log_semimajor_axis_parameters,
+    companion_hierarchical_stability_supported as companion_hierarchical_stability_supported,
+)
 
 
 def _integral(lower, upper, exponent):
@@ -128,7 +133,7 @@ class BoundPopulationUnitIntegrand:
     def _prepare_bound_population(self, reference, *, device, planet):
         """Population draw machinery shared with the joint device twin.
 
-        The joint twin (``trex.accelerators._jax_joint_population_integrand``)
+        The joint twin (``trex.evidence._jax_joint_population_integrand``)
         reuses this exact draw, retention and occurrence setup so one
         population inverse-CDF implementation serves both likelihood owners.
         """
@@ -292,7 +297,7 @@ class BoundPopulationUnitIntegrand:
             if self.planet:
                 view.a_rs = (physical.GRAVITATIONAL_CONSTANT_CGS * mass * Msun * (view.period_days * physical.SECONDS_PER_DAY) ** 2
                               / (4.0 * math.pi ** 2)) ** (1.0 / 3.0) / (radius * Rsun)
-                view.high_mass_radius_prior = mass > priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
+                view.high_mass_radius_prior = mass > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
             else:
                 q_mass = jnp.maximum(mass, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
                 coefficients = _ratio_coefficients(q_mass, priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION)

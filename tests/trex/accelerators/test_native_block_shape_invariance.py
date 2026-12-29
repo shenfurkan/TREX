@@ -24,6 +24,7 @@ from tests.fixtures.synthetic_observations import (  # noqa: E402
     synthetic_trex_tp_integrand_case,
 )
 from trex.accelerators import _jax_models as models  # noqa: E402
+from trex.runtime import _jax_runtime
 from trex.accelerators._jax_batch import contiguous_range, evaluation_block  # noqa: E402
 from trex.accelerators._native_unit_batch import NativeUnitCubeBatch  # noqa: E402
 from trex.evidence import nested_controls as controls  # noqa: E402
@@ -94,7 +95,7 @@ def test_evaluation_block_depends_only_on_the_data_shape_and_draw_count():
 @pytest.mark.parametrize("precision", _PRECISION_TOLERANCE)
 @pytest.mark.parametrize("scenario", ("TP", "EB", "DTP"))
 def test_native_block_shape_keeps_a_unit_point_value_within_rounding(scenario, precision, monkeypatch):
-    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", precision)
+    monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", precision)
     models.jax.clear_caches()
     rtol, atol = _PRECISION_TOLERANCE[precision]
     reference = _scenarios()[scenario]

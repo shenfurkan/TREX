@@ -6,8 +6,9 @@ import numpy as np
 from numpy.polynomial import Polynomial
 
 from trex.stellar import stellar_relations as funcs
-from trex.populations import priors
-from trex.populations.mass_ratio_priors import stellar_mass_ratio_floor, stellar_mass_ratio_floors
+from trex.stellar.mass_ratio_floor import (
+    MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR, stellar_mass_ratio_floor, stellar_mass_ratio_floors,
+)
 from trex.foundation.constants import G, Msun, Rsun
 from .release import (LOGG_AXIS, METALLICITY_AXIS, RELEASE, TEFF_AXIS,
                       V3_METALLICITY_AXIS, V3_RELEASE)
@@ -137,7 +138,7 @@ def population_atmosphere_demand(population, av_axis, *, release=V3_RELEASE, bou
            or not 0 <= i < len(mass) for i in bound_hosts):
         raise ValueError("bound host indices must refer to retained population rows")
     gravity = np.log10(G*Msun*mass/(Rsun*radius)**2)
-    supported = ((mass >= priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
+    supported = ((mass >= MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
                  & (mass <= funcs.STELLAR_RELATIONS_MASS_MAX_SOLAR))
     # Axis crossings depend on the SAME retained splines, not population composition or host row.
     floors = stellar_mass_ratio_floors(mass[supported])*mass[supported]
@@ -145,7 +146,7 @@ def population_atmosphere_demand(population, av_axis, *, release=V3_RELEASE, bou
     for i in bound_hosts:
         if supported[i]:
             companion_low = stellar_mass_ratio_floor(mass[i])*mass[i]
-            secondary_host_low = max(companion_low, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
+            secondary_host_low = max(companion_low, MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
             bound_lows.append(min(companion_low, stellar_mass_ratio_floor(secondary_host_low)*secondary_host_low))
     pieces = (_relation_pieces(float(np.min(np.r_[floors, bound_lows])),
                                float(np.max(mass[supported]))) if np.any(supported) else [])
@@ -157,7 +158,7 @@ def population_atmosphere_demand(population, av_axis, *, release=V3_RELEASE, bou
         row = dict(index=index, primary_coordinates=primary[0], primary_nodes=nodes,
                    primary_out_of_domain=bool(invalid), secondary_nodes=[], secondary_out_of_domain=[])
         all_nodes.update(nodes)
-        if m < priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR:
+        if m < MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR:
             row["secondary_prior_status"] = "no-stellar-secondary-prior-support"
         else:
             low = stellar_mass_ratio_floor(m)*m
@@ -174,7 +175,7 @@ def population_atmosphere_demand(population, av_axis, *, release=V3_RELEASE, bou
                            secondary_prior_status="full-EB-and-twin-mass-support")
                 all_nodes.update(nodes)
                 if index in bound_hosts:
-                    secondary_host_low = max(low, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
+                    secondary_host_low = max(low, MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
                     nested_low = min(low, stellar_mass_ratio_floor(secondary_host_low)*secondary_host_low)
                     path = _relation_cells(nested_low, m, pieces)
                     queries = np.column_stack([path, np.full(len(path), z), np.full(len(path), extinction)])

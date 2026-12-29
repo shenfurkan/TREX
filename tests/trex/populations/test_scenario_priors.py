@@ -14,6 +14,7 @@ from scipy.integrate import quad
 
 from trex.evidence.marginal_likelihoods import compute_fpp_nfpp, scenario_period_log_priors
 from trex.populations import priors
+from trex.populations import radius_prior
 from trex.stellar_light import passband as trex_passband
 
 # These checks assert structural prior-support and policy equivalence, not
@@ -60,9 +61,11 @@ def test_g21_period_support_defers_instead_of_counting_structural_zeros():
         synthetic_trex_background_integrand_population, synthetic_trex_tp_integrand_case,
     )
     from trex.evidence.marginal_likelihoods import (
-        NEIGHBOR_SCENARIO_NAMES, TARGET_SCENARIO_NAMES, calc_target_evidences,
+        NEIGHBOR_SCENARIO_NAMES,
+        calc_target_evidences,
         prior_unsupported_scenarios,
     )
+    from trex.evidence.scenario_table import TARGET_SCENARIO_NAMES
 
     scene = synthetic_trex_tp_integrand_case()
     scene["period_days"] = 50.07
@@ -133,9 +136,8 @@ def test_prior_unsupported_scenario_survives_a_checkpoint_resume(tmp_path):
     from tests.fixtures.synthetic_observations import (
         synthetic_trex_background_integrand_population, synthetic_trex_tp_integrand_case,
     )
-    from trex.evidence.marginal_likelihoods import (
-        NEIGHBOR_SCENARIO_NAMES, TARGET_SCENARIO_NAMES, calc_target_evidences,
-    )
+    from trex.evidence.marginal_likelihoods import NEIGHBOR_SCENARIO_NAMES, calc_target_evidences
+    from trex.evidence.scenario_table import TARGET_SCENARIO_NAMES
     from trex.evidence.monte_carlo_state import InitialMonteCarloRecovery
 
     scene = synthetic_trex_tp_integrand_case()
@@ -405,7 +407,7 @@ def test_moe2017_roche_bound_never_decreases_with_period():
 
 
 def test_radius_prior_switches_to_the_fgk_branch_only_above_the_m_dwarf_boundary():
-    boundary = priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
+    boundary = radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
     assert boundary == 0.63
     radius = np.array([6.0])
     m_dwarf = priors.radius_quantile(radius, np.array([0.45]))

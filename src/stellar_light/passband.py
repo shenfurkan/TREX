@@ -25,6 +25,7 @@ from astropy import constants as const
 import numpy as np
 
 from trex.foundation.physical_constants import SECOND_RADIATION_CONSTANT_M_K
+from trex.stellar_light.release import AngularSpectrum
 
 
 @dataclass(frozen=True)
@@ -355,8 +356,6 @@ def _blackbody_band_log_flux(passband):
     not a PHOENIX atmosphere; explicit physical light still supplies the
     atmosphere. The table is built once per exact passband input digest.
     """
-    from trex.stellar_light.release import AngularSpectrum
-
     band = passband
     core = np.linspace(
         math.log(_TESS_BAND_TABLE_CORE_MIN_K),

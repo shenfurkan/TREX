@@ -62,13 +62,14 @@ def model_precision(monkeypatch, request):
     """
     precision = getattr(request, "param", "float64")
     from trex.accelerators import _jax_batch, _jax_models as models, _kepler_culling
+    from trex.runtime import _jax_runtime
 
     def clear_compiled():
         models.jax.clear_caches()
         _jax_batch._COMPILED_CACHE.clear()
         _kepler_culling._WINDOWED_EXECUTABLES.clear()
 
-    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", precision)
+    monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", precision)
     monkeypatch.setattr(models, "_MODEL_COMPUTE_DTYPE", models.jnp.float32 if precision == "float32" else None)
     clear_compiled()
     yield precision

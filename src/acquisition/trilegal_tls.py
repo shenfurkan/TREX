@@ -31,7 +31,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .transport import AcquisitionFailure, request_user_agent
+from trex.runtime.transport import AcquisitionFailure, request_user_agent
 from .trilegal_errors import TrilegalUnavailableError
 
 # Largest caIssuers certificate payload accepted [bytes]; a real one is a few kB.

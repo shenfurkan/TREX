@@ -22,9 +22,9 @@ from .lsst_sim import FIELD_SUBMISSION as LSST_SIM_FIELD_SUBMISSION
 from .lsst_sim import MODEL as LSST_SIM_MODEL
 from .lsst_sim import RECORD_FILE_NAME as QUERY_RECORD_FILE_NAME
 from .lsst_sim import acquire_lsst_sim_population
-from .storage import write_bytes
+from trex.runtime.storage import write_bytes
 from .trilegal import STAGE_RECORD_FILE_NAME, acquire_trilegal, is_galactic_field_record
-from .transport import AcquisitionError
+from trex.runtime.transport import AcquisitionError
 from .trilegal_errors import TrilegalUnavailableError
 
 # The same-cone count deficit is measured; its effect on a particular FPP is not.

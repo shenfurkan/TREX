@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from trex.app import run
-from trex.app.doctor import failure_diagnosis
+from trex.app.diagnosis import failure_diagnosis
 from trex.app.example import synthetic_inputs
 from trex.evidence.nested_checkpoint import NestedCheckpointPaused
 from trex.foundation.errors import TrexEvidenceUnavailableError

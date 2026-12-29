@@ -15,8 +15,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from trex.acquisition.transport import DEFAULT_USER_AGENT, sleep_before_retry
-from trex.app.scene import measured_contrast_curve
+from trex.runtime.transport import DEFAULT_USER_AGENT, sleep_before_retry
+from trex.acquisition.contrast_curve import measured_contrast_curve
 
 EXOFOP_TARGET_URL = "https://exofop.ipac.caltech.edu/tess/target.php"
 EXOFOP_FILE_URL = "https://exofop.ipac.caltech.edu/tess/get_file.php"

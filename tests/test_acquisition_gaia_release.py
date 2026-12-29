@@ -70,7 +70,7 @@ def test_dr4_is_refused_with_its_recorded_reason():
 
 
 def test_real_query_builders_keep_the_same_dr3_adql(tmp_path):
-    from trex.acquisition.transport import AcquisitionError
+    from trex.runtime.transport import AcquisitionError
 
     source_service = _Service()
     with pytest.raises(AcquisitionError):

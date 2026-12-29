@@ -8,7 +8,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from trex.acquisition import background_population, lsst_sim, transport, trilegal
-from trex.acquisition.transport import NetworkPolicy
+from trex.runtime.transport import NetworkPolicy
 from trex.acquisition.trilegal_errors import TrilegalUnavailableError
 
 HEADER = ",".join(lsst_sim.COLUMNS)
@@ -161,7 +161,7 @@ def test_when_both_fail_the_trilegal_error_is_raised_unchanged(tmp_path):
 
 
 def test_any_fallback_acquisition_error_still_raises_the_original_trilegal_error(tmp_path, monkeypatch):
-    from trex.acquisition.transport import AcquisitionError
+    from trex.runtime.transport import AcquisitionError
 
     def fallback_fails(*_args, **_kwargs):
         raise AcquisitionError("fallback transport refused")

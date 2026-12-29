@@ -931,7 +931,8 @@ The diagnostic names a reader will see most often are `fpp`, `nfpp`,
 `overall`, `scenario-*`, `evidence-effective-sample-size`,
 `scenario-input-unavailable`, `scenario-numerical-failure`,
 `numerical-stability`, `all-neginf`, `mc-pilot-importance-substitution`,
-`evidence-estimator-substitution`, `winning-explanation-fit` and `transit-not-detected`.
+`evidence-estimator-substitution`, `winning-explanation-fit`, `transit-not-detected` and
+`target-ruwe`.
 [Outputs](outputs.md) lists their meaning.
 
 ## 11. Assumptions and limits
@@ -947,6 +948,10 @@ whether the result applies to a given signal.
   A Jupiter-sized candidate needs a mass measurement.
 - **Mixed exposure times.** The route that weighs observations with different
   exposure times together has not yet given a final FPP on a real star.
+- **Weak transits.** Giacalone et al. (2021, Section 4) found that FPP alone did
+  not separate planets from false positives below a signal-to-noise ratio of 15.
+  TREX builds on the same scenarios, and its own reliability there is not measured, so
+  read NFPP and the follow-up evidence together with a low FPP.
 - **Priors are population assumptions.** The radius, eccentricity, multiplicity
   and background distributions are not fitted to the target. The M-dwarf
   eclipsing-binary mass-ratio law is the solar-type Moe & Di Stefano law,

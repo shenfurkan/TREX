@@ -349,6 +349,7 @@ The diagnostic names that indicate a problem are:
 | `mc-pilot-importance-substitution` | A defensive-importance estimate replaced the Monte Carlo one |
 | `evidence-estimator-substitution` | Nested estimates replaced Monte Carlo estimates |
 | `transit-not-detected` | The `trex.toi` light curve does not detect the transit at the listed period and epoch. The message gives the measured and listed depths and says which case it is: the curve is too noisy to decide, or its depth lies more than 3 of its errors below the listed one. The listed depth is used for scenario screening |
+| `target-ruwe` | From `trex.toi`: Gaia's RUWE of the target is above 1.4, so its astrometry fits a single star poorly and an unseen companion is possible. The probabilities do not use it |
 | `winning-explanation-fit` | The winning explanation's best draw leaves reduced chi-square above the stated limit over the folded bins |
 
 `scenario-*` entries report the top five scenarios by probability and are
@@ -387,7 +388,7 @@ The record a reader needs to reproduce the calculation:
 | `random_seed` | Seed used for the run, including a generated seed when none was supplied |
 | `input_artifacts` | Absolute paths and SHA-256 digests verified at binding |
 | `sector_inverse_variance_weights` | Per-sector inverse-variance weights supplied |
-| `exptime_days` | Native exposure in days |
+| `exptime_days` | Native exposure in days, scalar or per point |
 | `bin_integration_days` | Scalar or per-point phase-bin widths in days; scalar `0` selects exposure-only integration |
 | `depth_ppm` | Measured depth supplied |
 | `period_days` | Orbital period in days |

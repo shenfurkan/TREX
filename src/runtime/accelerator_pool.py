@@ -14,7 +14,8 @@ from threading import Lock
 
 from trex.foundation.environment import read_environment
 from trex.runtime.hardware import driver_memory_profile
-from trex.runtime.logging import _device, _field, _metric
+from trex.runtime.logging_format import _field
+from trex.runtime.logging_values import _device, _metric
 
 # A shared host or embedding supervisor divides the visible devices with this cap.
 DEVICE_SHARE_ENVIRONMENT_VARIABLE = "TREX_ACCELERATOR_MAX_DEVICES"

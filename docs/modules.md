@@ -195,7 +195,7 @@ scenario that was not evaluated, and its status is not a validation claim.
 | `tp_scenario_nested_evidence(...)` | `trex.evidence.nested_evidence` | Nested evidence for a transiting-planet scenario |
 | `eb_scenario_nested_evidence(...)` | `trex.evidence.nested_evidence` | Nested evidence for an eclipsing-binary scenario |
 | `native_nested_kernel(...)` | `trex.evidence.nested_evidence` | Build the nested-slice sampling kernel that a GPU run tries before dynesty |
-| `bound_companion_population(...)`, `background_star_population(...)` | `trex.evidence.nested_population` | Nested-sampling population blocks for bound and background hosts |
+| `bound_companion_population(...)`, `background_star_population(...)` | `trex.evidence.nested_population`, `trex.evidence.nested_background_population` | Nested-sampling population blocks for bound and background hosts |
 | `NestedEvidenceUnavailableError` | `trex.evidence.evidence_escalation` | The nested estimator could not be used for this scenario |
 
 `run_mc_importance` and `run_nested_escalation` change the estimator, not the
@@ -386,13 +386,18 @@ Supporting modules, each responsible for one archive or one scene rule:
 | Module | Owns |
 |---|---|
 | `apogee_dr17` | APOGEE DR17 iron abundances and associations |
+| `aperture_catalog` | Aperture light shares predicted from catalogue magnitudes |
+| `aperture_prf` | Official TESS PRF files: selection, reuse and reading |
 | `background_population` | TRILEGAL/fallback record selection and provenance |
+| `catalog_host_values` | The mass and radius each catalogue gives a neighbour, and which one is admitted |
+| `contrast_curve` | A scene's measured high-resolution imaging limit |
 | `dust_map` | SFD98 field extinction for the TRILEGAL request |
 | `evolved_host` | Gaia DR3 GSP-Spec / Gaia DR4 FLAME-Spec target-host characterization with selection and calibration |
 | `field` | TIC and Gaia field context |
 | `gaia_crossmatch` | Gaia DR3-to-DR2 counterparts |
 | `gaia_sources` | Gaia cone query and epoch propagation |
 | `galah_dr3` | GALAH DR3 release, exact-ID TAP batches and associations |
+| `galah_query` | GALAH DR3 queries and replies |
 | `gspspec` | Gaia GSP-Spec spectroscopic rows and calibration |
 | `host_distributions` | StarHorse and SHBoost catalog-parameter distributions |
 | `host_physics` | Target mass, radius and temperature precedence |
@@ -403,12 +408,16 @@ Supporting modules, each responsible for one archive or one scene rule:
 | `neighbor_tables` | Gaia, StarHorse and SHBoost table retrieval |
 | `photometry` | Gaia-to-TESS magnitude relation |
 | `scene` | Scene orchestration and validation |
+| `scene_inputs` | The values a scene takes from the acquired records |
+| `scene_records` | Checks on the records a scene is given |
 | `scene_values` | Neighbour property resolution and refusal reasons |
-| `storage` | Durable, atomic retention of responses |
+| `target_scene` | The validated `TargetScene` |
 | `tic` | TIC target, cone and neighbour rows |
 | `tpf` | SPOC target-pixel file loading |
-| `transport` | Network policy, transport and acquisition errors |
+| `transport` | Import path of `trex.runtime.transport`: network policy, transport and acquisition errors |
 | `trilegal` | TRILEGAL form submission, polling and retention |
+| `trilegal_form` | The TRILEGAL request form |
+| `trilegal_reply` | Reading and waiting for TRILEGAL's reply |
 | `trilegal_tls` | TLS certificate chain checks for the TRILEGAL host |
 | `votable` | VOTable (XML table) parsing |
 
@@ -477,7 +486,7 @@ run may use. Switching device changes speed, not the statistical model.
 
 The batched kernels live in the private `trex.accelerators._jax_models` and
 `trex.accelerators._jax_dispatch` modules, with shared float64 setup in
-`trex.accelerators._jax_runtime`; they are not a stable public API. Use
+`trex.runtime._jax_runtime`; they are not a stable public API. Use
 `run_trex_vetting`; it selects and falls back automatically and records a
 fallback in the result.
 

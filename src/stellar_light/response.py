@@ -31,6 +31,7 @@ from typing import Iterable, Tuple
 
 from astropy import constants as const
 import numpy as np
+from trex.stellar_light.passband import PhotonPassband
 
 RESPONSE_QUANTITIES = ("dimensionless_transmission", "effective_area_m2")
 MAGNITUDE_SYSTEMS = ("AB", "Vega", "ST", "PLATO_P", "TESS_T")
@@ -225,8 +226,6 @@ class SpectralResponse:
         ``False`` for an absolute signal (dimensionless transmission then means
         per cm^2 of collecting area, effective area means cm^2).
         """
-        from .passband import PhotonPassband
-
         extinction = _extinction_curve(self.wavelength_cm, a_lambda_over_av)
         return PhotonPassband(
             self.wavelength_cm,

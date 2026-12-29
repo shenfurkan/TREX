@@ -101,42 +101,38 @@ from trex.evidence.mc_scenario import _record_jax_batch_fallback as _record_jax_
 from trex.evidence.mc_scenario import _warn_jax_batch_fallback as _warn_jax_batch_fallback
 from trex.evidence.mc_proposals import _DEFENSIVE_PRIOR_FRACTION as _DEFENSIVE_PRIOR_FRACTION
 from trex.evidence.mc_proposals import _QUANTILE_BISECTION_ITERATIONS as _QUANTILE_BISECTION_ITERATIONS
-from trex.evidence.mc_target import _SCENARIO_NAMES as _SCENARIO_NAMES
-from trex.evidence.mc_target import N_NEIGHBOR_SCENARIOS as N_NEIGHBOR_SCENARIOS
-from trex.evidence.mc_target import N_TARGET_SCENARIOS as N_TARGET_SCENARIOS
-from trex.evidence.mc_target import NEIGHBOR_SCENARIO_NAMES as NEIGHBOR_SCENARIO_NAMES
-from trex.evidence.mc_target import TARGET_SCENARIO_SPECS as TARGET_SCENARIO_SPECS
-from trex.evidence.mc_target import _period_weighted_evidences as _period_weighted_evidences
-from trex.evidence.mc_target import prior_unsupported_scenarios as prior_unsupported_scenarios
-from trex.evidence.mc_target import scenario_period_log_priors as scenario_period_log_priors
+from trex.evidence.scenario_table import _SCENARIO_NAMES as _SCENARIO_NAMES
+from trex.evidence.scenario_table import N_NEIGHBOR_SCENARIOS as N_NEIGHBOR_SCENARIOS
+from trex.evidence.scenario_table import N_TARGET_SCENARIOS as N_TARGET_SCENARIOS
+from trex.evidence.scenario_table import NEIGHBOR_SCENARIO_NAMES as NEIGHBOR_SCENARIO_NAMES
+from trex.evidence.scenario_table import TARGET_SCENARIO_SPECS as TARGET_SCENARIO_SPECS
+from trex.evidence.scenario_table import _period_weighted_evidences as _period_weighted_evidences
+from trex.evidence.scenario_table import prior_unsupported_scenarios as prior_unsupported_scenarios
+from trex.evidence.scenario_table import scenario_period_log_priors as scenario_period_log_priors
 from trex.evidence.mc_target import resolved_neighbor_host as resolved_neighbor_host
 from trex.evidence.mc_target import calc_target_evidences as calc_target_evidences
-
-
-# Scenario identifiers
-
-SCENARIO_TP: int = 0
-SCENARIO_EB: int = 1
-SCENARIO_EBX2P: int = 2
-SCENARIO_PTP: int = 3
-SCENARIO_PEB: int = 4
-SCENARIO_PEBX2P: int = 5
-SCENARIO_STP: int = 6
-SCENARIO_SEB: int = 7
-SCENARIO_SEBX2P: int = 8
-SCENARIO_DTP: int = 9
-SCENARIO_DEB: int = 10
-SCENARIO_DEBX2P: int = 11
-SCENARIO_BTP: int = 12
-SCENARIO_BEB: int = 13
-SCENARIO_BEBX2P: int = 14
-SCENARIO_NTP_OFFSET: int = 15
-SCENARIO_NEB_OFFSET: int = 16
-SCENARIO_NEBX2P_OFFSET: int = 17
-
-TARGET_SCENARIO_NAMES: Tuple[str, ...] = tuple(
-    _SCENARIO_NAMES[index] for index in range(N_TARGET_SCENARIOS)
+from trex.evidence.scenario_table import (
+    SCENARIO_TP as SCENARIO_TP,
+    SCENARIO_EB as SCENARIO_EB,
+    SCENARIO_EBX2P as SCENARIO_EBX2P,
+    SCENARIO_PTP as SCENARIO_PTP,
+    SCENARIO_PEB as SCENARIO_PEB,
+    SCENARIO_PEBX2P as SCENARIO_PEBX2P,
+    SCENARIO_STP as SCENARIO_STP,
+    SCENARIO_SEB as SCENARIO_SEB,
+    SCENARIO_SEBX2P as SCENARIO_SEBX2P,
+    SCENARIO_DTP as SCENARIO_DTP,
+    SCENARIO_DEB as SCENARIO_DEB,
+    SCENARIO_DEBX2P as SCENARIO_DEBX2P,
+    SCENARIO_BTP as SCENARIO_BTP,
+    SCENARIO_BEB as SCENARIO_BEB,
+    SCENARIO_BEBX2P as SCENARIO_BEBX2P,
+    SCENARIO_NTP_OFFSET as SCENARIO_NTP_OFFSET,
+    SCENARIO_NEB_OFFSET as SCENARIO_NEB_OFFSET,
+    SCENARIO_NEBX2P_OFFSET as SCENARIO_NEBX2P_OFFSET,
+    TARGET_SCENARIO_NAMES as TARGET_SCENARIO_NAMES,
 )
+
 
 # NUMERICAL_POLICY: routing allowance on the realized normalized mass of
 # sub-floor scenarios, not a bound on their true evidence or on FPP error.
@@ -257,7 +253,7 @@ def compute_fpp_nfpp(
         unconverged = degenerate_evidence_scenarios(values, effective_sample_sizes)
         # Zero observed weight supplies no upper bound; the residual test must
         # allow arbitrary positive mass instead of multiplying zero by 1e4.
-        from trex.evidence.evidence_escalation_policy import residual_could_flip_decision
+        from trex.evidence.decision_residual import residual_could_flip_decision
 
         if unconverged and (
             unconverged_probability_mass(probs, effective_sample_sizes, values)

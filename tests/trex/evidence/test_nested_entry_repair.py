@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from trex.evidence import nested_evidence as nested
-from trex.evidence.nested_integrands import _EclipsingPairIntegrand, _TransitingPlanetIntegrand
+from trex.evidence.nested_integrands import _EclipsingPairIntegrand
+from trex.evidence.transiting_planet_integrand import _TransitingPlanetIntegrand
 
 
 def _integrand(binary, *, metallicity=0.0, host_mass=1.0):

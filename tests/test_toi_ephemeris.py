@@ -3,7 +3,7 @@ import lightkurve
 import numpy as np
 import pytest
 
-from trex.app.toi import _event_depth_ppm, _event_depths_ppm, _flattened, _placed_sectors
+from trex.app.toi_folding import _event_depth_ppm, _event_depths_ppm, _flattened, _placed_sectors
 
 PERIOD, DURATION, DEPTH = 2.2623535, 2.0 / 24.0, 0.02
 

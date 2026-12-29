@@ -10,11 +10,12 @@ from tests.fixtures.synthetic_observations import (
 )
 from tests.trex.evidence.test_characterized_native import distribution
 from trex.accelerators import _jax_models as models
+from trex.runtime import _jax_runtime
 from trex.accelerators._native_unit_batch import NativeUnitCubeBatch
 from trex.evidence import nested_evidence as nested
 from trex.evidence.evidence_escalation_calls import _target_plan_entry
 from trex.evidence.host_measure import CharacterizedHostIntegrand
-from trex.evidence.mc_target import _SCENARIO_NAMES
+from trex.evidence.scenario_table import _SCENARIO_NAMES
 
 
 # Use the fixed-seed relevant points that produced the largest old error in each scenario.
@@ -43,7 +44,7 @@ def scenario_populations():
 @pytest.mark.parametrize("scenario", _CONTACT_POINTS)
 def test_cpu_native_occultation_matches_the_scalar_integrand_at_the_same_unit_points(
         scenario, precision, tolerance, scenario_populations, monkeypatch):
-    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", precision)
+    monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", precision)
     neighbor = scenario.startswith("N")
     if neighbor:
         planet, twin = scenario.startswith("NTP"), scenario == "NEBx2P"

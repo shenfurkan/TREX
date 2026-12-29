@@ -42,7 +42,7 @@ import time
 
 import numpy as np
 
-from trex.app.scene import TargetScene
+from trex.acquisition.target_scene import TargetScene
 from trex.app.target import _json_safe, target
 from trex.evidence.monte_carlo_state import INITIAL_MC_CHECKPOINT
 from trex.evidence.nested_checkpoint import NestedCheckpointPaused
@@ -51,7 +51,7 @@ from trex.evidence.nested_controls import _native_kernel_policy_identity, _selec
 from trex.foundation.environment import read_environment
 from trex.foundation.errors import TrexEvidenceUnavailableError
 from trex.runtime.logging import host_logger
-from trex.acquisition.storage import _sync_directory, write_json
+from trex.runtime.storage import _sync_directory, write_json
 
 INPUT_FILES = ("trex-input.json", "arrays.npz", "background.csv")
 
@@ -131,7 +131,7 @@ def load_input(directory):
 
 def _failure_record(error, *, stage):
     """Describe a refused or failed run without inventing probabilities or a success status."""
-    from trex.app.doctor import failure_diagnosis
+    from trex.app.diagnosis import failure_diagnosis
     from trex.stellar_light.host_limb_darkening import summarize_ldc_grid_provenance
 
     record = {
@@ -401,7 +401,7 @@ def main(arguments=None):
               f"same inputs and budget; checkpoint directory {checkpoint}", flush=True)
         return EXIT_PAUSED
     except TrexEvidenceUnavailableError as error:
-        from trex.app.doctor import failure_diagnosis
+        from trex.app.diagnosis import failure_diagnosis
 
         diagnosis = ((bound.failure_record.get("operational_diagnosis")
                       if isinstance(bound.failure_record, dict) else None)
@@ -427,7 +427,7 @@ def main(arguments=None):
         record, problem = _retain_failure(bound, output, error, resumable=resumable, stage="execution")
         location = (f"record: {record}; retry with a new output directory"
                     if record is not None else f"no record written: {problem}")
-        from trex.app.doctor import failure_diagnosis
+        from trex.app.diagnosis import failure_diagnosis
 
         diagnosis = ((bound.failure_record.get("operational_diagnosis")
                       if isinstance(bound.failure_record, dict) else None)

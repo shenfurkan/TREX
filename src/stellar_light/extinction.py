@@ -16,6 +16,7 @@ the dust column.
 from dataclasses import dataclass
 
 import numpy as np
+from trex.stellar_light.response import SpectralResponse
 
 
 class ExtinctionUnsupportedError(ValueError):
@@ -172,8 +173,6 @@ class ExtinctionCurve:
         The returned kappa is applied once by the passband owner; applying a
         further band extinction to the same source double-counts.
         """
-        from trex.stellar_light.response import SpectralResponse
-
         if not isinstance(response, SpectralResponse):
             raise ValueError(
                 "passband extinction requires a trex.stellar_light.response."

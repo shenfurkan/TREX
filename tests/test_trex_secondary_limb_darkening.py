@@ -42,7 +42,8 @@ def test_binary_likelihood_uses_each_eclipsed_bodys_grid_ldc(companion_is_host):
 @pytest.mark.parametrize("companion_is_host", [False, True])
 @pytest.mark.parametrize("phase_binned", [False, True])
 def test_jax_batch_keeps_per_draw_secondary_ldc_through_chunking(monkeypatch, companion_is_host, phase_binned):
-    from trex.accelerators._jax_models import HAS_JAX_TREX, JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, _JAX_BATCH_MEMORY_OVERHEAD, batch_lnL_EB
+    from trex.accelerators._jax_models import HAS_JAX_TREX, batch_lnL_EB
+    from trex.accelerators._jax_devices import JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, _JAX_BATCH_MEMORY_OVERHEAD
 
     if not HAS_JAX_TREX:
         pytest.skip("JAX/jaxoplanet unavailable")

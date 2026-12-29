@@ -31,7 +31,7 @@ from scipy.linalg import cho_solve
 
 from trex.foundation._numerics import phase_bin_widths
 from trex.foundation.errors import NumericalLikelihoodError
-from trex.models.flux_calibration import validate_flux_uncertainty
+from trex.foundation.flux_uncertainty import validate_flux_uncertainty
 
 
 @dataclass(frozen=True, eq=False)
@@ -235,7 +235,7 @@ class BaselineLikelihood:
         native integrands must propagate that numerical-failure marker. JIT code
         cannot raise the scalar path's NumericalLikelihoodError on a device value.
         """
-        from trex.accelerators import _jax_models as models
+        from trex.runtime import _jax_runtime as models
 
         jax, jnp = models.jax, models.jnp
         if not jax.config.x64_enabled:

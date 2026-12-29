@@ -17,14 +17,9 @@ import numpy as np
 import pytest
 
 from trex.accelerators import _jax_models as models
-from trex.accelerators._jax_joint_population_integrand import (
-    JointBackgroundPopulationUnitIntegrand,
-    JointBoundPopulationUnitIntegrand,
-)
-from trex.accelerators._jax_joint_unit_integrand import (
-    joint_eclipsing_pair_callback,
-    joint_planet_callback,
-)
+from trex.evidence._jax_joint_population_integrand import JointBoundPopulationUnitIntegrand
+from trex.evidence._jax_joint_background_integrand import JointBackgroundPopulationUnitIntegrand
+from trex.evidence._jax_joint_callbacks import joint_eclipsing_pair_callback, joint_planet_callback
 from trex.evidence import nested_evidence as ne
 from trex.evidence.joint_observations import ScenarioObservations
 from trex.models.joint_likelihood import JointLikelihood

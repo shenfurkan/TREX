@@ -3,7 +3,7 @@
 import numpy as np
 
 from trex.populations.background import load_trilegal_population
-from trex.evidence.nested_population import background_star_population
+from trex.evidence.nested_background_population import background_star_population
 
 
 def test_extinction_stays_aligned_through_population_and_draw(tmp_path):

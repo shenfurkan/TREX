@@ -10,17 +10,25 @@ import numpy as np
 import pytest
 
 from trex.acquisition.galah_dr3 import (
-    GALAH_DR3_SERVICE_RELEASE, GALAH_DR3_TAP_BUDGET_SECONDS, GALAH_DR3_TAP_TABLE,
-    GALAH_DR3_TAP_URL, GALAH_DR3_TARGETED_FIELDS, GALAH_DR3_URL, GalahTargetedRelease,
-    fetch_galah_gaia_neighborhood, galah_dr3_associations, galah_dr3_rows, galah_shared_release,
-    replay_galah_batches, retain_galah_rows,
+    GALAH_DR3_SERVICE_RELEASE,
+    GALAH_DR3_TAP_TABLE,
+    GALAH_DR3_TAP_URL,
+    GALAH_DR3_URL,
+    GalahTargetedRelease,
+    fetch_galah_gaia_neighborhood,
+    galah_dr3_associations,
+    galah_dr3_rows,
+    galah_shared_release,
+    replay_galah_batches,
+    retain_galah_rows,
 )
+from trex.acquisition.galah_query import GALAH_DR3_TAP_BUDGET_SECONDS, GALAH_DR3_TARGETED_FIELDS
 
 
 @pytest.fixture(autouse=True)
 def _zeroed_galah_backoff(monkeypatch):
     """Record every GALAH retry wait through the shared seam; never sleep."""
-    from trex.acquisition import transport
+    from trex.runtime import transport
 
     waits = []
     monkeypatch.setattr(transport, "sleep_before_retry", waits.append)
@@ -55,7 +63,7 @@ def test_cold_galah_cache_selects_the_documented_targeted_service_without_downlo
 
 @pytest.mark.parametrize("new_failure", [False, True])
 def test_explicit_download_failure_preserves_only_its_own_transport_diagnostic(tmp_path, new_failure):
-    from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
+    from trex.runtime.transport import AcquisitionError, AcquisitionFailure
 
     stale = AcquisitionFailure("other.example", "http_status", False, 1, "old HTTP 403", 403, "HTTPError")
     failure = AcquisitionFailure("cloud.datacentral.org.au", "connect_timeout", True, 1,
@@ -82,7 +90,7 @@ def test_targeted_service_failure_is_recorded_and_the_lower_rungs_still_run(
         tmp_path, _zeroed_galah_backoff):
     from trex.acquisition.apogee_dr17 import APOGEE_DR17_COLUMNS
     from trex.acquisition.metallicity import acquire_metallicity
-    from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
+    from trex.runtime.transport import AcquisitionError, AcquisitionFailure
 
     failure = AcquisitionFailure("datacentral.org.au", "connect_timeout", True, 1,
                                  "synthetic timeout", None, "TimeoutError")
@@ -161,7 +169,7 @@ def test_completed_empty_targeted_response_advances_the_ladder_without_deferral(
 def test_staged_release_reaches_the_real_consumer_or_records_schema_failure(tmp_path, valid_schema):
     from trex.acquisition.apogee_dr17 import APOGEE_DR17_COLUMNS
     from trex.acquisition.metallicity import acquire_metallicity
-    from trex.acquisition.transport import AcquisitionError
+    from trex.runtime.transport import AcquisitionError
 
     cache, output = tmp_path / "cache", tmp_path / "out"
     cache.mkdir()
@@ -283,7 +291,7 @@ def test_targeted_service_completed_empty_is_not_a_transport_failure(tmp_path):
 
 def test_crowded_targeted_galah_queries_retain_every_exact_identifier(tmp_path, monkeypatch):
     from io import BytesIO
-    from trex.acquisition import transport
+    from trex.runtime import transport
 
     dr2_ids = [str(9000000000000000000 + index) for index in range(1080)]
     answers = {}
@@ -324,7 +332,7 @@ def test_read_timeout_uses_uws_and_retains_batch_outcomes(tmp_path, monkeypatch,
     from io import BytesIO
 
     import requests
-    from trex.acquisition import transport
+    from trex.runtime import transport
 
     dr2_ids = [str(index) for index in range(1, 82)]
     first = _targeted_response([(17000000000000001, 1, 0, 0, -0.25, 0.1, 42.0)])
@@ -407,7 +415,7 @@ def test_read_timeout_uses_uws_and_retains_batch_outcomes(tmp_path, monkeypatch,
 @pytest.mark.parametrize("category,status", [("read_timeout", None), ("http_status", 503)])
 def test_transient_outage_is_retried_within_the_recorded_budget(
         tmp_path, category, status, _zeroed_galah_backoff):
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     dr2 = "456"
     body = _targeted_response([(17000000000000001, dr2, 0, 0, -0.25, 0.1, 42.0)])
@@ -435,12 +443,12 @@ def test_transient_outage_is_retried_within_the_recorded_budget(
 
 
 def test_slow_outage_stops_at_the_wall_budget_before_the_attempt_bound(tmp_path, monkeypatch):
-    from trex.acquisition import galah_dr3
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.acquisition import galah_query
+    from trex.runtime.transport import AcquisitionFailure
 
     clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(galah_dr3, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(galah_dr3, "GALAH_DR3_TAP_BUDGET_SECONDS", 10.0)
+    monkeypatch.setattr(galah_query, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(galah_query, "GALAH_DR3_TAP_BUDGET_SECONDS", 10.0)
     failure = AcquisitionFailure("datacentral.org.au", "read_timeout", True, 1,
                                  "synthetic read timeout", None, "TimeoutError")
     calls = []
@@ -470,7 +478,7 @@ def test_slow_outage_stops_at_the_wall_budget_before_the_attempt_bound(tmp_path,
 ])
 def test_rejected_or_untrusted_request_is_not_retried(
         tmp_path, category, status, expected, _zeroed_galah_backoff):
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     failure = AcquisitionFailure("datacentral.org.au", category, False, 1,
                                  f"synthetic {expected}", status, "SyntheticError")
@@ -548,7 +556,7 @@ def test_a_broken_embedding_diagnostic_is_not_silently_swallowed(tmp_path):
 
 
 def test_targeted_service_failure_carries_its_transport_diagnostic(tmp_path):
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     failure = AcquisitionFailure("datacentral.org.au", "connect_timeout", True, 1,
                                  "synthetic timeout", None, "TimeoutError")
@@ -700,7 +708,7 @@ def test_galah_crossmatch_retains_both_real_boundary_responses(tmp_path):
 
 
 def test_galah_crossmatch_forward_failure_keeps_direction_backend_and_cause(tmp_path):
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     def retrieve(url, _accept):
         host = urlsplit(url).hostname
@@ -721,7 +729,7 @@ def test_galah_crossmatch_forward_failure_keeps_direction_backend_and_cause(tmp_
 
 
 def test_galah_crossmatch_reverse_failure_keeps_direction_after_a_valid_forward(tmp_path):
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     def retrieve(url, _accept):
         query = parse_qs(urlsplit(url).query)["QUERY"][0]
@@ -747,7 +755,7 @@ def test_galah_crossmatch_reverse_failure_keeps_direction_after_a_valid_forward(
 def test_gaia_neighbourhood_failure_reaches_the_metallicity_refusal(tmp_path):
     from trex.acquisition.apogee_dr17 import APOGEE_DR17_COLUMNS
     from trex.acquisition.metallicity import acquire_metallicity
-    from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
+    from trex.runtime.transport import AcquisitionError, AcquisitionFailure
 
     def retrieve(url, accept):
         if accept == "text/csv":

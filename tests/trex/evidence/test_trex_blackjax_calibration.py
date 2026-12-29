@@ -31,6 +31,7 @@ from scipy.stats import beta, binom
 
 from trex.accelerators import _jax_models as models
 from trex.evidence import nested_evidence
+from trex.evidence import nested_routes
 from trex.evidence._blackjax_kernel import NativeNestedKernel
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS, blackjax_call_ceiling
 from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation
@@ -102,7 +103,7 @@ def _production_route_run(seed, live_points=BLACKJAX_CALIBRATED_LIVE_POINTS,
                                                 max_likelihood_calls=max_likelihood_calls,
                                                 random_seed=seed, n_jobs=1)
     with models.jax.default_device(_cpu()):
-        return _summary(nested_evidence._run_native_nested_sampler(integrand, controls, _GAUSSIAN_DIMENSIONS))
+        return _summary(nested_routes._run_native_nested_sampler(integrand, controls, _GAUSSIAN_DIMENSIONS))
 
 
 def _assess(name, results, truth):

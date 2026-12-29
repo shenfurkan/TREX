@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from trex.acquisition import transport
+from trex.runtime import transport
 from trex.acquisition.neighbor_tables import fetch_neighbor_table
 
 
@@ -71,7 +71,7 @@ def test_standalone_host_tables_stop_on_access_denial(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import pytest
     from trex.acquisition import neighbor_tables
-    from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
+    from trex.runtime.transport import AcquisitionError, AcquisitionFailure
 
     calls = []
     failure = AcquisitionFailure("esa.example", "http_status", False, 1, "HTTP 403", 403, "HTTPError")
@@ -88,7 +88,7 @@ def test_standalone_host_tables_stop_on_access_denial(tmp_path, monkeypatch):
 
 
 def test_neighbor_table_primary_timeout_uses_existing_mirror_tuple(tmp_path):
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     body = _votable(("source_id", "value"), {"source_id": 123, "value": 0.25})
     calls = []
@@ -571,7 +571,7 @@ def test_neighbor_table_resume_refuses_changed_or_misbound_retained_evidence(tmp
 
 
 def test_neighbor_table_failed_resume_keeps_retained_responses_and_exact_failure(tmp_path):
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     retained = _retained_fixture(tmp_path, {"123": [{"source_id": 123, "value": 0.25}]})
     retained_bytes = (tmp_path / retained["responses"][0]["path"]).read_bytes()
@@ -601,7 +601,7 @@ def test_neighbor_table_failed_resume_keeps_retained_responses_and_exact_failure
 
 def test_shboost_read_timeout_falls_back_to_the_async_job(tmp_path):
     from trex.acquisition.neighbor_tables import SHBOOST_TABLE
-    from trex.acquisition.transport import AcquisitionFailure
+    from trex.runtime.transport import AcquisitionFailure
 
     body = _votable_rows(("source_id", "value"), [{"source_id": 123, "value": 0.25}])
     service = SimpleNamespace(transport_failures=[], _http_get_bytes=None)

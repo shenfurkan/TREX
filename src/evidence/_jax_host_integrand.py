@@ -17,7 +17,9 @@ from trex.evidence._jax_unit_integrand import FixedHostPlanetUnitIntegrand, Unit
 from trex.foundation.constants import G, Msun, Rsun
 from trex.foundation import physical_constants as physical
 from trex.populations import priors
-from trex.populations.mass_ratio_priors import _stellar_mass_ratio_floors, broken_power_law_coefficients
+from trex.populations import radius_prior
+from trex.populations.mass_ratio_priors import broken_power_law_coefficients
+from trex.stellar.mass_ratio_floor import _stellar_mass_ratio_floors
 
 
 class CharacterizedHostUnitIntegrand:
@@ -55,7 +57,7 @@ class CharacterizedHostUnitIntegrand:
                         / (4.0 * math.pi ** 2)) ** (1.0 / 3.0) / (radii * Rsun)
                 self.node_axis = models.jax.device_put(axis, device)
                 self.node_high_mass = models.jax.device_put(
-                    masses > priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, device)
+                    masses > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, device)
             else:
                 q_masses = np.maximum(masses, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
                 q_floor = _stellar_mass_ratio_floors(q_masses)
@@ -112,7 +114,7 @@ class CharacterizedHostUnitIntegrand:
         if self.planet:
             view.a_rs = (physical.GRAVITATIONAL_CONSTANT_CGS * mass * Msun * (view.period_days * physical.SECONDS_PER_DAY)**2
                          / (4.0 * math.pi**2))**(1.0 / 3.0) / (radius * Rsun)
-            view.high_mass_radius_prior = mass > priors.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
+            view.high_mass_radius_prior = mass > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
         else:
             support = mass >= priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
             coefficients = _ratio_coefficients(jnp.maximum(mass, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR),

@@ -37,7 +37,7 @@ def _one_draw_blocks(monkeypatch, time, nsamples):
 @pytest.mark.parametrize("chunk_size_divisor", (1, 2))
 def test_heterogeneous_devices_run_concurrently_in_draw_order(monkeypatch, kind, chunk_size_divisor):
     import trex.runtime.hardware as hardware
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
     from trex.models import likelihoods
     from trex.foundation.constants import Rearth, Rsun
 
@@ -48,16 +48,16 @@ def test_heterogeneous_devices_run_concurrently_in_draw_order(monkeypatch, kind,
     if len(devices) < 2:
         pytest.skip("requires two virtual CPU devices (see module invocation)")
     devices = devices[:2]
-    monkeypatch.setattr(models, "JAX_USABLE_DEVICES", tuple(devices), raising=False)
-    monkeypatch.delenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
+    monkeypatch.setattr(_jax_devices, "JAX_USABLE_DEVICES", tuple(devices), raising=False)
+    monkeypatch.delenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, raising=False)
     time, flux, params = synthetic_batch_likelihood_case()
     _one_draw_blocks(monkeypatch, time, params["nsamples"])
     # TEST_DESIGN: deliberately different worker budgets, not real VRAM values.
     chunks = (2, 3)
     count = sum(chunks) * len(devices) + 1
-    per_draw = time.size * np.dtype(float).itemsize * models._JAX_BATCH_MEMORY_OVERHEAD
+    per_draw = time.size * np.dtype(float).itemsize * _jax_devices._JAX_BATCH_MEMORY_OVERHEAD
     headrooms = dict(zip(devices, (
-        chunk * per_draw * models._JAX_BATCH_MEMORY_DEVICE_DIVISOR for chunk in chunks
+        chunk * per_draw * _jax_devices._JAX_BATCH_MEMORY_DEVICE_DIVISOR for chunk in chunks
     )))
     probes = []
 
@@ -138,7 +138,7 @@ def test_heterogeneous_devices_run_concurrently_in_draw_order(monkeypatch, kind,
 
 def test_failed_device_stops_other_workers_before_the_remaining_draws(monkeypatch):
     """An upload failure must not wait for another device's entire 1M-draw queue."""
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
     from trex.foundation.constants import Rearth, Rsun
 
     if not models.HAS_JAX_TREX:
@@ -147,9 +147,9 @@ def test_failed_device_stops_other_workers_before_the_remaining_draws(monkeypatc
     if len(devices) < 2:
         pytest.skip("requires two virtual CPU devices")
     devices = devices[:2]
-    monkeypatch.setattr(models, "JAX_USABLE_DEVICES", tuple(devices))
+    monkeypatch.setattr(_jax_devices, "JAX_USABLE_DEVICES", tuple(devices))
     # TEST_POLICY: one draw per chunk exercises cancellation, not memory speed.
-    monkeypatch.setenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
+    monkeypatch.setenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
     time, flux, params = synthetic_batch_likelihood_case()
     _one_draw_blocks(monkeypatch, time, params["nsamples"])
     radii = np.full(time.size, params["R_EB_solar"] * Rsun / Rearth)
@@ -179,7 +179,7 @@ def test_failed_device_stops_other_workers_before_the_remaining_draws(monkeypatc
 
 @pytest.mark.parametrize("phase", ["compile", "execute"])
 def test_allocation_retry_changes_only_the_failing_devices_block(monkeypatch, phase):
-    from trex.accelerators import _jax_batch, _jax_models as models
+    from trex.accelerators import _jax_batch, _jax_dispatch, _jax_models as models
     from trex.foundation.constants import Rearth, Rsun
 
     if not models.HAS_JAX_TREX:
@@ -229,7 +229,7 @@ def test_allocation_retry_changes_only_the_failing_devices_block(monkeypatch, ph
 
     monkeypatch.setattr(Lowered, "compile", compile_block)
     monkeypatch.setattr(Compiled, "__call__", execute_block)
-    models._compile_pilot(batch.evaluate, failing)
+    _jax_dispatch._compile_pilot(batch.evaluate, failing)
     with jax.default_device(failing):
         recovered = batch.evaluate(slice(None))
     with jax.default_device(healthy):
@@ -248,7 +248,7 @@ def test_idle_device_takes_remaining_draws_instead_of_waiting_for_static_assignm
     left the other idle. Each device must get its first chunk, then whichever
     is ready must be able to take the remaining unstarted chunks.
     """
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_models as models
     from trex.foundation.constants import Rearth, Rsun
 
     if not models.HAS_JAX_TREX:
@@ -256,8 +256,8 @@ def test_idle_device_takes_remaining_draws_instead_of_waiting_for_static_assignm
     devices = tuple(models.jax.devices("cpu")[:2])
     if len(devices) < 2:
         pytest.skip("requires two virtual CPU devices")
-    monkeypatch.setattr(models, "JAX_USABLE_DEVICES", devices)
-    monkeypatch.setenv(models.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
+    monkeypatch.setattr(_jax_devices, "JAX_USABLE_DEVICES", devices)
+    monkeypatch.setenv(_jax_devices.JAX_BATCH_MEMORY_ENVIRONMENT_VARIABLE, str(1))
     time, flux, params = synthetic_batch_likelihood_case()
     _one_draw_blocks(monkeypatch, time, params["nsamples"])
     radii = np.linspace(params["R_EB_solar"], params["R_s_solar"], len(devices) ** 2 + 1) * Rsun / Rearth
@@ -299,7 +299,7 @@ def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeyp
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    from trex.accelerators import _jax_dispatch, _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_dispatch, _jax_models as models
     from trex.runtime import accelerator_pool
     from trex.runtime import logging as trex_logging
 
@@ -316,7 +316,7 @@ def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeyp
     evaluate = SimpleNamespace(kernel=object(), block=1, n_items=1)
     error = (models.jax.errors.JaxRuntimeError if backend_failure else TypeError)("synthetic compile failure")
 
-    monkeypatch.setattr(models, "_usable_jax_devices", lambda: (failing,))
+    monkeypatch.setattr(_jax_devices, "_usable_jax_devices", lambda: (failing,))
     monkeypatch.setattr(_jax_dispatch, "_cached_decision", lambda key: (failing,))
     # The execution scope installs this record; the speculative prepare may run before it.
     admission = {}
@@ -324,7 +324,7 @@ def test_device_compile_failure_is_recorded_before_the_device_is_skipped(monkeyp
     try:
         with models.jax.default_device(None), caplog.at_level(logging.WARNING, logger="trex.hardware"):
             prepared = _jax_dispatch._PreparedBatch(evaluate, 8, 1)
-            with patch.object(models, "_compile_pilot", autospec=True, side_effect=error) as compile_pilot:
+            with patch.object(_jax_dispatch, "_compile_pilot", autospec=True, side_effect=error) as compile_pilot:
                 if backend_failure:
                     prepared.prepare()
                 else:

@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from .transport import AcquisitionError, AcquisitionFailure
+from trex.runtime.transport import AcquisitionError, AcquisitionFailure
 
 TRILEGAL_ENDPOINT = "https://stev.oapd.inaf.it/cgi-bin/trilegal_1.6"
 

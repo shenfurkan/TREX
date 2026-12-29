@@ -10,8 +10,8 @@ from uuid import uuid4
 from .gaia_release import gaia_table
 from .host_distributions import gaia_ap_entry, shboost_entry, starhorse_entry
 from .identity import gaia_identifier, identity_status
-from .storage import write_bytes, write_json
-from .transport import AcquisitionError, AcquisitionTransport, catalog_attempt, request_user_agent
+from trex.runtime.storage import write_bytes, write_json
+from trex.runtime.transport import AcquisitionError, AcquisitionTransport, catalog_attempt, request_user_agent
 from . import vizier
 from .votable import parse_votable_bytes
 

@@ -13,6 +13,8 @@ import pytest
 models = pytest.importorskip("trex.accelerators._jax_models")
 if not models.HAS_JAX_TREX:
     pytest.skip("JAX/jaxoplanet is not installed", allow_module_level=True)
+from trex.accelerators import _jax_devices, _jax_dispatch  # noqa: E402
+from trex.runtime import _jax_runtime  # noqa: E402
 
 
 class _Device(SimpleNamespace):
@@ -36,7 +38,7 @@ def _probe(table):
 
 @pytest.fixture(autouse=True)
 def _fresh_decisions(monkeypatch):
-    monkeypatch.setattr(models, "_DEVICE_DECISIONS", {})
+    monkeypatch.setattr(_jax_devices, "_DEVICE_DECISIONS", {})
 
 
 class _Evaluator:
@@ -53,14 +55,14 @@ def _evaluate(draws):
 
 
 def _choose(monkeypatch, table, devices, n_items=8):
-    monkeypatch.setattr(models, "_timed_pilot", _probe(table))
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", _probe(table))
     result = np.full(n_items, np.nan)
-    chosen, first = models._device_pilot(_evaluate, devices, n_items, 10, 1, result)
+    chosen, first = _jax_dispatch._device_pilot(_evaluate, devices, n_items, 10, 1, result)
     return chosen, first, result
 
 
 def test_faster_accelerator_that_fails_float64_parity_is_not_eligible(monkeypatch):
-    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
+    monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", "float64")
     cpu = models.jax.devices("cpu")[0]
     gpu = _Device(platform="gpu", name="gpu:0")
     reference = -np.arange(8.0)
@@ -97,9 +99,9 @@ def test_retained_prefix_is_limited_to_what_every_chosen_accelerator_reproduced(
         count = used.get(str(device), draws)
         return reference[:count].copy(), 1.0 if device is cpu else 0.1, count
 
-    monkeypatch.setattr(models, "_timed_pilot", timed)
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
     result = np.full(8, np.nan)
-    chosen, first = models._device_pilot(_evaluate, gpus, 8, 10, 1, result)
+    chosen, first = _jax_dispatch._device_pilot(_evaluate, gpus, 8, 10, 1, result)
     assert chosen == gpus
     # Only the prefix both accelerators reproduced is kept; the rest re-enters
     # the ordinary queue rather than claiming parity that was never measured.
@@ -117,12 +119,12 @@ def test_prepared_cpu_reference_is_reused_when_admission_changes_the_device_set(
         calls.append(str(device))
         return reference + 1e-9, 0.1, draws
 
-    monkeypatch.setattr(models, "_timed_pilot", timed)
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
     evaluate = _Evaluator()
     # Prepared for two visible accelerators; dispatch admitted only one.
     evaluate._cpu_pilot = (reference, 2.0, 8, "previous-scenario")
     result = np.full(8, np.nan)
-    chosen, first = models._device_pilot(evaluate, (gpu,), 8, 10, 1, result)
+    chosen, first = _jax_dispatch._device_pilot(evaluate, (gpu,), 8, 10, 1, result)
     assert chosen == (gpu,)
     assert calls == ["gpu:0"], "a narrowed admission must not repeat the CPU pilot"
     assert first == 8
@@ -140,11 +142,11 @@ def test_failed_accelerator_pilot_reuses_the_prepared_cpu_reference(monkeypatch)
         calls.append(str(device))
         raise RuntimeError("CUDA initialization failed")
 
-    monkeypatch.setattr(models, "_timed_pilot", timed)
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
     evaluate = _Evaluator()
     evaluate._cpu_pilot = (reference, 2.0, 8, None)
     result = np.full(8, np.nan)
-    chosen, first = models._device_pilot(evaluate, (gpu,), 8, 10, 1, result)
+    chosen, first = _jax_dispatch._device_pilot(evaluate, (gpu,), 8, 10, 1, result)
     assert chosen == (cpu,)
     assert calls == ["gpu:0"]
     assert first == 8
@@ -162,17 +164,17 @@ def test_prepared_reference_can_dispatch_a_shorter_batch(monkeypatch):
         assert device is gpu and draws == 3
         return reference[:draws].copy(), 1.0, draws
 
-    monkeypatch.setattr(models, "_timed_pilot", timed)
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
     result = np.full(3, np.nan)
-    chosen, first = models._device_pilot(evaluate, (gpu,), 3, 10, 1, result)
+    chosen, first = _jax_dispatch._device_pilot(evaluate, (gpu,), 3, 10, 1, result)
     assert chosen == (gpu,)
     assert first == 3
     np.testing.assert_array_equal(result, reference[:3])
 
 
 def test_empty_dispatch_never_evaluates_a_pilot_or_batch(monkeypatch):
-    monkeypatch.setattr(models, "_device_pilot", lambda *_a: pytest.fail("empty pilot"))
-    result = models._run_jax_chunks(
+    monkeypatch.setattr(_jax_dispatch, "_device_pilot", lambda *_a: pytest.fail("empty pilot"))
+    result = _jax_dispatch._run_jax_chunks(
         0, 10, 1, lambda *_a: pytest.fail("empty batch"), 1)
     assert result.shape == (0,) and result.dtype == np.dtype("float64")
 
@@ -186,12 +188,12 @@ def test_cached_accelerator_decision_keeps_no_previously_piloted_values(monkeypa
         calls.append(str(device))
         return reference, 0.1 if device is gpu else 1.0, draws
 
-    monkeypatch.setattr(models, "_timed_pilot", timed)
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
     first_result = np.full(8, np.nan)
-    chosen, first = models._device_pilot(_evaluate, (gpu,), 8, 10, 1, first_result)
+    chosen, first = _jax_dispatch._device_pilot(_evaluate, (gpu,), 8, 10, 1, first_result)
     assert chosen == (gpu,) and first == 8
     second_result = np.full(8, np.nan)
-    chosen, first = models._device_pilot(_evaluate, (gpu,), 8, 10, 1, second_result)
+    chosen, first = _jax_dispatch._device_pilot(_evaluate, (gpu,), 8, 10, 1, second_result)
     assert chosen == (gpu,) and first == 0
     assert np.isnan(second_result).all(), "pilot values are per-run, never a value cache"
     assert len(calls) == 2
@@ -210,10 +212,10 @@ def test_retained_pilot_prefix_leaves_the_remainder_evaluated_once_in_order(monk
     def timed(evaluate_, device, draws):
         return evaluate_(slice(0, draws)), 1.0 if device is cpu else 0.1, draws
 
-    monkeypatch.setattr(models, "DEVICE_PILOT_DRAWS", pilot_draws)
-    monkeypatch.setattr(models, "_jax_chunk_size", lambda *args: pilot_draws)
-    monkeypatch.setattr(models, "_timed_pilot", timed)
-    result = models._run_jax_chunks(n_items, 10, 1, evaluate, 1, _allocated_devices=(gpu,))
+    monkeypatch.setattr(_jax_devices, "DEVICE_PILOT_DRAWS", pilot_draws)
+    monkeypatch.setattr(_jax_dispatch, "_jax_chunk_size", lambda *args: pilot_draws)
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
+    result = _jax_dispatch._run_jax_chunks(n_items, 10, 1, evaluate, 1, _allocated_devices=(gpu,))
     np.testing.assert_array_equal(result, -np.arange(n_items, dtype=float))
     assert evaluated[0] == (0, pilot_draws)           # CPU reference
     assert evaluated[1] == (0, pilot_draws)           # accelerator pilot, kept as the prefix
@@ -222,16 +224,16 @@ def test_retained_pilot_prefix_leaves_the_remainder_evaluated_once_in_order(monk
 
 def test_nonfinite_pattern_mismatch_fails_parity_even_with_tiny_finite_error():
     reference = np.array([0.0, -np.inf, -1.0])
-    assert not models._pilot_parity(reference, np.array([0.0, np.nan, -1.0]))["passed"]
-    assert models._pilot_parity(reference, reference.copy())["passed"]
+    assert not _jax_dispatch._pilot_parity(reference, np.array([0.0, np.nan, -1.0]))["passed"]
+    assert _jax_dispatch._pilot_parity(reference, reference.copy())["passed"]
 
 
 @pytest.mark.parametrize(("delta", "admitted"), [(4.2e-9, True), (2e-8, False), (5e-7, False)])
 def test_pilot_rejects_likelihood_drift_large_enough_to_disturb_adaptation(monkeypatch, delta, admitted):
-    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
+    monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", "float64")
     reference = np.array([0.0, -1.0, -np.inf])
     perturbed = reference + np.array([delta, -delta, 0.0])
-    parity = models._pilot_parity(reference, perturbed)
+    parity = _jax_dispatch._pilot_parity(reference, perturbed)
     assert parity["same_nonfinite_pattern"], parity
     assert parity["max_abs_lnL_difference"] == pytest.approx(delta, abs=1e-15), parity
     assert parity["passed"] is admitted, f"expected admitted={admitted} at {delta:g} nat, got {parity}"
@@ -240,7 +242,7 @@ def test_pilot_rejects_likelihood_drift_large_enough_to_disturb_adaptation(monke
 def test_draws_that_underflow_relative_to_the_maximum_do_not_decide_parity():
     reference = np.array([0.0, -1.0, -1.0e4])
     values = reference + np.array([0.0, 0.0, 1.0])  # differs only where exp() underflows
-    assert models._pilot_parity(reference, values)["passed"]
+    assert _jax_dispatch._pilot_parity(reference, values)["passed"]
 
 
 def test_pilot_failure_is_recorded_and_makes_the_device_ineligible(monkeypatch):
@@ -253,8 +255,8 @@ def test_pilot_failure_is_recorded_and_makes_the_device_ineligible(monkeypatch):
             raise RuntimeError("CUDA initialization failed")
         return reference[:draws], 1.0, draws
 
-    monkeypatch.setattr(models, "_timed_pilot", timed)
-    chosen, _ = models._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
+    chosen, _ = _jax_dispatch._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
     assert chosen == (cpu,)
 
 
@@ -268,9 +270,9 @@ def test_cached_decision_runs_no_second_pilot(monkeypatch):
         calls.append(str(device))
         return reference[:draws], 1.0 if device is cpu else 2.0, draws
 
-    monkeypatch.setattr(models, "_timed_pilot", timed)
-    models._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
-    chosen, first = models._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
+    _jax_dispatch._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
+    chosen, first = _jax_dispatch._device_pilot(_evaluate, (gpu,), 8, 10, 1, np.empty(8))
     assert chosen == (gpu,) and first == 0
     assert len(calls) == 2
 
@@ -279,7 +281,7 @@ def test_cached_decision_runs_no_second_pilot(monkeypatch):
 def test_pilot_draws_are_production_draws_and_the_queue_resumes_in_order(monkeypatch, workers):
     cpu = models.jax.devices("cpu")[0]
     gpu = _Device(platform="gpu", name="gpu:0")
-    n_items = 3 * models.DEVICE_PILOT_DRAWS // 2
+    n_items = 3 * _jax_devices.DEVICE_PILOT_DRAWS // 2
     evaluated = []
 
     def evaluate(draws):
@@ -287,14 +289,14 @@ def test_pilot_draws_are_production_draws_and_the_queue_resumes_in_order(monkeyp
         return -np.arange(draws.start, draws.stop, dtype=float)
 
     def pilot(evaluate_, devices, n, n_points, nsamples, result):
-        result[:models.DEVICE_PILOT_DRAWS] = evaluate_(slice(0, models.DEVICE_PILOT_DRAWS))
-        return (cpu,) * workers, models.DEVICE_PILOT_DRAWS
+        result[:_jax_devices.DEVICE_PILOT_DRAWS] = evaluate_(slice(0, _jax_devices.DEVICE_PILOT_DRAWS))
+        return (cpu,) * workers, _jax_devices.DEVICE_PILOT_DRAWS
 
-    monkeypatch.setattr(models, "_device_pilot", pilot)
-    result = models._run_jax_chunks(n_items, 10, 1, evaluate, 1, _allocated_devices=(gpu,))
+    monkeypatch.setattr(_jax_dispatch, "_device_pilot", pilot)
+    result = _jax_dispatch._run_jax_chunks(n_items, 10, 1, evaluate, 1, _allocated_devices=(gpu,))
     np.testing.assert_array_equal(result, -np.arange(n_items, dtype=float))
     covered = sorted(evaluated)
-    assert covered[0] == (0, models.DEVICE_PILOT_DRAWS)
+    assert covered[0] == (0, _jax_devices.DEVICE_PILOT_DRAWS)
     assert sum(stop - start for start, stop in covered) == n_items  # each draw exactly once
 
 
@@ -311,7 +313,7 @@ def test_physical_accelerator_pilot_matches_the_cpu_reference():
     if not any(device.platform not in ("cpu", "interpreter") for device in jax.devices()):
         pytest.skip("no physical accelerator visible to JAX")
     time, flux, params = synthetic_batch_likelihood_case()
-    count = models.DEVICE_PILOT_DRAWS + 7
+    count = _jax_devices.DEVICE_PILOT_DRAWS + 7
     common = dict(
         time=time, flux_obs=flux, sigma=params["exptime_days"], p_orb=params["P_orb"],
         inc_arr=np.full(count, params["inc_deg"]), a_cm_arr=params["a_cm"], R_host=params["R_s_solar"],
@@ -323,6 +325,6 @@ def test_physical_accelerator_pilot_matches_the_cpu_reference():
     with jax.default_device(jax.devices("cpu")[0]):
         reference = models.batch_lnL_EB(**common)
     production = models.batch_lnL_EB(**common)
-    assert models._DEVICE_DECISIONS, "auto placement with an accelerator must run the measured pilot"
-    parity = models._pilot_parity(np.asarray(reference), np.asarray(production))
+    assert _jax_devices._DEVICE_DECISIONS, "auto placement with an accelerator must run the measured pilot"
+    parity = _jax_dispatch._pilot_parity(np.asarray(reference), np.asarray(production))
     assert parity["passed"], parity

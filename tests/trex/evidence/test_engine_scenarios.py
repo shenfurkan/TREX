@@ -17,10 +17,10 @@ from trex.evidence.marginal_likelihoods import _eval_scenario, calc_target_evide
 from trex.models.likelihoods import simulate_EB
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.evidence.marginal_likelihoods import N_TARGET_SCENARIOS
-from trex.evidence.marginal_likelihoods import SCENARIO_DTP
-from trex.evidence.marginal_likelihoods import SCENARIO_EB
-from trex.evidence.marginal_likelihoods import SCENARIO_PTP
-from trex.evidence.marginal_likelihoods import SCENARIO_TP
+from trex.evidence.scenario_table import SCENARIO_DTP
+from trex.evidence.scenario_table import SCENARIO_EB
+from trex.evidence.scenario_table import SCENARIO_PTP
+from trex.evidence.scenario_table import SCENARIO_TP
 from trex.evidence.marginal_likelihoods import compute_fpp_nfpp
 from trex.evidence.marginal_likelihoods import MAXIMUM_UNCONVERGED_SCENARIO_PROBABILITY
 from tests.fixtures.synthetic_observations import SYNTHETIC_SOLAR_METALLICITY_DEX
@@ -250,7 +250,8 @@ def test_trex_result_top_scenarios():
 
 def test_subthreshold_overall_diagnostic_is_explicitly_nonvalidating():
     from trex.evidence.diagnostics import FPP_THRESHOLD, generate_diagnostics
-    from trex.evidence.marginal_likelihoods import N_TARGET_SCENARIOS, SCENARIO_EB, SCENARIO_TP
+    from trex.evidence.marginal_likelihoods import N_TARGET_SCENARIOS
+    from trex.evidence.scenario_table import SCENARIO_EB, SCENARIO_TP
 
     target_probability = FPP_THRESHOLD / (1.0 + FPP_THRESHOLD)
     log_evidence = np.full(N_TARGET_SCENARIOS, -np.inf)

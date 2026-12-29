@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from functools import lru_cache
 
-from trex.populations._validation import boolean, real_scalar
+from trex.foundation._validation import boolean, real_scalar
 
 # Giacalone et al. (2021), §2.4.1, Eq. Porb_jnt, DOI 10.3847/1538-3881/abc6af.
 # Integrate the bin against the full-range density; a bin is not a density.

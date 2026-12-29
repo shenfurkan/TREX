@@ -72,8 +72,8 @@ was 13 minutes, the shortest 5 and the longest 32. Without a GPU the same calcul
 | TOI-2541.01 | 5 minutes | 1.8 hours |
 
 Downloading a star's data comes on top, 5-25 minutes where we timed it. A single TRICERATOPS run is
-shorter: 2-8 minutes on four processor cores for eleven of the twelve stars it finished in the
-[comparison below](#beside-triceratops), and 48 minutes for the other. The GPU does not make TREX
+shorter: typically 1-7 minutes on four processor cores for eleven of the twelve stars it finished in the
+[comparison below](#beside-triceratops), and 33 minutes for the other. The GPU does not make TREX
 quicker than that. It pays for the extra work that makes the answer steady.
 
 A steady answer is not automatically a right one. For TOI-4603 b, a confirmed planet, both codes gave an
@@ -105,7 +105,7 @@ then takes hours. [Installation](docs/installation.md) covers other
 systems and a smaller install without CUDA.
 There is also an [example notebook](https://github.com/shenfurkan/TREX/blob/main/examples/toi.ipynb),
 and `python -m trex.example trex-demo` checks your install
-offline: about half a minute on a laptop GPU, up to about four minutes without one.
+offline: about a minute on a laptop GPU, several minutes without one.
 
 **Upgrading from 1.0.4 or earlier?** Run your stars again.
 There `trex.toi` removed the light of neighbouring stars twice, which made transits look too deep. The [input guide](docs/inputs.md#flux-and-its-uncertainty)
@@ -312,8 +312,8 @@ itself (`lnZ_SEB`).
 | 5962.01 | false positive | 0.96 | 0.70 - 0.95, NFPP 0.10 - 0.85 |
 
 All six false positives had TREX FPP of 0.96 or more. Of the eight planets with
-a completed 1.0.5 run, seven fell below the quoted likely-planet limits in TREX;
-TRICERATOPS did so in all five runs for four of them (TOI-6101, 6434, 6546, 2548).
+a completed 1.0.5 run, seven fell below the quoted likely-planet limits
+in TREX; TRICERATOPS did so in all five runs for four of them (TOI-6101, 6434, 6546, 2548).
 TREX also used in-transit and out-of-transit images. Fourteen stars cannot
 establish a population rate.
 

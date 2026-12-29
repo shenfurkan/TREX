@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from trex.foundation.constants import Msun, Rearth, Rsun
-from trex.populations._parameters import MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
+from trex.stellar.mass_ratio_floor import MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
 from trex.populations.companion_imaging import binary_imaging_log_prior
 from trex.populations.mass_ratio_priors import eb_mass_ratio_support
 from trex.populations.priors import (

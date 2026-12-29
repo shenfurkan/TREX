@@ -1,10 +1,11 @@
 """Aperture-host flux calibration and dilution."""
 
-import math
 from numbers import Real
 
 import numpy as np
 from numpy.typing import ArrayLike
+
+from trex.foundation.flux_uncertainty import validate_flux_uncertainty
 
 
 def companion_flux_ratio(flux_frac: ArrayLike) -> float | np.ndarray:
@@ -32,7 +33,7 @@ def binary_flux_weights(secondary_to_host, companion_fraction, companion_is_host
     inputs; traced callers own their finite/domain admission.
     """
     if array_module is np:
-        from trex.populations._validation import boolean, real_array
+        from trex.foundation._validation import boolean, real_array
 
         companion_is_host = boolean(companion_is_host, "companion_is_host")
         secondary_to_host = real_array(secondary_to_host, "secondary-to-host flux ratio")
@@ -45,34 +46,7 @@ def binary_flux_weights(secondary_to_host, companion_fraction, companion_is_host
     return host / total, secondary / total, (1.0 - host) / total
 
 
-def validate_flux_uncertainty(sigma: ArrayLike, flux: ArrayLike) -> float | np.ndarray:
-    """Return a validated scalar or per-point flux uncertainty.
-
-    A scalar applies to every point, as in the TRICERATOPS reference
-    implementation.  An array must match ``flux`` and carries each observed
-    point's own propagated uncertainty; with equal values it reproduces the
-    scalar likelihood exactly. Every uncertainty must be real, finite and
-    positive. Flux must be a non-empty finite real vector; booleans and strings
-    are not photometry or uncertainties. Invalid inputs raise ``ValueError``.
-    """
-    values = np.asarray(sigma)
-    flux_values = np.asarray(flux)
-    if (flux_values.dtype.kind not in "iuf" or flux_values.ndim != 1
-            or not flux_values.size or not np.all(np.isfinite(flux_values))):
-        raise ValueError("flux must be a non-empty finite real one-dimensional array")
-    if values.dtype.kind not in "iuf":
-        raise ValueError("flux uncertainty must be real, not boolean or text")
-    values = values.astype(float, copy=False)
-    if values.ndim == 0:
-        scalar = float(values)
-        if not math.isfinite(scalar) or scalar <= 0.0:
-            raise ValueError("flux uncertainty must be finite and positive")
-        return scalar
-    if values.shape != flux_values.shape:
-        raise ValueError("per-point flux uncertainty must match the flux array shape")
-    if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
-        raise ValueError("flux uncertainty must be finite and positive")
-    return values
+_ABSENT_HOST_SHARE = 1.0e-9
 
 
 def renorm_flux_to_host(
@@ -104,7 +78,8 @@ def renorm_flux_to_host(
             per flux point (see :func:`validate_flux_uncertainty`).
         host_aperture_flux_fraction: Host share of total aperture flux, in
             ``(0, 1]``; one value, or one per point when the points mix
-            sectors with different apertures.
+            sectors with different apertures. A single point may hold zero:
+            the host lay outside that sector's aperture.
 
     Returns:
         ``(host_flux, host_sigma)`` in the host's own normalized flux units;
@@ -120,6 +95,10 @@ def renorm_flux_to_host(
         fraction = host_aperture_flux_fraction
         if fraction.dtype.kind != "f" or fraction.shape != flux.shape:
             raise ValueError("per-point host aperture flux fractions must be real and match the flux array shape")
+        if np.any(fraction > 0.0):
+            # A host outside the aperture in one sector leaves that sector's points flat. The limit of a vanishing
+            # share says so: any host model moves the point's residual by at most this share over its uncertainty.
+            fraction = np.where(fraction == 0.0, _ABSENT_HOST_SHARE, fraction)
     elif isinstance(host_aperture_flux_fraction, (bool, np.bool_)) or not isinstance(host_aperture_flux_fraction, Real):
         raise ValueError("host aperture flux fraction must be a real number")
     else:

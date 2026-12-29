@@ -7,6 +7,7 @@ import pytest
 from trex.evidence import evidence_escalation_calls as escalation_calls
 from trex.evidence import nested_controls as controls
 from trex.evidence import nested_evidence as nested
+from trex.evidence import nested_routes
 
 
 _ENVIRONMENT = (
@@ -85,7 +86,7 @@ def test_importance_route_uses_the_selected_proposal(monkeypatch):
         captured.update(kwargs)
         return "refined"
 
-    monkeypatch.setattr(nested, "_run_importance_sampler", run)
+    monkeypatch.setattr(nested_routes, "_run_importance_sampler", run)
     integrand = SimpleNamespace(prior_transform=lambda x: x, log_likelihood=lambda x: 0.0)
     posterior = [(SimpleNamespace(), SimpleNamespace())]
     sampler_controls = SimpleNamespace(random_seed=5, n_jobs=1)
@@ -168,12 +169,12 @@ def test_native_route_forwards_the_selected_policy_and_controls(monkeypatch):
         captured.update(kwargs)
         return Kernel()
 
-    monkeypatch.setattr(nested, "native_nested_kernel", build)
+    monkeypatch.setattr(nested_routes, "native_nested_kernel", build)
     integrand = SimpleNamespace(population=None, target_feh=None,
                                 jax_unit_integrand=lambda device: "native")
     sampler_controls = SimpleNamespace(
         n_live_points=8, evidence_tolerance=0.1, max_likelihood_calls=100, random_seed=3)
-    assert nested._run_native_nested_sampler(integrand, sampler_controls, 2) == "evidence"
+    assert nested_routes._run_native_nested_sampler(integrand, sampler_controls, 2) == "evidence"
     assert captured["native"] == "native"
     assert captured["n_live_points"] == 8 and captured["num_delete"] == 4
     assert captured["num_inner_steps"] == 6 and captured["batched"] is True

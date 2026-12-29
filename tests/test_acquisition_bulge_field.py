@@ -27,7 +27,7 @@ from trex.populations.field_population import (
     read_bulge_field_record,
     unresolved_population,
 )
-from trex.acquisition.transport import NetworkPolicy
+from trex.runtime.transport import NetworkPolicy
 
 def _tap_csv(rows):
     out = io.StringIO()

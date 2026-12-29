@@ -16,10 +16,17 @@ import numpy as np
 
 from trex.populations.spatial_prior import DIFFERENCE_IMAGE_CONTRACT
 
-from .aperture import (acquire_official_prf, detector_prf_image, fit_prf_scene, fit_target_offset,
-                       load_empirical_prf_template, pipeline_aperture_mask, source_positions)
+from .aperture import (
+    detector_prf_image,
+    fit_prf_scene,
+    fit_target_offset,
+    load_empirical_prf_template,
+    pipeline_aperture_mask,
+    source_positions,
+)
+from trex.acquisition.aperture_prf import acquire_official_prf
 from .gaia_sources import observation_epoch_jyear
-from .storage import write_json
+from trex.runtime.storage import write_json
 from .tpf import load_tpf
 
 # EXECUTION_POLICY: spans in units of T14 from mid-transit; the gap keeps ingress and egress out of both.

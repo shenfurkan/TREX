@@ -71,10 +71,10 @@ def pipeline_capacity(required_bytes, output_bytes, device, *, granule_floor=Fal
     host headroom separately bounds pending readback. Unknown counters admit
     one block, not a guessed memory floor. Units are bytes throughout.
     """
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices
     from trex.runtime.hardware import memory_resource_profile
 
-    budget = models._jax_batch_memory_budget_bytes(device)
+    budget = _jax_devices._jax_batch_memory_budget_bytes(device)
     host = memory_resource_profile()["available_bytes"]
     row = {"device_budget_bytes": budget, "host_available_bytes": host,
            "compiled_block_bytes": required_bytes, "output_block_bytes": output_bytes,

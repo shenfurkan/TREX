@@ -7,11 +7,8 @@ from tests.fixtures.synthetic_observations import (
     synthetic_trex_background_integrand_population,
     synthetic_trex_tp_integrand_case,
 )
-from trex.evidence.marginal_likelihoods import (
-    SCENARIO_BTP,
-    SCENARIO_TP,
-    compare_contrast_curve_fpp,
-)
+from trex.evidence.marginal_likelihoods import compare_contrast_curve_fpp
+from trex.evidence.scenario_table import SCENARIO_BTP, SCENARIO_TP
 from trex.populations.companion_imaging import ContrastCurve
 
 

@@ -16,7 +16,7 @@ from trex.evidence import evidence_escalation_calls as escalation_calls
 from trex.evidence import evidence_escalation_run as escalation_run
 from trex.evidence import nested_evidence as nested
 from trex.evidence import nested_importance, nested_sampling
-from trex.evidence.nested_checkpoint import CheckpointInputMismatch
+from trex.foundation.errors import CheckpointInputMismatch
 from tests.trex.evidence.escalation_support import _base_kwargs, _binding_evidence, _result
 
 

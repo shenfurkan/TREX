@@ -56,3 +56,7 @@ class NumericalLikelihoodError(RuntimeError):
 
 
 __all__ = ["TrexEvidenceUnavailableError", "NumericalLikelihoodError"]
+
+
+class CheckpointInputMismatch(ValueError):
+    """Retained execution state belongs to different integration inputs."""

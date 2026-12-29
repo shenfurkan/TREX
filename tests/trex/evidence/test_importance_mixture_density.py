@@ -4,6 +4,7 @@ import numpy as np
 from scipy.stats import multivariate_normal
 
 from trex.evidence import nested_importance as importance
+from trex.evidence import importance_proposal
 
 
 def test_blocked_centre_accumulation_preserves_the_mixture_of_local_kernels(monkeypatch):
@@ -11,8 +12,9 @@ def test_blocked_centre_accumulation_preserves_the_mixture_of_local_kernels(monk
     samples = rng.random((24, 3))
     weights = np.full(24, 1.0 / 24.0)
     monkeypatch.setattr(importance, "_IMPORTANCE_CENTRES", 300)
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", 300)
     monkeypatch.setattr(importance.controls, "_IMPORTANCE_KERNEL_NEIGHBOURS", 12)
-    mixture = importance._kernel_mixture(samples, weights, rng)
+    mixture = importance_proposal._kernel_mixture(samples, weights, rng)
     points = rng.random((11, 3))
     factors = mixture["chol"] @ mixture["shapes"][mixture["kernel_of"]]
     assert len(np.unique(np.linalg.det(factors).round(12))) > 1, "expected kernels of different shapes"
@@ -22,9 +24,9 @@ def test_blocked_centre_accumulation_preserves_the_mixture_of_local_kernels(monk
     expected = np.log(fraction + (1.0 - fraction) * grouped)
     # Seven centres per block crosses the 300-centre mixture many times; the
     # online log-sum must still reproduce every centre and its multiplicity.
-    monkeypatch.setattr(importance, "_MIXTURE_CENTRE_BLOCK", 7)
+    monkeypatch.setattr(importance_proposal, "_MIXTURE_CENTRE_BLOCK", 7)
     np.testing.assert_allclose(
-        importance._mixture_log_density(mixture, points), expected, rtol=0.0, atol=2e-13,
+        importance_proposal._mixture_log_density(mixture, points), expected, rtol=0.0, atol=2e-13,
         err_msg="blocked centre evaluation changed the mixture density",
     )
 
@@ -34,7 +36,8 @@ def test_grouped_density_matches_the_repeated_gaussian_mixture(monkeypatch):
     weights = np.array([0.5, 0.125, 0.375])
     count = 8
     monkeypatch.setattr(importance, "_IMPORTANCE_CENTRES", count)
-    mixture = importance._kernel_mixture(samples, weights, np.random.default_rng(19))
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", count)
+    mixture = importance_proposal._kernel_mixture(samples, weights, np.random.default_rng(19))
 
     # Systematic positions allocate exactly 4, 1, and 3 centres in input order.
     repeated = np.repeat(samples, [4, 1, 3], axis=0)
@@ -48,6 +51,6 @@ def test_grouped_density_matches_the_repeated_gaussian_mixture(monkeypatch):
     fraction = importance._IMPORTANCE_DEFENSIVE_FRACTION
     expected = np.log(fraction + (1.0 - fraction) * repeated_density)
     np.testing.assert_allclose(
-        importance._mixture_log_density(mixture, points), expected, rtol=0.0, atol=2e-13,
+        importance_proposal._mixture_log_density(mixture, points), expected, rtol=0.0, atol=2e-13,
         err_msg="log density must preserve each repeated centre's share of the original mixture",
     )

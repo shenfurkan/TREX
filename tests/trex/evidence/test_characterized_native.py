@@ -8,8 +8,10 @@ from scipy.stats import truncnorm
 
 from trex.accelerators import _jax_models as models
 from trex.evidence import nested_evidence as nested
+from trex.evidence import nested_routes
 from trex.evidence.host_measure import CharacterizedHostIntegrand, HostMeasure
-from trex.evidence.nested_integrands import _EclipsingPairIntegrand, _TransitingPlanetIntegrand
+from trex.evidence.nested_integrands import _EclipsingPairIntegrand
+from trex.evidence.transiting_planet_integrand import _TransitingPlanetIntegrand
 from trex.foundation.constants import G, Msun, Rsun
 from trex.photometry.baseline import GaussianBaseline
 
@@ -89,7 +91,7 @@ def test_native_characterized_prior_and_likelihood_match_scalar(continuous, plan
     base = (_TransitingPlanetIntegrand(period_days=3., use_flat_priors=False, **kwargs) if planet else
             _EclipsingPairIntegrand(effective_period=3., use_2xP=False, **kwargs))
     scalar = CharacterizedHostIntegrand(base, distribution(continuous))
-    assert nested._cpu_refinement_integrand(scalar) is scalar
+    assert nested_routes._cpu_refinement_integrand(scalar) is scalar
     device = models.jax.devices("cpu")[0]
     native = scalar.jax_unit_integrand(device=device)
     points = np.random.default_rng(1927).uniform(.05, .95, size=(16, scalar.n_dimensions))

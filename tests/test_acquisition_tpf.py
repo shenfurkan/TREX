@@ -8,9 +8,9 @@ import pytest
 import numpy as np
 from astropy.io import fits
 
-from trex.acquisition import transport as network
+from trex.runtime import transport as network
 from trex.acquisition.tpf import acquire_tpf_products, load_tpf
-from trex.acquisition.transport import AcquisitionError, AcquisitionFailure
+from trex.runtime.transport import AcquisitionError, AcquisitionFailure
 
 
 class Transport:

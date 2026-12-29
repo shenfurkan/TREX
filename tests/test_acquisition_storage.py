@@ -7,7 +7,7 @@ import stat
 
 import pytest
 
-from trex.acquisition import storage
+from trex.runtime import storage
 
 
 def test_write_json_accepts_a_string_path_and_leaves_no_temporary(tmp_path):

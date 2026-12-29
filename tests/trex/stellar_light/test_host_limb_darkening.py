@@ -228,7 +228,8 @@ def test_provenance_summary_separates_target_selection_from_unknown_mc():
     "reference_draws", "atlas_draws", "phoenix_draws", "clamped_draws", "total_draws",
 ])
 def test_incomplete_source_counts_stay_unknown_without_losing_known_events(missing):
-    from trex.stellar_light.host_limb_darkening import MC_LDC_ROLE, summarize_ldc_grid_provenance
+    from trex.stellar_light.host_limb_darkening import summarize_ldc_grid_provenance
+    from trex.stellar_light.limb_darkening_grid import MC_LDC_ROLE
 
     marker = {"role": MC_LDC_ROLE, "status": "available", "source_counts_complete": True}
     event = {"stage": "monte-carlo", "reference_draws": 2, "atlas_draws": 3,
@@ -279,7 +280,8 @@ def test_complete_source_counts_are_partitioned_and_summed_per_event():
     ``test_host_grid_coefficients_count_every_lookup_by_its_source`` above;
     this case pins only the report aggregation and completeness rule.
     """
-    from trex.stellar_light.host_limb_darkening import MC_LDC_ROLE, summarize_ldc_grid_provenance
+    from trex.stellar_light.host_limb_darkening import summarize_ldc_grid_provenance
+    from trex.stellar_light.limb_darkening_grid import MC_LDC_ROLE
 
     marker = {"role": MC_LDC_ROLE, "status": "available", "source_counts_complete": True}
     event = {"stage": "monte-carlo", "reference_draws": 2, "atlas_draws": 3,

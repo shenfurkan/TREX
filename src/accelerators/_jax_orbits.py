@@ -24,7 +24,7 @@ from trex.accelerators._limb_dark_quadrature import (
     quadratic_limb_dark_curve,
     quadratic_limb_dark_deficit_from_coefficients,
 )
-from trex.accelerators._jax_runtime import jax, jnp, core_limb_dark
+from trex.runtime._jax_runtime import jax, jnp, core_limb_dark
 from trex.accelerators._kepler_culling import _mean_anomaly, contact_windows, in_contact_window
 from trex.foundation.constants import Rearth, Rsun
 from jaxoplanet.core.kepler import kepler as _device_kepler

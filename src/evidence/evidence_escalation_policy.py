@@ -8,21 +8,23 @@ from typing import Any, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from trex.foundation._numerics import _normalize_probabilities
-from trex.evidence.diagnostics import residual_could_change_decision
-from trex.evidence.evidence_escalation_calls import (
-    _BLACKJAX_SAMPLER_NAME,
-    _MAXIMUM_NESTED_LIKELIHOOD_CALLS,
-    _failing_indices,
-    _scenario_name,
-)
+from trex.evidence.evidence_escalation_calls import _BLACKJAX_SAMPLER_NAME, _MAXIMUM_NESTED_LIKELIHOOD_CALLS
+from trex.evidence.decision_residual import _failing_indices
 from trex.evidence.mc_scenario import MINIMUM_EVIDENCE_EFFECTIVE_SAMPLE_SIZE
-from trex.evidence.mc_target import _period_weighted_evidences, prior_unsupported_scenarios
+from trex.evidence.scenario_table import _period_weighted_evidences, prior_unsupported_scenarios
 from trex.evidence.nested_controls import (
     NestedEvidenceUnavailableError,
     _STOP_REASON_EVIDENCE_TOLERANCE,
     _STOP_REASON_LIKELIHOOD_PLATEAU,
 )
+from trex.evidence.decision_residual import residual_could_flip_decision
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from functools import partial
+import gc
+from trex.foundation.errors import NumericalLikelihoodError
+from trex.evidence.evidence_escalation_calls import _nested_call
+from trex.runtime.hardware import resolve_n_jobs
 
 
 # NUMERICAL_POLICY: the per-scenario log-evidence standard error the
@@ -256,44 +258,6 @@ def _blackjax_accepts_stated_error(run: Any) -> bool:
     return bool(getattr(run, "configuration_calibrated", False))
 
 
-def residual_could_flip_decision(
-    lnZ: np.ndarray, ess: Mapping[int, float], *, period_days: Optional[float] = None,
-    unresolved: Optional[Mapping[int, float]] = None,
-) -> bool:
-    """Whether sub-floor scenarios can flip C1/C2; zero sampled mass is unbounded.
-
-    ``unresolved`` holds the log evidence [nats] a refused refinement measured for
-    a scenario. It is a second realization: the larger estimate sets the bound.
-    """
-    values = _period_weighted_evidences(lnZ, period_days)
-    probs, status = _normalize_probabilities(values)
-    unsupported = set(prior_unsupported_scenarios(period_days, len(lnZ)))
-    failures = [index for index in _failing_indices(lnZ, ess) if index not in unsupported]
-    if not failures:
-        return False
-    if status != "ok":
-        return status == "all_neginf" and any(np.isneginf(lnZ[index]) for index in failures)
-    scenarios = {_scenario_name(index): float(value) for index, value in enumerate(probs)}
-    residual = [_scenario_name(index) for index in failures]
-    zero = [_scenario_name(index) for index in failures if np.isneginf(lnZ[index])]
-    repeats = [scenarios]
-    if unresolved:
-        probs, _ = _normalize_probabilities(
-            _period_weighted_evidences(with_unresolved_estimates(lnZ, unresolved), period_days))
-        repeats.append({_scenario_name(index): float(value) for index, value in enumerate(probs)})
-    return residual_could_change_decision(
-        scenarios, residual, repeats, **({"unbounded_residual": zero} if zero else {})
-    )
-
-
-def with_unresolved_estimates(lnZ: np.ndarray, unresolved: Mapping[int, float]) -> np.ndarray:
-    """Evidences [nats] with each refused refinement's estimate where it is the larger one."""
-    values = np.array(lnZ, dtype=float)
-    for index, value in unresolved.items():
-        values[index] = max(values[index], value)
-    return values
-
-
 def evidence_needs_escalation(
     lnZ: np.ndarray, ess: Mapping[int, float], *, degenerate: bool, at_production_budget: bool,
     period_days: Optional[float] = None,
@@ -319,3 +283,48 @@ def stage_scenarios(
     return [index for index in failing
             if np.isneginf(values[index]) or values[index] >= best - (
                 _SAMPLED_STAGE_MARGIN_NATS if ess[index] >= _SAMPLED_STAGE_ESS else _STAGE_MARGIN_NATS)]
+
+
+def _record_numerical_failure(outcome, name, exc):
+    """Record a scenario's failed supported evaluations, whichever error type carries them.
+
+    Every failure leaves the scenario unmet and the run continuing, so each
+    caller logs it at warning level with the ``trex.nested.failed`` event.
+    """
+    count = exc.count if isinstance(exc, NumericalLikelihoodError) else getattr(exc, "numerical_failure_count", 0)
+    if count:
+        outcome["numerical_failures"][name] = {"count": int(count), "reason": str(exc)}
+
+
+def _record_unmet(outcome, name, reason):
+    outcome["unmet_scenarios"].append(name)
+    outcome["unmet_reasons"][name] = reason
+    if outcome["unmet_reason"] is None:
+        outcome["unmet_reason"] = reason
+
+
+def _ensemble_extra_runs(plan, call_inputs, extra_seeds, n_live_points):
+    """Yield the additional ensemble runs in seed order, sharing workers when available."""
+    workers = resolve_n_jobs(call_inputs.get("n_jobs"))
+    if workers <= 1 or len(extra_seeds) <= 1:
+        for seed in extra_seeds:
+            yield _nested_call(plan, **call_inputs, random_seed=seed, n_live_points=n_live_points)
+        return
+    extra_inputs = {**call_inputs, "n_jobs": max(1, workers // len(extra_seeds))}
+    with ThreadPoolExecutor(max_workers=len(extra_seeds)) as pool:
+        futures = [
+            pool.submit(copy_context().run, partial(
+                _nested_call, plan, **extra_inputs, random_seed=seed, n_live_points=n_live_points,
+            ))
+            for seed in extra_seeds
+        ]
+        for future in futures:
+            yield future.result()
+
+
+def _release_card_memory() -> None:
+    import jax
+
+    gc.collect()
+    jax.clear_caches()
+    gc.collect()

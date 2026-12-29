@@ -21,6 +21,7 @@ from scipy.stats import beta, binom
 
 from trex.accelerators import _jax_models as models
 from trex.evidence import nested_evidence
+from trex.evidence import nested_routes
 from trex.evidence._blackjax_types import BLACKJAX_CALIBRATED_LIVE_POINTS, blackjax_call_ceiling
 from tests.trex.evidence.test_trex_blackjax_calibration import GaussianIntegrand, _GAUSSIAN_TRUTH
 
@@ -49,7 +50,7 @@ def _trial(seed, live):
     row = {"seed": seed, "live": live}
     try:
         with jax.default_device(device):
-            result = nested_evidence._run_native_nested_sampler(integrand, controls, 4)
+            result = nested_routes._run_native_nested_sampler(integrand, controls, 4)
         row.update(logz=result.log_evidence, error=result.log_evidence_error,
                    stop=result.stop_reason, calls=result.n_likelihood_calls,
                    sampler=result.sampler, deletion=result.num_delete, steps=result.num_inner_steps,

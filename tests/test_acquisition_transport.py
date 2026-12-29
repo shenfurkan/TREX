@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from trex.acquisition import transport
+from trex.runtime import transport
 from trex.acquisition.gspspec import fetch_gspspec
 
 

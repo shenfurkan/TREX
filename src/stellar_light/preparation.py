@@ -20,8 +20,8 @@ from .interpolation import PhotonAtmosphereGrid
 from .passband import PhotonPassband
 from .release import acquire_phoenix_intensity, phoenix_intensity_location, phoenix_intensity_cache_path
 from .support import release_axes
-from trex.acquisition.storage import write_json
-from trex.acquisition.transport import AcquisitionError
+from trex.runtime.storage import write_json
+from trex.runtime.transport import AcquisitionError
 from trex.runtime.logging import host_logger
 
 # Two nodes may be acquired ahead of the spectrum being integrated. That

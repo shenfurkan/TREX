@@ -13,7 +13,7 @@ from tests.test_trex_background_population import _evidences
 def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisions(monkeypatch, accelerator_seconds):
     import trex.runtime.accelerator_pool as accelerator_pool
     import trex.accelerators._jax_batch as batch_module
-    from trex.accelerators import _jax_models as models
+    from trex.accelerators import _jax_devices, _jax_dispatch, _jax_models as models
     from trex.evidence import marginal_likelihoods as ml
 
     if not models.HAS_JAX_TREX:
@@ -35,8 +35,8 @@ def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisi
     default_device = models.jax.default_device
     monkeypatch.setattr(models.jax, "default_device",
                         lambda device: default_device(getattr(device, "device", device)))
-    monkeypatch.setattr(models, "_usable_jax_devices", lambda: devices)
-    monkeypatch.setattr(models, "_jax_batch_memory_budget_bytes", lambda *args: 64 * 1024**2)
+    monkeypatch.setattr(_jax_devices, "_usable_jax_devices", lambda: devices)
+    monkeypatch.setattr(_jax_devices, "_jax_batch_memory_budget_bytes", lambda *args: 64 * 1024**2)
     # Exercise concurrent ownership chunks and a partial tail, not a single kernel block.
     monkeypatch.setattr(batch_module, "_BLOCK_ELEMENTS", 64 * 60 * 5)
 
@@ -45,11 +45,11 @@ def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisi
         yield devices
 
     monkeypatch.setattr(accelerator_pool, "accelerator_execution_scope", scope)
-    monkeypatch.setattr(models, "_DEVICE_DECISIONS", {})
-    original_run = models._run_jax_chunks
-    original_timed = models._timed_pilot
-    original_prepare = models._PreparedBatch.prepare
-    original_plan = models._plan_batch_chunk
+    monkeypatch.setattr(_jax_devices, "_DEVICE_DECISIONS", {})
+    original_run = _jax_dispatch._run_jax_chunks
+    original_timed = _jax_dispatch._timed_pilot
+    original_prepare = _jax_dispatch._PreparedBatch.prepare
+    original_plan = _jax_dispatch._plan_batch_chunk
     original_init = ml._ScenarioOverlap.__init__
     original_evaluate = models.BatchEvaluator.__call__
     default_rng = np.random.default_rng
@@ -121,8 +121,8 @@ def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisi
             decisions.append(details)
 
     monkeypatch.setattr(models.BatchEvaluator, "__call__", evaluate)
-    monkeypatch.setattr(models, "_timed_pilot", timed)
-    monkeypatch.setattr(models, "_run_jax_chunks", run_batch)
+    monkeypatch.setattr(_jax_dispatch, "_timed_pilot", timed)
+    monkeypatch.setattr(_jax_dispatch, "_run_jax_chunks", run_batch)
     monkeypatch.setattr(accelerator_pool, "record_accelerator_event", event)
 
     def run(optimized, cached):
@@ -134,10 +134,10 @@ def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisi
         pilot_calls.clear()
         evaluated_pilots.clear()
         hold_first = optimized and not cached
-        monkeypatch.setattr(models._PreparedBatch, "prepare", original_prepare if optimized else lambda *args: None)
+        monkeypatch.setattr(_jax_dispatch._PreparedBatch, "prepare", original_prepare if optimized else lambda *args: None)
         # The unoptimized arm keeps the conservative initial chunk instead of the
         # compiled-memory plan; aligned blocks make the likelihoods plan-invariant.
-        monkeypatch.setattr(models, "_plan_batch_chunk", original_plan if optimized else
+        monkeypatch.setattr(_jax_dispatch, "_plan_batch_chunk", original_plan if optimized else
                             lambda evaluate, initial, *args: initial)
 
         def init(self):
@@ -156,7 +156,7 @@ def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisi
             # work keys. Each key still gets exactly one pilot per device.
             expected_pilots = {
                 (kernel, work, str(device))
-                for kernel, work, _device_set in models._DEVICE_DECISIONS
+                for kernel, work, _device_set in _jax_devices._DEVICE_DECISIONS
                 for device in (cpus[0], *devices)
             }
             assert set(pilot_calls) == expected_pilots
@@ -174,11 +174,11 @@ def test_aot_and_overlapped_pilots_preserve_all_draws_evidence_and_cached_decisi
         return (lnz, outputs, snapshots.copy(), likelihoods.copy(),
                 [(row["chosen"], row["reason"], row["cpu_draws_per_second"],
                   row["accelerator_draws_per_second"], [p.get("parity") for p in row["pilot"]])
-                 for row in decisions], dict(models._DEVICE_DECISIONS))
+                 for row in decisions], dict(_jax_devices._DEVICE_DECISIONS))
 
     optimized = run(True, False)
     optimized_cached = run(True, True)
-    models._DEVICE_DECISIONS.clear()
+    _jax_devices._DEVICE_DECISIONS.clear()
     reference = run(False, False)
     reference_cached = run(False, True)
     for left, right in ((optimized, reference), (optimized_cached, reference_cached),

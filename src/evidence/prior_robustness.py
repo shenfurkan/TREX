@@ -14,7 +14,7 @@ from typing import Any, Dict, Mapping, Sequence, Tuple
 
 import numpy as np
 
-from trex.evidence.mc_target import N_TARGET_SCENARIOS, TARGET_SCENARIO_SPECS
+from trex.evidence.scenario_table import N_TARGET_SCENARIOS, TARGET_SCENARIO_SPECS
 
 
 GROUP_ACTION_COMPANION_HOST = "companion-host"
@@ -185,8 +185,8 @@ def _delta_error(gradient: np.ndarray, evidence_errors: np.ndarray):
 
 def _evidence_errors(result, count: int) -> np.ndarray:
     """Per-scenario 1-sigma log-evidence errors from the retained records."""
-    from trex.evidence.diagnostics import _scenario_log_evidence_errors
-    from trex.evidence.mc_target import _SCENARIO_NAMES
+    from trex.evidence.sampling_uncertainty import _scenario_log_evidence_errors
+    from trex.evidence.scenario_table import _SCENARIO_NAMES
 
     names = {_SCENARIO_NAMES.get(index, "N{0}".format(index)): index for index in range(count)}
     ess = {}

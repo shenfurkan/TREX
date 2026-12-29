@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from trex.accelerators import _jax_models as models
+from trex.runtime import _jax_runtime
 from trex.evidence import nested_evidence
 from trex.evidence._blackjax_kernel import NativeNestedKernel, _SLICE_CALL_BOUND
 from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
@@ -49,7 +50,7 @@ def _arrays(prefix, tree):
 
 @pytest.mark.parametrize("placement", ["cpu:0", "gpu:0", "gpu:1"])
 def test_real_tp_transition_same_point_float64_gate(placement, tmp_path, record_property, monkeypatch):
-    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
+    monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", "float64")
     platform, index = placement.split(":")
     jax, jnp = models.jax, models.jnp
     try:

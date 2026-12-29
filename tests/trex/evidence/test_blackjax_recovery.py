@@ -145,12 +145,13 @@ def test_failed_native_attempt_is_not_silently_retried(tmp_path):
 
 def test_selected_blackjax_public_dispatch_uses_its_native_checkpoint(tmp_path, monkeypatch):
     from trex.evidence import nested_evidence as nested
+    from trex.evidence import nested_routes
 
     tmp_path.chmod(0o700)
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "blackjax")
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     # Pass public pre-setup admission, then expire at the native retain boundary.
-    monkeypatch.setattr(nested, "_monotonic", lambda: 0.)
+    monkeypatch.setattr(nested_routes, "_monotonic", lambda: 0.)
     monkeypatch.setattr(evidence, "monotonic", lambda: 2.)
     controls = nested._SamplerControls(16, .05, 100_000, 37, 1)
     prefix = tmp_path / "selected-blackjax"

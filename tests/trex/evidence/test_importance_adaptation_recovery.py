@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from trex.evidence import mc_importance, nested_controls, nested_evidence, nested_importance
+from trex.evidence import importance_proposal
 from trex.evidence.nested_checkpoint import load_importance_adaptation
 from trex.foundation.errors import NumericalLikelihoodError
 
@@ -60,6 +61,7 @@ def adaptive_stage(monkeypatch):
     # Keep multiple legal native recovery waves without replacing the calculation.
     monkeypatch.setattr(_jax_batch, "_BLOCK_MAX_DRAWS", 8)
     monkeypatch.setattr(nested_importance, "_IMPORTANCE_CENTRES", 16)
+    monkeypatch.setattr(importance_proposal, "_IMPORTANCE_CENTRES", 16)
     monkeypatch.setattr(nested_controls, "_IMPORTANCE_CENTRES", 16)
     monkeypatch.setattr(nested_importance, "_IMPORTANCE_EVALUATION_CHUNK", 8)
     monkeypatch.setattr(nested_controls, "_IMPORTANCE_ADAPTATION_DRAWS", 64)

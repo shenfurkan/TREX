@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from trex.acquisition import plato_pic
-from trex.acquisition.transport import AcquisitionError, AcquisitionFailure, NetworkPolicy
+from trex.runtime.transport import AcquisitionError, AcquisitionFailure, NetworkPolicy
 
 TARGET_FIELDS = (("PICname", "char"), ("RAdeg", "double"), ("DEdeg", "double"))
 CONTAMINANT_FIELDS = (

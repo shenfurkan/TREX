@@ -1,6 +1,6 @@
 """Device-native interpolation of the identical compiled photon atmosphere."""
 
-from trex.accelerators import _jax_models as models
+from trex.runtime import _jax_runtime as models
 from trex.foundation.constants import G, Msun, Rsun
 from .components import ComponentLight
 from .interpolation import interpolate_photons

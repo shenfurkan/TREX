@@ -24,6 +24,7 @@ import math
 import numpy as np
 
 from trex.accelerators import _jax_models as models
+from trex.runtime import _jax_runtime
 from trex.accelerators import _jax_orbits
 from trex.models.orbital_mechanics import transit_cosine_limit
 from trex.stellar import stellar_relations as stellar
@@ -87,7 +88,7 @@ class FixedHostEclipsingPairUnitIntegrand:
             raise ValueError("the fixed-host EB unit cube has exactly four dimensions")
         if not models.HAS_JAX_TREX or not models.jax.config.jax_enable_x64:
             raise RuntimeError("the native EB integrand requires JAX/jaxoplanet float64")
-        for name in ("effective_period", "host_mass", "host_radius", "host_teff", "exptime_days"):
+        for name in ("effective_period", "host_mass", "host_radius", "host_teff"):
             if not math.isfinite(float(getattr(reference, name))) or getattr(reference, name) <= 0.0:
                 raise ValueError(f"{name} must be finite and positive")
         if reference.target_feh is None or not math.isfinite(reference.target_feh):
@@ -95,7 +96,7 @@ class FixedHostEclipsingPairUnitIntegrand:
         self.device = device
         self.time, self.weights, self.flux, self.sigma, self.u_coeffs = _photometry_on_device(reference, device)
         self.observation_time = np.asarray(reference.time, dtype=np.float64)
-        self.exptime_days = float(reference.exptime_days)
+        self.exptime_days = reference.exptime_days
         self.nsamples = int(reference.nsamples)
         weights_host = np.asarray(self.weights, dtype=np.float64)
         if weights_host.ndim == 1:
@@ -316,7 +317,7 @@ class FixedHostEclipsingPairUnitIntegrand:
         separation, front = _jax_orbits._sky_geometry(
             times, self.period_days, axis, inc, ecc, argp, 0.0,
             single_precision=(primary_profile is None and secondary_profile is None
-                              and models.MONTE_CARLO_PRECISION == "float32"))
+                              and _jax_runtime.MONTE_CARLO_PRECISION == "float32"))
         primary, secondary = _disc_flux_pair(
             separation, k, primary_u, secondary_u,
             primary_profile, secondary_profile, front)

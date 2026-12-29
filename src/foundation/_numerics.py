@@ -263,24 +263,44 @@ def phase_bin_widths(value: ArrayLike, n_points: int) -> float | np.ndarray:
     return array
 
 
-def _per_bin_two_box_quadrature(widths: ArrayLike, exposure_days: float) -> tuple[np.ndarray, np.ndarray]:
+def exposure_widths(value: ArrayLike, bin_widths: float | np.ndarray) -> float | np.ndarray:
+    """Validate an exposure [days]: one for every point, or one per point of a binned curve.
+
+    A curve folded from sectors with different exposure times keeps each
+    exposure in its own bins. Per-point exposures therefore need the per-point
+    ``bin_widths`` of :func:`phase_bin_widths`, whose kernel carries them.
+    """
+    if np.ndim(value) == 0:
+        _require_positive_width(value, "exptime_days")
+        return float(value)
+    array = np.asarray(value)
+    if (array.dtype.kind not in "iuf" or array.shape != np.shape(bin_widths)
+            or not np.all(np.isfinite(array)) or np.any(array <= 0)):
+        raise ValueError("per-point exptime_days must be finite, positive and match per-point bin_integration_days")
+    return array.astype(float, copy=False)
+
+
+def _per_bin_two_box_quadrature(
+    widths: ArrayLike, exposure_days: float | np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     """Row-wise two-box quadrature for per-bin widths, zero-padded to one node count.
 
     ``widths`` is a non-empty 1-D array-like of finite positive real widths
     [days]; booleans and strings are refused, as in :func:`phase_bin_widths`.
-    Each row of the returned ``(n_bins, n_nodes)`` offsets and weights is the
+    ``exposure_days`` is one exposure, or one per bin. Each row of the returned ``(n_bins, n_nodes)`` offsets and weights is the
     exact :func:`_two_box_convolution_quadrature` rule of its own bin; padding
     nodes sit at the bin centre with zero weight, so every row still
     integrates only its own trapezoid.
     """
-    _require_positive_width(exposure_days, "exposure_days")
     if np.ndim(widths) != 1 or np.size(widths) == 0:
         raise ValueError("per-bin bin_integration_days must be a non-empty 1-D array")
     widths = phase_bin_widths(widths, np.size(widths))
-    unique, inverse = np.unique(widths, return_inverse=True)
-    rules = [_two_box_convolution_quadrature(float(width), float(exposure_days)) for width in unique]
+    exposures = np.broadcast_to(exposure_widths(exposure_days, widths), widths.shape)
+    unique, inverse = np.unique(np.stack((widths, exposures)), axis=1, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    rules = [_two_box_convolution_quadrature(float(width), float(exposure)) for width, exposure in unique.T]
     size = max(nodes.size for nodes, _ in rules)
-    offsets, weights = np.zeros((unique.size, size)), np.zeros((unique.size, size))
+    offsets, weights = np.zeros((len(rules), size)), np.zeros((len(rules), size))
     for row, (nodes, node_weights) in enumerate(rules):
         offsets[row, :nodes.size], weights[row, :nodes.size] = nodes, node_weights
     return offsets[inverse], weights[inverse]

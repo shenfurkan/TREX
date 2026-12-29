@@ -20,8 +20,8 @@ from xml.etree import ElementTree
 
 from .dust_map import validate_icrs_field
 from .identity import gaia_identifier
-from .storage import write_bytes, write_json
-from .transport import AcquisitionError, AcquisitionTransport
+from trex.runtime.storage import write_bytes, write_json
+from trex.runtime.transport import AcquisitionError, AcquisitionTransport
 from .votable import parse_votable_bytes
 
 PLATO_TAP_URL = "https://pax.esac.esa.int/tap/tap"

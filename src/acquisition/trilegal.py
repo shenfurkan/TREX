@@ -2,10 +2,7 @@
 
 import hashlib
 import json
-import math
 import os
-import re
-import ssl
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,25 +14,33 @@ import requests
 from trex.runtime.logging import host_logger
 
 from .dust_map import field_extinction_from_map, validate_icrs_field
-from .storage import write_bytes
-from .transport import AcquisitionFailure
+from trex.runtime.storage import write_bytes
+from trex.runtime.transport import AcquisitionFailure
 from .trilegal_errors import TrilegalUnavailableError
-from .trilegal_forms import LinkParser, submitted_form
-from .trilegal_output import TRILEGAL_NORMAL_TERMINATION, trilegal_output_to_csv
+from .trilegal_forms import submitted_form
+from .trilegal_output import trilegal_output_to_csv
 from .trilegal_tls import create_aia_completed_session, create_session
+from trex.acquisition.trilegal_form import (
+    REFERENCE_FIELD_AREA_SQ_DEG,
+    _field_area_sq_deg,
+    _field_fields,
+    form_overrides,
+    is_galactic_field_record,
+    FIELD_SUBMISSION as FIELD_SUBMISSION,
+)
+from trex.acquisition.trilegal_reply import (
+    FORM_URL,
+    STANDALONE_POLL_ATTEMPTS,
+    STANDALONE_POLL_DEADLINE_SECONDS,
+    STANDALONE_POLL_INTERVAL_SECONDS,
+    SUBMISSION_TIMEOUT_SECONDS,
+    _certificate_failure,
+    _response_text,
+    poll_result,
+    result_url,
+)
 
-FORM_URL = "https://stev.oapd.inaf.it/cgi-bin/trilegal_1.6"
-# TRILEGAL holds the submission open while the simulation queues. Live
-# submissions have stayed unanswered past both 120 s and 300 s, so the POST
-# waits twice the longest observed non-answer; page reads keep the caller's
-# short socket timeout.
-SUBMISSION_TIMEOUT_SECONDS = 600.0
 FORM_RETRY_WAITS_SECONDS = (30.0, 60.0)
-# The standalone poller runs under one absolute window, so a slow per-attempt
-# transfer cannot extend its attempt count into an unbounded session.
-STANDALONE_POLL_ATTEMPTS = 90
-STANDALONE_POLL_INTERVAL_SECONDS = 10.0
-STANDALONE_POLL_DEADLINE_SECONDS = STANDALONE_POLL_ATTEMPTS * STANDALONE_POLL_INTERVAL_SECONDS
 REQUEST_FILE_NAME = "trilegal_request.json"
 # A failed attempt is recorded beside, never over, a retained successful query:
 # the stage is explicitly unavailable while the last good population keeps its
@@ -45,355 +50,6 @@ STAGE_RECORD_FILE_NAME = "trilegal_stage.json"
 
 def _utc_now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _http_unavailable(response, what):
-    """A TRILEGAL HTTP error; 429 and 5xx are retryable provider states, other codes are not."""
-    status = int(response.status_code)
-    retryable = status == 429 or 500 <= status < 600
-    reason = "{0} returned HTTP {1}".format(what, status)
-    failure = AcquisitionFailure(urlparse(FORM_URL).hostname, "http_status", retryable, 1, reason, status,
-                                 "HTTPError")
-    return TrilegalUnavailableError("TRILEGAL " + reason, failure)
-
-
-def _response_text(response, limit, what, *, check_budget=None):
-    """Read one bounded streamed provider reply and always release its connection."""
-    try:
-        if 300 <= response.status_code < 400:
-            raise TrilegalUnavailableError("TRILEGAL redirects are not permitted")
-        try:
-            response.raise_for_status()
-        except requests.HTTPError as exc:
-            raise _http_unavailable(response, what) from exc
-        payload = bytearray()
-        for block in response.iter_content(65536):
-            if check_budget is not None:
-                check_budget()
-            if len(payload) + len(block) > limit:
-                raise TrilegalUnavailableError("TRILEGAL response exceeds the network policy size bound")
-            payload.extend(block)
-        return payload.decode(response.encoding or "utf-8")
-    except UnicodeError as exc:
-        raise TrilegalUnavailableError("TRILEGAL response has invalid text encoding") from exc
-    finally:
-        response.close()
-
-
-def _certificate_failure(exc):
-    """Whether a TLS error is a certificate trust failure AIA completion may repair.
-
-    Hostname mismatches and self-signed chains are included so they reach the
-    AIA verifier, which then refuses them explicitly instead of the caller
-    guessing from an unverified chain.
-    """
-    for _ in range(8):
-        if exc is None:
-            break
-        if isinstance(exc, ssl.SSLCertVerificationError) or any(
-            marker in str(exc).lower() for marker in
-            ("certificate", "hostname mismatch", "unknown ca", "self signed", "self-signed")
-        ):
-            return True
-        exc = exc.__cause__ or exc.__context__
-    return False
-
-
-# The field is submitted in Galactic coordinates. TRICERATOPS 1.0.20
-# (funcs.query_TRILEGAL) sends ``gal_coord=2`` with the right ascension in
-# degrees as ``eq_alpha``, which TRILEGAL reads in hours (modulo 24): the
-# simulated field lies at RA' = (RA mod 24) x 15 deg instead of the target.
-# Star counts of populations submitted that way match Gaia DR3 counts of the
-# shifted field, not of the target (10-40x apart). Galactic longitude and
-# latitude are degrees by definition, so ``gal_coord=1`` with ``gc_l``/``gc_b``
-# leaves no unit choice; VESPA submits the field the same way (Morton et al.
-# 2016, ApJ 822, 86).
-# Records carry FIELD_SUBMISSION, and a population without it is never reused.
-FIELD_SUBMISSION = "galactic-lb-deg"
-_FIELD_EXTINCTION_FORM_FORMAT = ".4f"
-# The provider's form accepts a field of at most 10 deg^2 ("max=10 deg&sup2;",
-# https://stev.oapd.inaf.it/cgi-bin/trilegal_1.6).
-MAXIMUM_FIELD_AREA_SQ_DEG = 10.0
-# The reference query simulates the 0.1 deg^2 field of Giacalone et al. (2021),
-# AJ 161, 24, Sec. 2.3; DOI 10.3847/1538-3881/abc6af.
-REFERENCE_FIELD_AREA_SQ_DEG = 0.1
-
-
-def galactic_field(ra_deg, dec_deg):
-    """Return the Galactic (l, b) in degrees of an ICRS position given in degrees."""
-    from astropy import units as u
-    from astropy.coordinates import SkyCoord
-
-    galactic = SkyCoord(ra=ra_deg * u.deg, dec=dec_deg * u.deg, frame="icrs").galactic
-    return float(galactic.l.deg), float(galactic.b.deg)
-
-
-def is_galactic_field_record(record):
-    """Return whether a TRILEGAL record was submitted at the target's field with its extinction.
-
-    A record written before the field-extinction amendment has no
-    ``field_extinction``: its form carried the server's 0.0378 mag default for
-    every field, so it is never resumed, reused or bound.  The submitted form's
-    ``extinction_infty`` must equal the recorded map value rounded as it was
-    for submission. Subtracting the two floats can wrongly reject the exact
-    form value at a decimal midpoint.
-    """
-    if not isinstance(record, dict) or record.get("field_submission") != FIELD_SUBMISSION:
-        return False
-    extinction = record.get("field_extinction")
-    if not isinstance(extinction, dict) or extinction.get("status") != "available":
-        return False
-    try:
-        stated = float(extinction["av_infinity_mag"])
-        submitted = float(dict(record["submitted_form"])["extinction_infty"])
-    except (KeyError, TypeError, ValueError):
-        return False
-    return (math.isfinite(stated) and stated >= 0.0
-            and submitted == float(format(stated, _FIELD_EXTINCTION_FORM_FORMAT)))
-
-
-def _field_fields(ra_deg, dec_deg):
-    if ra_deg is None or dec_deg is None:
-        return {}
-    gc_l, gc_b = galactic_field(ra_deg, dec_deg)
-    return {"field_submission": FIELD_SUBMISSION, "gc_l_deg": gc_l, "gc_b_deg": gc_b}
-
-
-def _field_area_sq_deg(value):
-    """Return a field area [deg^2] inside the provider form's accepted range.
-
-    The submitted form carries the area as text; a request declares it as a
-    number. Both are checked here, before submission or record writing.
-    """
-    from trex.populations._validation import real_scalar
-
-    if isinstance(value, str):
-        try:
-            value = float(value)
-        except ValueError as exc:
-            raise ValueError("TRILEGAL field area must be a finite number of square degrees") from exc
-    area = real_scalar(value, "TRILEGAL field area")
-    if not 0.0 < area <= MAXIMUM_FIELD_AREA_SQ_DEG:
-        raise ValueError("TRILEGAL field area must be in (0, 10] square degrees")
-    return area
-
-
-def form_overrides(ra_deg, dec_deg, extinction_infty, *, field_area_sq_deg=REFERENCE_FIELD_AREA_SQ_DEG):
-    """Return the form values for a field centred on the target.
-
-    Field size, photometric system, magnitude limit and binary setting follow
-    TRICERATOPS 1.0.20; the centre is submitted in Galactic degrees (see
-    FIELD_SUBMISSION).  ``extinction_infty`` is the field's total V-band
-    extinction at infinity from the dust map (``trex.acquisition.dust_map``),
-    the value TRILEGAL uses to normalize its disc extinction layer; the
-    server's 0.0378 mag default is never submitted.  ``field_area_sq_deg`` is
-    the simulated sky area [deg^2]; the reference query uses 0.1 deg^2, and a
-    wider field is a sampling decision the caller declares.
-    """
-    from trex.populations._validation import real_scalar
-
-    value = real_scalar(extinction_infty, "field extinction")
-    if not math.isfinite(value) or value < 0.0:
-        raise ValueError("field extinction must be finite and nonnegative")
-    area = _field_area_sq_deg(field_area_sq_deg)
-    gc_l, gc_b = galactic_field(ra_deg, dec_deg)
-    return {"gal_coord": "1", "gc_l": "{0:.6f}".format(gc_l), "gc_b": "{0:.6f}".format(gc_b),
-            "field": "{0:g}".format(area), "photsys_file": TRILEGAL_TESS_PHOTSYS_FILE,
-            "icm_lim": "1", "mag_lim": "21", "binary_kind": "0",
-            "extinction_infty": format(value, _FIELD_EXTINCTION_FORM_FORMAT)}
-
-
-# TRILEGAL 1.6 (https://stev.oapd.inaf.it/trilegal)
-# offers the documented Roman2024 photometric system: all WFI filters, Vega,
-# mean of all detectors from the Roman technical information effective areas
-# (March 2024), per the provider's systems page
-# https://stev.oapd.inaf.it/cmd_3.9/photsys.html.
-# The system nickname follows the provider's tab_mag_odfnew convention.
-# TRILEGAL_ROMAN_COLUMNS is the expected WFI filter set (wavelength order); no
-# acquisition path checks a returned header against it yet, so the first live
-# Roman population must compare its returned columns before any use.
-TRILEGAL_TESS_PHOTSYS_FILE = "tab_mag_odfnew/tab_mag_TESS_2mass.dat"
-TRILEGAL_ROMAN_SYSTEM = "Roman2024"
-TRILEGAL_ROMAN_PHOTSYS_FILE = "tab_mag_odfnew/tab_mag_Roman2024.dat"
-TRILEGAL_ROMAN_COLUMNS = ("F062", "F087", "F106", "F129", "F146", "F158", "F184", "F213")
-
-
-def roman_form_overrides(ra_deg, dec_deg, extinction_infty, *, magnitude_limit):
-    """TRILEGAL form values for a Roman/WFI-native background population.
-
-    ``magnitude_limit`` is the simulation's own faint limit in the Roman
-    system [mag], declared by the caller because it is not the target's
-    selection depth and must be measured or chosen for the field. The field,
-    extinction calibration and binary setting match ``form_overrides``.
-    """
-    from trex.populations._validation import real_scalar
-
-    limit = real_scalar(magnitude_limit, "TRILEGAL Roman magnitude limit")
-    if not 0.0 < limit <= 32.0:
-        raise ValueError("TRILEGAL Roman magnitude limit must be in (0, 32] mag")
-    values = form_overrides(ra_deg, dec_deg, extinction_infty)
-    values["photsys_file"] = TRILEGAL_ROMAN_PHOTSYS_FILE
-    values["mag_lim"] = "{0:g}".format(limit)
-    return values
-
-
-def result_url(form_url, page):
-    """Select a result link from the provider, never a foreign host."""
-    parser = LinkParser()
-    parser.feed(page)
-    parser.close()
-    if not parser.hrefs:
-        said = " ".join(re.sub(r"<[^>]*>", " ", page).split())[:300] or "an empty page"
-        raise TrilegalUnavailableError(
-            "TRILEGAL did not return a result link; it answered: {0}".format(said), retryable=True)
-    host = urlparse(form_url).netloc
-    for href in parser.hrefs:
-        url = urljoin(form_url, href)
-        parsed = urlparse(url)
-        if parsed.scheme == "https" and parsed.netloc == host and "/tmp/" in parsed.path:
-            return url
-    raise TrilegalUnavailableError(
-        "TRILEGAL returned an unexpected result link: {0} (page links: {1})".format(
-            urljoin(form_url, parser.hrefs[0]), [urljoin(form_url, href) for href in parser.hrefs]))
-
-
-_RESULT_TAIL_BYTES = 65536
-
-
-def _termination_line(text):
-    """The last non-empty line of a candidate result, as termination evidence."""
-    return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
-
-
-def _suffix_reply(response, limit, what, *, check_budget):
-    """Read one bounded reply; return ``(body, total_bytes)`` for a proven suffix read.
-
-    ``total_bytes`` is None when the provider ignored the requested range and
-    served the whole body. A Content-Range that does not end at a declared total
-    is refused: without that proof the bytes cannot stand in for the result tail.
-    """
-    try:
-        if 300 <= response.status_code < 400:
-            raise TrilegalUnavailableError("TRILEGAL redirects are not permitted")
-        if response.status_code == 206:
-            if (response.headers.get("Content-Encoding") or "identity").lower() != "identity":
-                raise TrilegalUnavailableError("TRILEGAL partial result is content-encoded; its range is unverifiable")
-            content_range = str(response.headers.get("Content-Range") or "").strip()
-            try:
-                unit, _, span = content_range.partition(" ")
-                first, _, last = span.partition("/")
-                start, end = (int(value) for value in first.split("-"))
-                total = int(last)
-            except ValueError as exc:
-                raise TrilegalUnavailableError(
-                    "TRILEGAL partial result has no verifiable Content-Range") from exc
-            if unit != "bytes" or start < 0 or end < start or end != total - 1:
-                raise TrilegalUnavailableError("TRILEGAL partial result has an inconsistent Content-Range")
-        try:
-            response.raise_for_status()
-        except requests.HTTPError as exc:
-            raise _http_unavailable(response, what) from exc
-        payload = bytearray()
-        for block in response.iter_content(65536):
-            check_budget()
-            if len(payload) + len(block) > limit:
-                raise TrilegalUnavailableError("TRILEGAL response exceeds the network policy size bound")
-            payload.extend(block)
-        if response.status_code != 206:
-            return bytes(payload), None
-        if len(payload) != end - start + 1:
-            raise TrilegalUnavailableError("TRILEGAL partial result length differs from its declared range")
-        return bytes(payload), total
-    finally:
-        response.close()
-
-
-def poll_result(session, url, *, timeout, attempts, interval, sleep, check_shutdown, progress_callback,
-                deadline=None, max_response_bytes=100_000_000):
-    """Poll a result with bounded attempts and an optional absolute deadline.
-
-    ``deadline`` is one ``time.monotonic()`` instant; requests cap their socket
-    timeout by the remaining budget, and a late reply cannot be admitted.
-    Each poll first reads only
-    the last :data:`_RESULT_TAIL_BYTES` through a suffix range and asks for the
-    whole body only after that tail shows normal termination. A provider that
-    ignores the range serves the whole body, so the previous transfer cost is
-    the fallback, never a correctness dependency. The admitted text is always a
-    whole body whose last non-empty line is the normal-termination footer; an
-    abnormal footer or data after it never becomes a population.
-    """
-    from trex.populations.background import TRILEGAL_FOOTER_MARKER
-    from trex.runtime.progress import emit_progress
-
-    started = time.monotonic()
-    def request_timeout():
-        check_shutdown()
-        remaining = None if deadline is None else deadline - time.monotonic()
-        if remaining is not None and remaining <= 0:
-            raise TrilegalUnavailableError(
-                "TRILEGAL simulation did not terminate before its absolute deadline ({0:.0f}s elapsed)".format(
-                    time.monotonic() - started), retryable=True)
-        return timeout if remaining is None else min(timeout, remaining)
-
-    for attempt in range(attempts):
-        request_timeout()
-        emit_progress(progress_callback, step="TRILEGAL simulation", done=attempt, total=attempts,
-                      sub_phase="polling", note="attempt {0}/{1}, elapsed {2:.0f}s".format(
-                          attempt + 1, attempts, time.monotonic() - started))
-        response = session.get(url, timeout=request_timeout(), stream=True, allow_redirects=False,
-                               headers={"Range": "bytes=-{0}".format(_RESULT_TAIL_BYTES)})
-        if response.status_code == 404:
-            response.close()
-        else:
-            body, total = _suffix_reply(response, max_response_bytes, "result download",
-                                        check_budget=request_timeout)
-            request_timeout()
-            if total is None:
-                # The provider ignored the range and sent the whole body.
-                try:
-                    text = body.decode("utf-8")
-                except UnicodeError as exc:
-                    raise TrilegalUnavailableError("TRILEGAL response has invalid text encoding") from exc
-                last = _termination_line(text)
-            else:
-                # A suffix can begin inside a multi-byte character; only the
-                # final ASCII footer line is read here. The whole body below is
-                # decoded strictly, exactly as a full reply would be.
-                last = _termination_line(body.decode("utf-8", "ignore"))
-                text = None
-                if last.startswith(TRILEGAL_NORMAL_TERMINATION):
-                    # The tail is readiness evidence, not the complete
-                    # population: admit only a whole body that ends with the
-                    # same footer, so a race with further provider output
-                    # cannot enter as a truncated result.
-                    full = session.get(url, timeout=request_timeout(), stream=True, allow_redirects=False)
-                    text = _response_text(full, max_response_bytes, "result download",
-                                          check_budget=request_timeout)
-                    last = _termination_line(text)
-                elif last.startswith(TRILEGAL_FOOTER_MARKER):
-                    error = TrilegalUnavailableError("TRILEGAL terminated abnormally: {0}".format(last))
-                    # The provider's job is over, so a rerun must submit anew
-                    # rather than poll this terminated result link.
-                    error.trilegal_job_finished = True
-                    raise error
-            if text is not None and last.startswith(TRILEGAL_NORMAL_TERMINATION):
-                request_timeout()
-                emit_progress(progress_callback, step="TRILEGAL simulation", done=attempts, total=attempts,
-                              sub_phase="complete", note="terminated normally after {0:.0f}s".format(
-                                  time.monotonic() - started))
-                return text
-            if last.startswith(TRILEGAL_FOOTER_MARKER):
-                error = TrilegalUnavailableError("TRILEGAL terminated abnormally: {0}".format(last))
-                error.trilegal_job_finished = True
-                raise error
-        if attempt + 1 < attempts:
-            wait = interval
-            if deadline is not None:
-                wait = min(wait, max(0.0, deadline - time.monotonic()))
-            sleep(wait)
-    raise TrilegalUnavailableError(
-        "TRILEGAL simulation did not terminate within the polling budget of {0} attempts ({1:.0f}s elapsed)".format(
-            attempts, time.monotonic() - started), retryable=True)
 
 
 def _write_record(path, writer, payload):

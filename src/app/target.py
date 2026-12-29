@@ -24,12 +24,12 @@ import pandas as pd
 from scipy.special import ndtr
 
 from trex.models.flux_calibration import validate_flux_uncertainty
-from trex.app.scene import TargetScene, _sha256, with_measured_contrast_curve
+from trex.acquisition.target_scene import TargetScene, with_measured_contrast_curve
+from trex.acquisition.scene_records import _sha256
 from trex.foundation.environment import read_environment
 from trex.foundation.physical_constants import PARTS_PER_MILLION
-from trex.app.doctor import (
-    INPUT_ADMISSION, TARGET_BINDING, failed_input_report, inspect_inputs, record_target_failure,
-)
+from trex.app.input_check import inspect_inputs
+from trex.app.diagnosis import INPUT_ADMISSION, TARGET_BINDING, failed_input_report, record_target_failure
 
 STARS_COLUMNS = (
     "ID", "Tmag", "Jmag", "Hmag", "Kmag", "ra", "dec", "mass", "rad",
@@ -42,7 +42,7 @@ _REFERENCE_SIGMA_PIXELS = 0.75
 
 
 def _finite(value, label):
-    from trex.populations._validation import real_scalar
+    from trex.foundation._validation import real_scalar
 
     return real_scalar(value, label)
 
@@ -164,6 +164,11 @@ def _verify_artifacts(artifacts):
             raise ValueError(f"bound input artifact is missing or changed: {path}")
 
 
+
+
+def _exposure(value, name):
+    """One exposure [days], or one per point; the engine checks their number."""
+    return _finite(value, name) if np.ndim(value) == 0 else tuple(_finite(item, name) for item in value)
 
 
 def _checked_folding(folding, weights, depth_ppm):
@@ -380,6 +385,7 @@ class target:
         aperture model (a supervisor's validated scene adapter), not calc_depths.
         ``sector_weights`` are sums of inverse variances of the retained native
         cadences; exposure and separate bin width are days; observed depth is ppm.
+        A curve folded from different exposure times gives both per point.
         ``input_artifacts`` maps retained calibration/photometry paths to SHA-256
         and is verified when supplied. When omitted, TREX hashes the one file it
         was given, the scene's background population, and records that.
@@ -424,11 +430,11 @@ class target:
                 raise ValueError("observed sector weights must be positive")
             weights[int(sector)] = value
         depth = _finite(depth_ppm, "depth_ppm")
-        exposure = None if joint_observations is not None else _finite(exptime_days, "exptime_days")
+        exposure = None if joint_observations is not None else _exposure(exptime_days, "exptime_days")
         # A zero scalar means no phase binning; per-point widths are positive [d], with length checked by the engine.
         width = (_finite(bin_integration_days, "bin_integration_days") if np.ndim(bin_integration_days) == 0
                  else tuple(_finite(value, "bin_integration_days") for value in bin_integration_days))
-        if not 0 < depth < PARTS_PER_MILLION or (exposure is not None and exposure <= 0) or (
+        if not 0 < depth < PARTS_PER_MILLION or (exposure is not None and np.min(exposure) <= 0) or (
                  width < 0 if isinstance(width, float) else not width or min(width) <= 0):
             raise ValueError("positive depth/exposure, non-negative scalar bin width and positive per-bin widths are required")
         if random_seed is not None and (isinstance(random_seed, (bool, np.bool_))
@@ -633,7 +639,7 @@ class target:
         started = monotonic()
         try:
             binding = self._require_scene(invalidate=False)
-            if exptime is not None and _finite(exptime, "exptime [days]") != binding["exptime_days"]:
+            if exptime is not None and _exposure(exptime, "exptime [days]") != binding["exptime_days"]:
                 raise ValueError("exptime must equal the bound native exposure [days]; do not use a guessed default")
             return inspect_inputs(
                 binding["scene"], time, flux, sigma, period_days, binding["depth_ppm"], binding["exptime_days"],
@@ -711,7 +717,7 @@ class target:
         if period <= 0:
             raise _at_boundary(ValueError("P_orb must be positive"), INPUT_ADMISSION)
         try:
-            exposure = binding["exptime_days"] if exptime is None else _finite(exptime, "exptime [days]")
+            exposure = binding["exptime_days"] if exptime is None else _exposure(exptime, "exptime [days]")
         except Exception as error:
             _at_boundary(error, TARGET_BINDING)
             raise
@@ -821,7 +827,7 @@ class target:
             result = self.trex_result
             if result is None:
                 raise ValueError("no calculation has been attempted")
-            from trex.acquisition.storage import write_bytes
+            from trex.runtime.storage import write_bytes
 
             write_bytes(output / "scenarios.csv", self.probs.to_csv(index=False).encode("utf-8"))
             from trex.app.engine import (
@@ -851,7 +857,7 @@ class target:
                 limb_darkening_grid=summarize_ldc_grid_provenance((self.calculation_provenance or {}).get("limb_darkening", [])),
                 calculation_provenance=self.calculation_provenance,
             ), "summary.json"
-        from trex.acquisition.storage import write_json
+        from trex.runtime.storage import write_json
 
         write_json(output / name, _json_safe(payload))
 

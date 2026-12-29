@@ -10,7 +10,8 @@ from tests.fixtures.synthetic_observations import (
 from trex.accelerators import _jax_models as models
 from trex.accelerators import _jax_orbits
 from trex.evidence import _jax_unit_integrand, mc_importance, nested_controls, nested_importance
-from trex.evidence.marginal_likelihoods import SCENARIO_EB, calc_target_evidences, compute_fpp_nfpp
+from trex.evidence.marginal_likelihoods import calc_target_evidences, compute_fpp_nfpp
+from trex.evidence.scenario_table import SCENARIO_EB
 from trex.evidence.nested_integrands import _EclipsingPairIntegrand
 from trex.foundation.constants import Rsun
 from trex.models.flux_calibration import renorm_flux_to_host

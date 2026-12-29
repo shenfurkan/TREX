@@ -8,9 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from trex.accelerators import _jax_models as models
+from trex.accelerators import _jax_devices, _jax_models as models
 from trex.evidence import evidence_escalation_calls as escalation_calls
 from trex.evidence import nested_evidence as nested
+from trex.evidence import nested_routes
 
 
 def _unsupported():
@@ -25,14 +26,14 @@ def _unsupported():
 @pytest.mark.parametrize("selection", ["typo", "", "auto"])
 def test_unknown_selection_never_starts_an_estimator(monkeypatch, selection):
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", selection)
-    monkeypatch.setattr(nested, "_run_nested_sampler", lambda *a: pytest.fail("wrong estimator ran"))
+    monkeypatch.setattr(nested_routes, "_run_nested_sampler", lambda *a: pytest.fail("wrong estimator ran"))
     with pytest.raises(ValueError, match="estimator"):
         nested._integrate(_unsupported(), nested._SamplerControls(32, 0.05, 32, 7, 1), "TP", 4, None)
 
 
 def test_explicit_native_contract_failure_never_falls_back(monkeypatch):
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "blackjax")
-    monkeypatch.setattr(nested, "_run_nested_sampler", lambda *a: pytest.fail("silent dynesty fallback"))
+    monkeypatch.setattr(nested_routes, "_run_nested_sampler", lambda *a: pytest.fail("silent dynesty fallback"))
     with models.jax.default_device(models.jax.devices("cpu")[0]):
         with pytest.raises(NotImplementedError, match="unsupported synthetic"):
             nested._integrate(_unsupported(), nested._SamplerControls(32, 0.05, 32, 7, 1), "TP", 4, None)
@@ -41,7 +42,7 @@ def test_explicit_native_contract_failure_never_falls_back(monkeypatch):
 def test_explicit_native_does_not_silently_select_cpu(monkeypatch):
     monkeypatch.setenv("TREX_NESTED_ESTIMATOR", "blackjax")
     monkeypatch.delenv("JAX_PLATFORMS", raising=False)
-    monkeypatch.setattr(models, "_usable_jax_devices", lambda: ())
+    monkeypatch.setattr(_jax_devices, "_usable_jax_devices", lambda: ())
     with models.jax.default_device(None):
         with pytest.raises(RuntimeError, match="explicit.*CPU|CPU.*explicit"):
             nested._integrate(_unsupported(), nested._SamplerControls(32, 0.05, 32, 7, 1), "TP", 4, None)
@@ -76,7 +77,7 @@ def test_explicit_selection_is_checked_before_completed_escalation_reuse(tmp_pat
 
 def test_completed_escalation_reuse_is_bound_to_estimator(tmp_path, monkeypatch):
     from trex.evidence import evidence_escalation as escalation
-    from trex.evidence.nested_checkpoint import CheckpointInputMismatch
+    from trex.foundation.errors import CheckpointInputMismatch
     from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
 
     calls = []
@@ -209,7 +210,7 @@ def test_default_blackjax_escalation_runs_the_native_batched_path(monkeypatch, t
             n_jobs=1,
         )
         with models.jax.default_device(models.jax.devices("cpu")[0]):
-            return nested._run_native_nested_sampler(integrand, controls, 4)
+            return nested_routes._run_native_nested_sampler(integrand, controls, 4)
 
     monkeypatch.setattr(escalation_calls, "tp_scenario_nested_evidence", run_gaussian)
     token = escalation._escalation_runtime.set((tmp_path, math.inf, []))
@@ -321,7 +322,7 @@ def test_blackjax_low_level_default_is_the_calibrated_configuration(monkeypatch,
     controls = _entry_controls(monkeypatch, entry, case)
     assert controls.n_live_points == 3200
     assert controls.max_likelihood_calls == 12_000_000
-    assert controls.max_likelihood_calls == nested._blackjax_call_ceiling(3200, 1600, 12)
+    assert controls.max_likelihood_calls == nested_routes._blackjax_call_ceiling(3200, 1600, 12)
 
 
 @pytest.mark.parametrize("entry,case", _low_level_entries())

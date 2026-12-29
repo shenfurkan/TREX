@@ -16,7 +16,7 @@ from scipy.special import logsumexp
 from trex.app import run
 from trex.app.example import DEMONSTRATION_DRAWS, DEMONSTRATION_SUPERSAMPLING
 from trex.evidence import mc_scenario
-from trex.evidence.mc_target import scenario_period_log_priors
+from trex.evidence.scenario_table import scenario_period_log_priors
 from trex.evidence.nested_evidence import _selected_nested_estimator
 from trex.evidence.period_posterior import PeriodMeasure, photometry_identity
 from tests.fixtures.synthetic_observations import synthetic_portable_trex_inputs

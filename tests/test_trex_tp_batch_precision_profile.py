@@ -14,13 +14,14 @@ import numpy as np
 import pytest
 
 from trex.accelerators import _jax_models as models
+from trex.runtime import _jax_runtime
 from trex.evidence import nested_evidence
 from tests.fixtures.synthetic_observations import synthetic_trex_tp_integrand_case
 
 
 @pytest.mark.parametrize("placement", ["cpu:0", "gpu:0", "gpu:1"])
 def test_same_point_tp_vectorization_gate_and_throughput(placement, tmp_path, record_property, monkeypatch):
-    monkeypatch.setattr(models, "MONTE_CARLO_PRECISION", "float64")
+    monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", "float64")
     platform, index = placement.split(":")
     jax, jnp = models.jax, models.jnp
     try:
