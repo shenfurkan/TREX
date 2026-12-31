@@ -115,7 +115,9 @@ class NativeUnitCubeBatch:
         with self._lock:
             if device in self._selectors:
                 return self._selectors[device]
-        meta = native.window_metadata() if hasattr(native, "window_metadata") else None
+        meta = None
+        if hasattr(native, "window_metadata") and (device.platform == "cpu" or getattr(native, "window_on_card", True)):
+            meta = native.window_metadata()
         selector = None
         if meta is not None:
             jax, secondary = models.jax, bool(getattr(native, "window_is_eb", False))

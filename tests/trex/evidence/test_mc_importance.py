@@ -264,8 +264,13 @@ def test_window_inverses_undo_their_samplers():
 
 
 def _q_branch_integral(host_mass, use_2xP, moment, q_interval=None):
-    """Independent quadrature of the adopted G21 §2.4.2 broken-power-law density."""
-    floor = max(priors.MOE2017_Q_BREAK_LOW, priors.MOE2017_Q_BREAK_LOW / host_mass)
+    """Independent quadrature of the adopted G21 §2.4.2 broken-power-law density.
+
+    From 0.6 Msun up the law continues to 0.075 Msun with 3/19 of its weight below the G21 floor
+    (Triaud et al. 2017, DOI 10.1051/0004-6361/201730993).
+    """
+    edge = max(priors.MOE2017_Q_BREAK_LOW, priors.MOE2017_Q_BREAK_LOW / host_mass)
+    floor = 0.075 / host_mass if host_mass >= 0.6 else edge
     middle, twin = priors.MOE2017_Q_BREAK_MID, priors.MOE2017_Q_TWIN_THRESHOLD
     p1, p2 = priors.MOE2017_Q_SLOPE_LOW, priors.MOE2017_Q_SLOPE_HIGH
     continuity = middle ** (p1 - p2) if floor < middle else 1.0
@@ -274,9 +279,11 @@ def _q_branch_integral(host_mass, use_2xP, moment, q_interval=None):
     boost = 1.0 + priors.MOE2017_TWIN_FRACTION / (1.0 - priors.MOE2017_TWIN_FRACTION) * steep / twin_base
 
     def density(q):
+        if q < edge:
+            return 3.0 / 19.0 * q**p1
         return q**p1 if q < middle else continuity * q**p2 * (boost if q >= twin else 1.0)
 
-    normalizer = quad(density, floor, 1.0, points=[q for q in (middle, twin) if floor < q < 1.0],
+    normalizer = quad(density, floor, 1.0, points=[q for q in (edge, middle, twin) if floor < q < 1.0],
                       epsabs=1e-12, epsrel=1e-12)[0]
     low, high = (max(floor, twin), 1.0) if use_2xP else (floor, twin)
     if q_interval is not None:
@@ -284,7 +291,7 @@ def _q_branch_integral(host_mass, use_2xP, moment, q_interval=None):
     if low >= high:
         return 0.0
     return quad(lambda q: density(q) * q**moment, low, high,
-                points=[middle] if low < middle < high else None, epsabs=1e-12, epsrel=1e-12)[0] / normalizer
+                points=[q for q in (edge, middle) if low < q < high] or None, epsabs=1e-12, epsrel=1e-12)[0] / normalizer
 
 
 @pytest.mark.parametrize("use_2xP", [False, True])

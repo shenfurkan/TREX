@@ -185,7 +185,7 @@ def generate_diagnostics(
             np.asarray(lnZ, dtype=float),
             probs,
             _scenario_log_evidence_errors(
-                len(lnZ), effective_sample_sizes, nested_provenance, importance_provenance),
+                len(lnZ), effective_sample_sizes, nested_provenance, importance_provenance, scenario_fits),
         )
     else:
         if norm_status != "ok":

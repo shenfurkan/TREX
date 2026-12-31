@@ -31,10 +31,12 @@ from trex.stellar_light import passband as bandpass
 from trex.foundation import physical_constants as physical
 from trex.populations import companion_imaging as imaging
 from trex.models import orbital_mechanics as orbit
-from trex.evidence._jax_unit_integrand import FixedHostPlanetUnitIntegrand, UnitIntegrandEvaluation
+from trex.evidence._jax_unit_integrand import DrawnHostWindows, FixedHostPlanetUnitIntegrand, UnitIntegrandEvaluation, _evaluate_view
 from trex.evidence._jax_eb_unit_integrand import FixedHostEclipsingPairUnitIntegrand, _stellar_splines_on_device, _stellar_geometry_from_splines
 from trex.foundation.physical_constants import MILLIARCSECONDS_PER_ARCSECOND
 from trex.foundation.constants import Msun, Rsun
+from trex.populations.mass_ratio_priors import rare_area
+from trex.stellar import mass_ratio_floor
 from trex.populations.companion_priors import _companion_frequency_by_law, _m_dwarf_mass_ratio_inverse, companion_law_quantile
 from trex.populations.companion_orbits import (
     _companion_log_period_from_log_separation as _companion_log_period_from_log_separation,
@@ -58,12 +60,18 @@ def _inverse(lower, integral, exponent):
                       jnp.exp(jnp.log(lower) + jnp.log1p(scaled) / jnp.where(exponent == 0.0, 1.0, exponent)))
 
 
-def _ratio_coefficients(primary_mass, slope, twin):
+def _ratio_coefficients(primary_mass, slope, twin, *, eclipsing=False):
     """JAX mirror of broken_power_law_coefficients for traced primary masses; keep in step."""
     jax, jnp = models.jax, models.jnp
     floor = jnp.where(primary_mass >= 1.0, priors.MOE2017_Q_BREAK_LOW, priors.MOE2017_Q_BREAK_LOW / primary_mass)
+    minimum_mass = priors.MOE2017_Q_BREAK_LOW
+    if eclipsing:
+        solar = primary_mass >= mass_ratio_floor.RARE_COMPANION_PRIMARY_MASS_MINIMUM_SOLAR
+        smallest = mass_ratio_floor.ECLIPSING_SECONDARY_MASS_MINIMUM_SOLAR
+        floor = jnp.where(solar, smallest / primary_mass, floor)
+        minimum_mass = jnp.where(solar, smallest, minimum_mass)
     def lift(_index, value):
-        return jnp.where(value * primary_mass < priors.MOE2017_Q_BREAK_LOW, jnp.nextafter(value, jnp.inf), value)
+        return jnp.where(value * primary_mass < minimum_mass, jnp.nextafter(value, jnp.inf), value)
     floor = jax.lax.fori_loop(0, priors._MASS_RATIO_FLOOR_MAX_ULP_STEPS, lift, floor)
     small = floor < priors.MOE2017_Q_BREAK_MID
     lower = jnp.where(small, priors.MOE2017_Q_BREAK_MID, floor)
@@ -71,8 +79,11 @@ def _ratio_coefficients(primary_mass, slope, twin):
                    / priors.MOE2017_Q_BREAK_MID ** slope, 1.0)
     exponent = slope + 1.0
     a2 = 1.0 + twin / (1.0 - twin) * _integral(lower, 1.0, exponent) / _integral(priors.MOE2017_Q_TWIN_THRESHOLD, 1.0, exponent)
+    first_floor = mass_ratio_floor.rare_companion_edge(floor, jnp) if eclipsing else floor
     i1 = jnp.where(small, (priors.MOE2017_Q_BREAK_MID ** (priors.MOE2017_Q_SLOPE_LOW + 1.0)
-                           - floor ** (priors.MOE2017_Q_SLOPE_LOW + 1.0)) / (priors.MOE2017_Q_SLOPE_LOW + 1.0), 0.0)
+                           - first_floor ** (priors.MOE2017_Q_SLOPE_LOW + 1.0)) / (priors.MOE2017_Q_SLOPE_LOW + 1.0), 0.0)
+    if eclipsing:
+        i1 = i1 + rare_area(floor, jnp)
     twin_lower = jnp.maximum(priors.MOE2017_Q_TWIN_THRESHOLD, floor)
     i2 = a1 * _integral(lower, twin_lower, exponent)
     i3 = a2 * a1 * _integral(twin_lower, 1.0, exponent)
@@ -90,7 +101,7 @@ def _mass_ratio(quantile, coefficients):
     return jnp.where(quantile == 0.0, floor, jnp.where(quantile == 1.0, 1.0, q))
 
 
-class BoundPopulationUnitIntegrand:
+class BoundPopulationUnitIntegrand(DrawnHostWindows):
     """Pure-JAX P*/S* callback sharing the fixed-host scientific models."""
 
     def __init__(self, reference, *, device, planet):
@@ -300,7 +311,7 @@ class BoundPopulationUnitIntegrand:
                 view.high_mass_radius_prior = mass > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR
             else:
                 q_mass = jnp.maximum(mass, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-                coefficients = _ratio_coefficients(q_mass, priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION)
+                coefficients = _ratio_coefficients(q_mass, priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION, eclipsing=True)
                 view.q_floor, view.steep_lower, view.a1, view.a2, view.i1, view.i2, view.i3, view.s = coefficients
                 support = support & (mass >= priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
         view.companion_fluxratio, view.companion_is_host = fraction, self.hosted
@@ -342,7 +353,7 @@ class BoundPopulationUnitIntegrand:
         view, _support, _clamped = self._view(point)
         return jnp.concatenate((view.prior_transform(point[:4]), point[4:]))
 
-    def evaluate(self, unit_point):
+    def evaluate(self, unit_point, selected=None):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(unit_point, dtype=jnp.float64)
         if point.shape != (self.n_dimensions,):
@@ -352,7 +363,7 @@ class BoundPopulationUnitIntegrand:
         def on_cube(_unused):
             view, support, clamped = self._view(point)
             def retained(_unused):
-                result = view.evaluate(point[:4])
+                result = _evaluate_view(view, point[:4], selected)
                 return result._replace(grid_boundary_clamped=result.grid_boundary_clamped | clamped)
             return jax.lax.cond(support, retained, lambda _unused: zero, None)
         return jax.lax.cond(jnp.isfinite(point).all(),

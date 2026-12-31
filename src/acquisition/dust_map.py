@@ -49,6 +49,9 @@ MAP = "sfd98-ebv"
 MAP_FILE_NAME = "trilegal_field_extinction.fits"
 SERVICE_URL = "https://irsa.ipac.caltech.edu/cgi-bin/DUST/nph-dust"
 MAP_HOST = "irsa.ipac.caltech.edu"
+# NASA SkyView serves the same SFD98 map; its linear sampling on the 0.025 deg grid is the
+# closest to IRSA's own cutouts, and its flux-conserving "Clip" would scale E(B-V) by pixel area.
+MIRROR_URL = "https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl"
 # Schlafly & Finkbeiner (2011), ApJ 737, 103, Table 6: extinction per unit
 # SFD E(B-V) for Landolt V, R_V = 3.1 F99 law, N = 0.78 normalization.
 AV_PER_EBV_SFD = 2.742
@@ -162,10 +165,32 @@ def _response_or_unavailable(transport, body, what):
     return body
 
 
+def _service_image(transport, ra_deg, dec_deg):
+    """Return IRSA's E(B-V) cutout of the field and its reference-pixel value."""
+    body = _response_or_unavailable(transport, transport.post_form(
+        SERVICE_URL, urlencode({"locstr": "{0:.6f} {1:.6f}".format(ra_deg, dec_deg)}).encode("ascii"),
+        accept="text/xml"), "query")
+    image_url, service_reference = _reddening_image(body)
+    parsed = urlparse(image_url)
+    if parsed.scheme != "https" or parsed.hostname != MAP_HOST:
+        raise _unavailable("field extinction map reply names an unexpected image host: {0}".format(image_url))
+    return _response_or_unavailable(transport, transport.get_bytes(image_url, "application/fits"),
+                                    "image download"), service_reference
+
+
+def _mirror_image(transport, ra_deg, dec_deg):
+    """Return SkyView's cutout of the same map on the same grid, or ``None``."""
+    return transport.get_bytes(MIRROR_URL + "?" + urlencode({
+        "Position": "{0:.6f},{1:.6f}".format(ra_deg, dec_deg), "Survey": "SFD Dust Map", "Coordinates": "J2000",
+        "Projection": "Tan", "Sampler": "LI", "Size": 1.0, "Pixels": 40, "Return": "FITS",
+    }), "application/fits")
+
+
 def field_extinction_from_map(ra_deg, dec_deg, policy, *, writer=write_bytes, output_dir=Path(),
                               record_prefix=Path()):
     """Query the SFD map over the 0.1 deg^2 field and return its retained record.
 
+    IRSA is asked first and SkyView when IRSA does not deliver the map.
     The reply and its image are fetched under ``policy`` (its User-Agent source
     is the caller's), the image is written into ``output_dir``, and the record
     names it relative to ``record_prefix`` with the map, retrieval date,
@@ -175,15 +200,14 @@ def field_extinction_from_map(ra_deg, dec_deg, policy, *, writer=write_bytes, ou
         raise _unavailable("field extinction requires network access")
     validate_icrs_field(ra_deg, dec_deg)
     transport = AcquisitionTransport(policy)
-    body = _response_or_unavailable(transport, transport.post_form(
-        SERVICE_URL, urlencode({"locstr": "{0:.6f} {1:.6f}".format(ra_deg, dec_deg)}).encode("ascii"),
-        accept="text/xml"), "query")
-    image_url, service_reference = _reddening_image(body)
-    parsed = urlparse(image_url)
-    if parsed.scheme != "https" or parsed.hostname != MAP_HOST:
-        raise _unavailable("field extinction map reply names an unexpected image host: {0}".format(image_url))
-    image = _response_or_unavailable(transport, transport.get_bytes(image_url, "application/fits"),
-                                     "image download")
+    service_url = SERVICE_URL
+    try:
+        image, service_reference = _service_image(transport, ra_deg, dec_deg)
+    except TrilegalUnavailableError:
+        image, service_reference = _mirror_image(transport, ra_deg, dec_deg), None
+        if image is None:
+            raise
+        service_url = MIRROR_URL
     try:
         with fits.open(io.BytesIO(image)) as hdus:
             header, data = hdus[0].header, hdus[0].data
@@ -201,7 +225,7 @@ def field_extinction_from_map(ra_deg, dec_deg, policy, *, writer=write_bytes, ou
         "map": MAP,
         "reference": REFERENCE,
         "recalibration": RECALIBRATION,
-        "service_url": SERVICE_URL,
+        "service_url": service_url,
         "query": "{0:.6f} {1:.6f}".format(ra_deg, dec_deg),
         "map_file": map_path.as_posix(),
         "retrieved_utc": _utc_now(),

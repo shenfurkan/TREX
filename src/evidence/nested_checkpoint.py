@@ -53,6 +53,9 @@ def _content_digest(value):
     if isinstance(value, dict):
         tag, parts = b"mapping", sorted(_content_digest(key) + _content_digest(item) for key, item in value.items())
     elif isinstance(value, (list, tuple)):
+        # The star tables of a crowded field hold tens of millions of numbers; one digest each took minutes.
+        if value and set(map(type, value)) <= {float, int, bool, type(None)}:
+            return hashlib.sha256(pickle.dumps(list(value), protocol=5)).digest()
         tag, parts = b"sequence", [_content_digest(item) for item in value]
     else:
         reduced = value.__reduce_ex__(5)

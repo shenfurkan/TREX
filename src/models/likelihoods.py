@@ -36,6 +36,7 @@ from trex.foundation.constants import Rsun, Rearth
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.models.flux_calibration import companion_flux_ratio, dilute_flux
 from trex.models.orbital_mechanics import _validate_eccentric_orbit, kepler_sky_geometry, secondary_eclipse_phase
+from trex.models.planet_light import likelihood_with_light
 from trex.models.transit_flux import quadratic_limb_dark_flux
 from trex.models.prepared_observations import (
     _quadrature,
@@ -379,8 +380,12 @@ def lnL_TP(
     nsamples: int = 20,
     bin_integration_days: float = 0.0,
     *, angular_profile=None, baseline_likelihood=None, exposure_response=None, prepared=None,
+    planet_light: float = 0.0,
 ) -> float:
     """Log-likelihood for a transiting planet scenario.
+
+    ``planet_light`` is the most light the planet can give as a fraction of its host's; the likelihood is
+    averaged over every depth of its eclipse up to that (``trex.models.planet_light``).
 
     lnL = -0.5 * sum((flux_obs - flux_model)^2 / sigma^2).
     Production sigma includes the shared native-time beta correction. It is
@@ -411,7 +416,19 @@ def lnL_TP(
         nsamples, bin_integration_days,
         angular_profile=angular_profile, exposure_response=exposure_response, prepared=prepared,
     )
-    return _model_log_likelihood(model, flux, sigma, baseline_likelihood)
+    if planet_light <= 0.0:
+        return _model_log_likelihood(model, flux, sigma, baseline_likelihood)
+    # The star crosses a uniform planet disc: the second eclipse of ``simulate_EB`` without limb darkening.
+    k = R_p_earth * Rearth / (R_s_solar * Rsun)
+    seen = _batman_transit(
+        time, P_orb, 1.0 / k, a_cm / (R_s_solar * Rsun) / k, inc_deg, 0.0, 0.0, exptime_days, ecc, argp_deg + 180.0,
+        nsamples, t0_days=secondary_eclipse_phase(ecc, argp_deg) * P_orb, bin_integration_days=bin_integration_days,
+        exposure_response=exposure_response, prepared=prepared,
+    )
+    host = companion_fluxratio if companion_is_host else 1.0 - companion_fluxratio
+    return float(likelihood_with_light(
+        lambda curve: _model_log_likelihood(curve, flux, sigma, baseline_likelihood),
+        model, host * planet_light * (1.0 - seen)))
 
 
 def lnL_EB(

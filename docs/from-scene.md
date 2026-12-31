@@ -245,6 +245,7 @@ and the evidence record states that fallback; with `stellar_light`, its
 | `background_area_sq_deg` | float, square degrees | yes | finite and positive; there is no default |
 | `background_population_provenance` | mapping | no | only the TRILEGAL LSST-simulation fallback projection; its `population_sha256` must equal `background_sha256`; when omitted, a `trilegal_query.json` beside the file may supply it |
 | `localization_evidence` | mapping | no | `trex-difference-image-v1` record: each neighbour's log likelihood, relative to the target, as the star that dims; a legacy centroid record is only retained and leaves the weights neutral |
+| `target_velocity` | mapping | no | the target's Gaia DR3 `rv_nb_transits`, `radial_velocity_error_km_s`, `rv_renormalised_gof`, `rv_template_teff_k` and `grvs_mag`, all five names, each a number or null; they weigh a star that orbits the target |
 | `neighbor_parameter_evaluations` | mapping | no | keys must be resolved-neighbour `source_id` values; each value is a list of records with non-empty `source`, `status` and `reason`; appended to an unavailable-parameter reason |
 
 The background file is a TRILEGAL-format CSV with the columns `TESS`, `Mact`,

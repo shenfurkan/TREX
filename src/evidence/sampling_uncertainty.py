@@ -28,6 +28,7 @@ def _scenario_log_evidence_errors(
     effective_sample_sizes: Optional[Mapping[int, float]],
     nested_provenance: Optional[Mapping[str, Mapping[str, Any]]],
     importance_provenance: Optional[Mapping[str, Mapping[str, Any]]],
+    scenario_fits: Optional[Mapping[int, Mapping[str, Any]]] = None,
 ) -> np.ndarray:
     """Per-scenario 1σ log-evidence error [nats], or NaN where none was reported.
 
@@ -36,7 +37,8 @@ def _scenario_log_evidence_errors(
     otherwise. A substituted scenario
     takes its estimator's own reported error; its retained Monte Carlo ESS no
     longer describes the final evidence, so an absent reported error stays NaN
-    instead of falling back to the replaced estimate.
+    instead of falling back to the replaced estimate. The first stage's error of a
+    velocity weight adds in quadrature, whichever estimator carries the scenario.
     """
     errors = np.full(count, np.nan, dtype=float)
     for index, ess in (effective_sample_sizes or {}).items():
@@ -68,6 +70,9 @@ def _scenario_log_evidence_errors(
                 and math.isfinite(float(value)) and float(value) > 0.0
                 else np.nan
             )
+    for index, fit in (scenario_fits or {}).items():
+        if fit.get("velocity_log_weight_error"):
+            errors[index] = math.hypot(errors[index], fit["velocity_log_weight_error"])
     return errors
 
 

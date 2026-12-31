@@ -24,6 +24,7 @@ from trex.runtime.storage import write_json
 from trex.runtime.transport import AcquisitionError
 from trex.acquisition.trilegal import FIELD_SUBMISSION
 from trex.acquisition.trilegal_errors import TrilegalUnavailableError
+from trex.evidence.velocity_scatter import GAIA_VELOCITY_FIELDS
 from trex.target import target
 
 TIC_ID = 999999001
@@ -34,7 +35,7 @@ NEIGHBOR2_ID = "3333333333333333333"
 TARGET = {
     "source_id": TARGET_ID, "ra_deg": 10.0, "dec_deg": 20.0,
     "phot_g_mean_mag": 10.0, "phot_bp_mean_mag": None, "phot_rp_mean_mag": None,
-    "parallax_mas": 20.0,
+    "parallax_mas": 20.0, **dict.fromkeys(GAIA_VELOCITY_FIELDS),
 }
 NEIGHBOR1 = {
     "source_id": NEIGHBOR1_ID, "ra_deg": 10.0, "dec_deg": 20.0 + 10.0 / 3600.0,

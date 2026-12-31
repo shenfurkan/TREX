@@ -328,7 +328,8 @@ def test_mc_angular_likelihoods_use_original_profiles_not_quadratic_batch(planet
         orbit = (state["eff_period"], state["inc"][i], state["a_cm"][i], .5,
                  state["host_u1"][i], state["host_u2"][i], .001)
         if planet:
-            expected_likelihood[i] = lk.lnL_TP(*args, state["R_p"][i], *orbit, **common)
+            expected_likelihood[i] = lk.lnL_TP(*args, state["R_p"][i], *orbit, **common,
+                planet_light=state["planet_light"][i])
         else:
             radius, temperature = trex_stellar.stellar_relations([state["M_EB"][i]])
             secondary_profile = light.angular_profile(temperature[0], state["M_EB"][i], radius[0], -.2, 0.)

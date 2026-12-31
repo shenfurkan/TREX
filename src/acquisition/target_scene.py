@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import copy
 from trex.evidence.host_measure import HostMeasure
+from trex.evidence.velocity_scatter import GAIA_VELOCITY_FIELDS
 import math
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -46,6 +47,15 @@ from trex.acquisition.contrast_curve import (
     measured_contrast_curve,
     validated_contrast_curve,
 )
+
+def _copied(value):
+    """``copy.deepcopy`` for plain records; a list of numbers is copied whole, because a number cannot change in place."""
+    if type(value) is dict:
+        return {key: _copied(item) for key, item in value.items()}
+    if type(value) is list and set(map(type, value)) <= {float, int, bool, str, type(None)}:
+        return list(value)
+    return copy.deepcopy(value)
+
 
 class TargetScene:
     """Stellar population context for one TESS target.
@@ -95,6 +105,9 @@ class TargetScene:
         background_completeness: Verbatim statement of the retained population's
             completeness limit (measurement or the fact it is not modeled).
             ``None`` means not stated, never a completeness of one.
+        target_velocity: The target's Gaia DR3 visit count, velocity error
+            [km/s], goodness of fit, template temperature [K] and G_RVS, or
+            ``None``. Their scatter weighs a star that orbits the target.
     """
 
     def __init__(
@@ -129,6 +142,7 @@ class TargetScene:
         background_selection_band: Optional[str] = None,
         background_completeness: Optional[str] = None,
         target_distribution: Optional[dict] = None,
+        target_velocity: Optional[Mapping[str, Any]] = None,
     ) -> None:
         self.target_identity = _target_identity(target_identity, tic_id)
         if tic_id is None:
@@ -157,7 +171,7 @@ class TargetScene:
             if measure.marginals is not None:
                 raise ValueError("target stellar measure must be a finite joint grid")
             self.M_s_Msun = self.R_s_Rsun = self.Teff_K = None
-        self.target_distribution = copy.deepcopy(target_distribution)
+        self.target_distribution = _copied(target_distribution)
         # A non-TIC scene may genuinely lack a TESS magnitude or a Gaia
         # parallax. Missing stays missing: it is never replaced by a solar
         # estimate or 1/parallax, and the consumers that need it must defer.
@@ -377,7 +391,7 @@ class TargetScene:
             if neighbor.get("stellar_parameter_distribution") is not None:
                 distribution = neighbor["stellar_parameter_distribution"]
                 HostMeasure(distribution, self.feh_dex)
-                self.resolved_neighbors[-1]["stellar_parameter_distribution"] = copy.deepcopy(distribution)
+                self.resolved_neighbors[-1]["stellar_parameter_distribution"] = _copied(distribution)
 
         if isinstance(N_background, bool) or not isinstance(N_background, int) or N_background < 0:
             raise ValueError("N_background must be a non-negative integer")
@@ -428,6 +442,12 @@ class TargetScene:
         self.localization_evidence: Optional[Dict[str, Any]] = (
             None if localization_evidence is None else copy.deepcopy(dict(localization_evidence))
         )
+        self.target_velocity: Optional[Dict[str, Optional[float]]] = None
+        if target_velocity is not None:
+            if set(target_velocity) != set(GAIA_VELOCITY_FIELDS):
+                raise ValueError("target_velocity must carry exactly the Gaia fields: " + ", ".join(GAIA_VELOCITY_FIELDS))
+            self.target_velocity = {name: None if target_velocity[name] is None else _finite_number(
+                target_velocity[name], name) for name in GAIA_VELOCITY_FIELDS}
         # Portable diagnostics explain why a neighbour remains missing, never replace its values.
         self.neighbor_parameter_evaluations: Dict[str, Any] = (
             {} if neighbor_parameter_evaluations is None
@@ -589,7 +609,7 @@ class TargetScene:
         return {
             "tic_id": self.tic_id, "ra_deg": self.ra_deg, "dec_deg": self.dec_deg,
             "M_s_Msun": self.M_s_Msun, "R_s_Rsun": self.R_s_Rsun,
-            **({"target_distribution": copy.deepcopy(self.target_distribution)}
+            **({"target_distribution": _copied(self.target_distribution)}
                if self.target_distribution is not None else {}),
             "Teff_K": self.Teff_K, "Tmag": self.Tmag, "plx_mas": self.plx_mas,
             "feh_dex": self.feh_dex, "sectors": list(self.sectors),
@@ -604,7 +624,7 @@ class TargetScene:
             "contrast_values": None if self.contrast_values is None else self.contrast_values.tolist(),
             "contrast_provenance": copy.deepcopy(self.contrast_provenance),
             "resolved_neighbors": [
-                {**copy.deepcopy(neighbor),
+                {**_copied(neighbor),
                  "aperture_flux_fractions": fractions(neighbor["aperture_flux_fractions"]),
                  **({"aperture_flux_fractions_upper_95": fractions(
                      neighbor["aperture_flux_fractions_upper_95"])}
@@ -623,6 +643,7 @@ class TargetScene:
                if self.background_population_provenance is not None else {}),
             "unresolved_resolution_limit_arcsec": self.unresolved_resolution_limit_arcsec,
             "localization_evidence": copy.deepcopy(self.localization_evidence),
+            **({"target_velocity": dict(self.target_velocity)} if self.target_velocity is not None else {}),
             "neighbor_parameter_evaluations": copy.deepcopy(self.neighbor_parameter_evaluations),
         }
 
@@ -778,7 +799,7 @@ class TargetScene:
                 "M_s": neighbor["M_s"],
                 "R_s": neighbor["R_s"],
                 "log_prior": log_priors[index],
-                **({key: copy.deepcopy(neighbor[key]) for key in (
+                **({key: _copied(neighbor[key]) for key in (
                     "mass_solar_err_lower", "mass_solar_err_upper",
                     "radius_solar_err_lower", "radius_solar_err_upper",
                     "stellar_parameter_provenance",

@@ -57,9 +57,9 @@ On an admitted GPU an eligible scenario is tried first with the BlackJAX
 nested-slice route and falls back to dynesty; a CPU run uses dynesty.
 `TREX_NESTED_ESTIMATOR` selects one of them explicitly. The
 escalation route runs BlackJAX at 3,200 live points, with a logical-call
-ceiling derived from the run's live count (rounded-up whole-million reservations:
-12,000,000 at 3,200 live in four or five dimensions, 16,000,000 in six, and five
-reservations, 20,000,000 and 25,000,000, in seven and eight). The preregistered 4-D Gaussian known-Z control met
+ceiling derived from the run's live count (eight rounded-up whole-million reservations:
+24,000,000 at 3,200 live in four or five dimensions, 32,000,000 in six and seven, 40,000,000
+in eight). The preregistered 4-D Gaussian known-Z control met
 48/50 within 0.1 nat in each of two independent 50-seed cohorts (fresh local
 and remote); the 1-D exponential control met 100/100 within 0.1 nat. The
 reported error in the pooled Gaussian control was about 10% below the observed
@@ -131,6 +131,11 @@ streams also change a finite-draw estimate even without arithmetic failure.
   depth (G21 Sect. 2.4) instead of evaluating the secondary at the observed
   times. Consequence: if the secondary phase was never observed, TREX does not
   penalize the EB, so its FPP can be higher than TRICERATOPS' for the same data.
+- **A planet's own light.** TREX lets a planet lose light while it is behind its
+  star, up to the most its radius and orbit allow (Wong et al. 2021, AJ 162, 127,
+  DOI 10.3847/1538-3881/ac0c7d, Eqs. 1-2), and averages over the depth. TRICERATOPS' planet gives no light. Consequence: a very hot giant
+  whose second dip is seen is not called a false positive for it, and a binary
+  whose second eclipse is that shallow is not exposed by it.
 - **Odd and even transits in the x2P scenarios.** An `x2P` scenario is a binary
   with orbital period `2P`, whose two eclipses alternate as the odd and even
   transits. `trex.toi` folds the light curve at `2P`, so both eclipses must
@@ -147,7 +152,10 @@ streams also change a finite-draw estimate even without arithmetic failure.
 - **Uncertainties.** TREX accepts a scalar or one uncertainty per point. The
   caller must calibrate the uncertainties on native-time photometry before
   folding, including any supported time-correlated-noise correction. TREX does
-  not automatically estimate β from a folded light curve. TRICERATOPS takes one
+  not automatically estimate β from a folded light curve. `trex.toi`, which does
+  this calibration itself, also compares the folded points outside the transit and
+  half phase with their median and widens every error by one factor when they scatter more than
+  their errors allow. TRICERATOPS takes one
   scalar σ. Matched comparison: give both engines the same scalar σ.
 - **Integration time.** TREX integrates the model over the native exposure and,
   for phase-folded binned data, over each bin's own width. TRICERATOPS integrates
@@ -174,7 +182,10 @@ streams also change a finite-draw estimate even without arithmetic failure.
   exponent; `e^-0.8` for P <= 10 d; circular at P <= 2 d, and at most
   `1 − (P / 2 d)^(-2/3)` above it (their Eq. 3).
 - **EB mass ratio.** The q < 0.95 (EB) and q ≥ 0.95 (EBx2P) partition of G21 is
-  kept; q support follows the mass of each drawn host, not the target's.
+  kept; q support follows the mass of each drawn host, not the target's. Around
+  primaries of at least 0.6 M☉ the secondary may be as light as 0.075 M☉, the size
+  of Jupiter; G21 stops at 0.1 M☉. These stars count 3/19 of the law (Triaud et al.
+  2017, A&A 608, A129, DOI 10.1051/0004-6361/201730993).
 - **Bound companions, solar-type and heavier primaries.** Moe & Di Stefano (2017)
   period distribution, period-dependent mass-ratio and twin fractions, and the
   Eq. 23 companion frequency corrected for the drawn q support, capped at one
@@ -287,6 +298,12 @@ matched-input comparison reports joint differences rather than a single cause.
   for TESS photometric centroids. TREX puts it into the same evidence as the
   light curve. The weight is not calibrated, so `pixel_evidence` in
   `summary.json` also gives an estimate of FPP and NFPP without it.
+- **Whether the target moves.** TREX weighs every scenario in which a star orbits
+  the target by how well the velocity it implies fits the scatter between Gaia
+  DR3's visits (Katz et al. 2023, A&A 674, A5, DOI 10.1051/0004-6361/202244220).
+  TRICERATOPS 1.1.0 has no such term. `velocity_evidence` in `summary.json` also
+  gives the FPP without it. The method and its limits are in
+  [How TREX works](how-trex-works.md#the-targets-velocity-scatter).
 - **Timing of the transits.** TRICERATOPS takes a light curve that the user has
   folded. `trex.toi` folds it itself: it times the transit in every sector and
   replaces the listed period and epoch when the sectors drift apart. Sectors

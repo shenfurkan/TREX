@@ -57,6 +57,7 @@ from trex.app.toi_folding import (
     HOURS_PER_DAY,
     MINIMUM_TREND_WINDOW_DAYS,
     TREND_WINDOW_DURATIONS,
+    _baseline_scatter_factor,
     _event_depth_ppm,
     _event_depths_ppm,
     _flattened,
@@ -245,6 +246,10 @@ def run_one(listed, rows, placed, directory, *, draws, random_seed, cache_dir, p
     weights = {sector: float(np.sum(sigma[sectors == sector] ** -2.0)) for sector in observed}
     folded_time, folded_flux, folded_sigma, widths, bin_weights = _folded(
         time_btjd, flux, sigma, sectors, period, epoch, duration, exposure)
+    # One factor for the whole folded curve, the same for every scenario.
+    noise["folded_baseline_scatter_factor"] = _baseline_scatter_factor(
+        folded_time, folded_flux, folded_sigma, period, duration)
+    folded_sigma = folded_sigma * noise["folded_baseline_scatter_factor"]
     shown_depth, shown_error = _event_depth_ppm(folded_time, folded_flux, folded_sigma, period, duration)
     # A listed depth is the target's own; the light curve's is a share of the whole aperture's light.
     share = float(np.average([curves[sector].meta["CROWDSAP"] for sector in observed],

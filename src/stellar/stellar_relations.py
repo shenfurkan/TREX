@@ -35,8 +35,26 @@ _Teff_nodes_cdwrf = np.array([2800, 3000, 3200, 3400, 3600, 3800, 4000], dtype=f
 _Rad_nodes_cdwrf = np.array([0.12, 0.165, 0.23, 0.36, 0.48, 0.585, 0.6], dtype=float)
 _Teff_spline_cdwrf = InterpolatedUnivariateSpline(_Mass_nodes_cdwrf, _Teff_nodes_cdwrf)
 _Rad_spline_cdwrf = InterpolatedUnivariateSpline(_Mass_nodes_cdwrf, _Rad_nodes_cdwrf)
-_Rad_poly_cdwrf = PPoly.from_spline(_Rad_spline_cdwrf._eval_args)
-_Teff_poly_cdwrf = PPoly.from_spline(_Teff_spline_cdwrf._eval_args)
+
+# Baraffe et al. (2015), A&A 577, A42, DOI 10.1051/0004-6361/201425481, isochrones BHAC15_iso.2mass
+# at 5 Gyr: Msun, Rsun, K. The last column is the cool-dwarf node above, so both pieces meet there.
+_Mass_nodes_smallest = np.array([0.075, 0.08, 0.09, _Mass_nodes_cdwrf[0]])
+_Rad_nodes_smallest = np.array([0.091, 0.099, 0.113, _Rad_nodes_cdwrf[0]])
+_Teff_nodes_smallest = np.array([2038.0, 2343.0, 2644.0, _Teff_nodes_cdwrf[0]])
+
+
+def _with_smallest_stars(spline, nodes):
+    """Put straight pieces below 0.1 Msun in front of a cool-dwarf spline, which stays as it is."""
+    polynomial = PPoly.from_spline(spline._eval_args)
+    pieces = np.zeros((polynomial.c.shape[0], len(nodes) - 1))
+    pieces[-2], pieces[-1] = np.diff(nodes) / np.diff(_Mass_nodes_smallest), nodes[:-1]
+    first = int(np.flatnonzero(np.diff(polynomial.x) > 0)[0])
+    return PPoly(np.hstack((pieces, polynomial.c[:, first:])),
+                 np.concatenate((_Mass_nodes_smallest[:-1], polynomial.x[first:])))
+
+
+_Rad_poly_cdwrf = _with_smallest_stars(_Rad_spline_cdwrf, _Rad_nodes_smallest)
+_Teff_poly_cdwrf = _with_smallest_stars(_Teff_spline_cdwrf, _Teff_nodes_smallest)
 _Teff_poly_Torres = PPoly.from_spline(_Teff_spline_Torres._eval_args)
 for _poly in (_Rad_poly_cdwrf, _Teff_poly_cdwrf, _Rad_poly_Torres, _Teff_poly_Torres):
     _poly.x.setflags(write=False)
@@ -59,8 +77,10 @@ for _poly in (_Rad_poly_cdwrf, _Teff_poly_cdwrf, _Rad_poly_Torres, _Teff_poly_To
 # DOI 10.3847/1538-3881/aab710).
 STELLAR_RELATIONS_CALIBRATION_STATUS = "uncalibrated"
 
-# Minimum mass supported by the retained CDWRF scenario node [Solar masses].
-STELLAR_RELATIONS_MASS_MIN_SOLAR: float = float(_Mass_nodes_cdwrf[0])
+# Minimum mass supported, an eclipsing secondary at the bottom of the main sequence [Solar masses].
+STELLAR_RELATIONS_MASS_MIN_SOLAR: float = float(_Mass_nodes_smallest[0])
+# Minimum mass of a star that hosts an event or a companion [Solar masses].
+STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR: float = float(_Mass_nodes_cdwrf[0])
 # Maximum mass supported by the Torres upper node [Solar masses].
 STELLAR_RELATIONS_MASS_MAX_SOLAR: float = float(_Mass_nodes_Torres[-1])
 # Mass crossover from CDWRF to Torres regime [Solar masses].
@@ -95,7 +115,7 @@ def stellar_relations(
 
     Raises:
         ValueError: If any mass is non-finite, non-positive, or outside the
-            grid domain [0.1, 40.0] Msun, inputs have the wrong shape/type,
+            grid domain [0.075, 40.0] Msun, inputs have the wrong shape/type,
             or supplied upper bounds are not aligned, finite and positive.
 
     References:
@@ -136,7 +156,7 @@ def validate_stellar_masses(masses: np.ndarray) -> np.ndarray:
             or not np.isfinite(masses).all()):
         raise ValueError("stellar masses must be a finite real numeric 1-D array")
     if np.any((masses < STELLAR_RELATIONS_MASS_MIN_SOLAR) | (masses > STELLAR_RELATIONS_MASS_MAX_SOLAR)):
-        raise ValueError("stellar masses outside retained spline-node domain [0.1, 40.0] Msun; no extrapolation")
+        raise ValueError("stellar masses outside retained spline-node domain [0.075, 40.0] Msun; no extrapolation")
     return masses.astype(float, copy=False)
 
 
@@ -234,7 +254,7 @@ def main_sequence_mass_from_teff(teff_k: float) -> float:
     # The cool-dwarf branch owns its upper boundary mass; the Torres branch
     # starts just above it, matching ``stellar_relations``.
     branches = (
-        (_Teff_poly_cdwrf, STELLAR_RELATIONS_MASS_MIN_SOLAR, STELLAR_RELATIONS_CDWRF_MASS_BOUNDARY_SOLAR),
+        (_Teff_poly_cdwrf, STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR, STELLAR_RELATIONS_CDWRF_MASS_BOUNDARY_SOLAR),
         (_Teff_poly_Torres, np.nextafter(STELLAR_RELATIONS_CDWRF_MASS_BOUNDARY_SOLAR, np.inf),
          STELLAR_RELATIONS_MASS_MAX_SOLAR),
     )
@@ -282,6 +302,7 @@ def main_sequence_mass_from_teff(teff_k: float) -> float:
 
 __all__ = [
     "STELLAR_RELATIONS_CALIBRATION_STATUS", "STELLAR_RELATIONS_MASS_MIN_SOLAR",
+    "STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR",
     "STELLAR_RELATIONS_MASS_MAX_SOLAR", "STELLAR_RELATIONS_CDWRF_MASS_BOUNDARY_SOLAR",
     "validate_stellar_masses", "stellar_relation_polynomials", "stellar_relations",
     "stellar_radii_in_domain", "stellar_masses_of_radii", "main_sequence_mass_from_teff",

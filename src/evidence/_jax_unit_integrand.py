@@ -33,6 +33,7 @@ import numpy as np
 from trex.accelerators import _jax_models as models
 from trex.runtime import _jax_runtime
 from trex.models.orbital_mechanics import transit_cosine_limit
+from trex.models.planet_light import hidden_planet_fraction, likelihood_with_light, maximum_planet_light
 from trex.populations import priors
 from trex.populations import radius_prior
 from trex.foundation._numerics import _per_bin_two_box_quadrature, _two_box_convolution_quadrature, exposure_widths, phase_bin_widths
@@ -195,8 +196,16 @@ def _disc_flux_pair(separation, radius_ratio, primary_u, secondary_u,
     return primary.reshape(front.shape), secondary.reshape(front.shape)
 
 
+def _planet_log_likelihood(baseline, observed, sigma, model, dip):
+    """ln L of a planet model averaged over its own light; ``dip`` is None for a planet kept dark."""
+    def likelihood(curve):
+        return baseline(curve) if baseline is not None else -0.5 * models.jnp.sum((observed - curve) ** 2 / sigma ** 2)
+
+    return likelihood(model) if dip is None else likelihood_with_light(likelihood, model, dip, models.jnp)
+
+
 def _quadratic_disc_flux(time, period_days, radius_ratio, a_rs, ecc, argp, inc, u_coeffs, t0_days=0.0,
-                         *, angular_profile=None):
+                         *, angular_profile=None, with_hidden=False):
     """Full eccentric TDB orbit with the explicit quadratic or tabulated disc.
 
     Orbit geometry comes from the single owner ``_jax_orbits._sky_geometry``,
@@ -204,7 +213,8 @@ def _quadratic_disc_flux(time, period_days, radius_ratio, a_rs, ecc, argp, inc, 
     Carlo paths use; the former inline copy is gone. Returned values are
     instantaneous normalized fluxes at the supplied times (exposure/bin
     integration remains the caller's contract). ``valid`` is false only for a
-    non-finite geometry or flux, never for a finite geometric zero.
+    non-finite geometry or flux, never for a finite geometric zero. ``with_hidden`` also
+    returns the share of the occulting body's own disc behind the star.
     """
     from trex.accelerators import _jax_orbits
 
@@ -216,6 +226,8 @@ def _quadratic_disc_flux(time, period_days, radius_ratio, a_rs, ecc, argp, inc, 
     # A finite separation implies finite sin/cos(f) and sky coordinates here:
     # the separation is built from them, so this retains the former checks.
     valid = jnp.isfinite(separation).all() & jnp.isfinite(flux).all()
+    if with_hidden:
+        return flux, valid, hidden_planet_fraction(separation, radius_ratio, front, jnp)
     return flux, valid
 
 
@@ -291,15 +303,106 @@ def _planet_radius_quantile(quantile, high_mass, flat):
     return jnp.where(high_mass, values[0], values[1])
 
 
-class FixedHostPlanetUnitIntegrand:
+class DrawnHostWindows:
+    """Contact windows of a kernel whose ``_view`` draws the host and gives the orbit to a fixed-host kernel."""
+
+    # Finding the rows draws the host a second time, which costs a graphics card more than the rows it saves.
+    window_on_card = False
+
+    @property
+    def window_is_eb(self):
+        return self.base.window_is_eb
+
+    def window_metadata(self):
+        return self.base.window_metadata()
+
+    def window_bounds(self, unit_point):
+        """Device orbital geometry of the drawn host for the conservative contact windows."""
+        point = models.jnp.asarray(unit_point, dtype=models.jnp.float64)
+        return self._view(point)[0].window_bounds(point[:4])
+
+    def evaluate_selected_rows(self, unit_point, row_indices, row_mask):
+        """Evaluate only host-selected observation rows; inactive rows carry the exact baseline."""
+        return self.evaluate(unit_point, (row_indices, row_mask))
+
+
+def _evaluate_view(view, orbit_point, selected):
+    return view.evaluate(orbit_point) if selected is None else view.evaluate_selected_rows(orbit_point, *selected)
+
+
+class _PlanetRows:
+    """Observation rows of a planet kernel, their exposure averages and contact windows."""
+
+    # Two conjunctions matter: the transit, and the planet's own light behind its star.
+    window_is_eb = True
+
+    def _place_rows(self, reference, device):
+        self.time, self.weights, self.flux, self.sigma, self.u_coeffs = _photometry_on_device(reference, device)
+        self.observation_time = np.asarray(reference.time, dtype=np.float64)
+        self.exptime_days = reference.exptime_days
+        self.nsamples = int(reference.nsamples)
+        weights_host = np.asarray(self.weights, dtype=np.float64)
+        if weights_host.ndim == 1:
+            row_weights = np.full(self.observation_time.size,
+                                  float(np.sum(weights_host, dtype=np.float64)),
+                                  dtype=np.float64)
+        else:
+            row_weights = np.sum(weights_host, axis=-1, dtype=np.float64)
+        self.row_weights = models.jax.device_put(
+            models.jnp.asarray(row_weights, dtype=models.jnp.float64), device)
+        self._window_meta = None
+        self._window_meta_ready = False
+
+    def window_metadata(self):
+        """Observation rows and per-row quadrature offsets for host-side culling."""
+        if not hasattr(self, "_window_meta_ready"):
+            return None
+        if not self._window_meta_ready:
+            from trex.accelerators import _kepler_culling as culling
+
+            self._window_meta = culling._observation_window_set(
+                self.observation_time, np.asarray(self.time, dtype=np.float64),
+                np.asarray(self.weights, dtype=np.float64), self.nsamples,
+                self.exptime_days, self.period_days)
+            if self._window_meta is not None and self.photon_light is None:
+                u1, u2 = (float(value) for value in np.asarray(self.u_coeffs, dtype=np.float64))
+                if not (math.isfinite(u1) and math.isfinite(u2)) or (6.0 - 2.0 * u1 - u2) / 6.0 == 0.0:
+                    self._window_meta = None
+            self._window_meta_ready = True
+        return self._window_meta
+
+    def _exposures(self, flux_at, selected=None):
+        """Exposure averages (flux, valid, hidden light) of the curves ``flux_at`` gives at a set of times.
+
+        ``selected`` holds the rows near contact and their mask; every other row is out of eclipse.
+        """
+        jnp = models.jnp
+        n_nodes = self.weights.shape[-1]
+        if selected is None:
+            flux, valid, hidden = flux_at(self.time)
+            flux, hidden = (jnp.sum(curve.reshape(-1, n_nodes) * self.weights, axis=1) for curve in (flux, hidden))
+            return flux, valid, hidden
+        rows, mask = jnp.asarray(selected[0], dtype=jnp.int32), jnp.asarray(selected[1], dtype=jnp.bool_)
+        n_obs = self.observation_time.size
+        flux, valid, hidden = flux_at(self.time.reshape((n_obs, n_nodes))[rows].reshape(-1))
+        weights = self.weights if self.weights.ndim == 1 else self.weights[rows]
+        place = jnp.where(mask, rows, n_obs)
+
+        def on_every_row(curve, elsewhere):
+            near = jnp.sum(curve.reshape((-1, n_nodes)) * weights, axis=1)
+            every = jnp.concatenate((elsewhere, jnp.zeros((1,), dtype=jnp.float64)))
+            return every.at[place].set(jnp.where(mask, near, 0.0))[:n_obs]
+
+        return on_every_row(flux, self.row_weights), valid, on_every_row(hidden, jnp.zeros_like(self.row_weights))
+
+
+class FixedHostPlanetUnitIntegrand(_PlanetRows):
     """JIT/vmap-safe TP evaluation on one explicitly selected device.
 
     Construct outside JIT from the actual scalar integrand after its caller's
     photometry normalization. The caller owns device leases and batching.
     This object draws no RNG and changes no estimator/reduction policy.
     """
-
-    window_is_eb = False
 
     def __init__(self, reference, *, device):
         if reference.hosted or reference.population is not None:
@@ -318,21 +421,7 @@ class FixedHostPlanetUnitIntegrand:
                     or not math.isfinite(value) or value <= 0.0):
                 raise ValueError(f"{name} must be finite and positive")
         self.device = device
-        self.time, self.weights, self.flux, self.sigma, self.u_coeffs = _photometry_on_device(reference, device)
-        self.observation_time = np.asarray(reference.time, dtype=np.float64)
-        self.exptime_days = reference.exptime_days
-        self.nsamples = int(reference.nsamples)
-        weights_host = np.asarray(self.weights, dtype=np.float64)
-        if weights_host.ndim == 1:
-            row_weights = np.full(self.observation_time.size,
-                                  float(np.sum(weights_host, dtype=np.float64)),
-                                  dtype=np.float64)
-        else:
-            row_weights = np.sum(weights_host, axis=-1, dtype=np.float64)
-        self.row_weights = models.jax.device_put(
-            models.jnp.asarray(row_weights, dtype=models.jnp.float64), device)
-        self._window_meta = None
-        self._window_meta_ready = False
+        self._place_rows(reference, device)
         self.baseline = (None if reference.baseline_likelihood is None
                          else reference.baseline_likelihood.on_device(device))
         self.period_days = float(reference.period_days)
@@ -343,10 +432,11 @@ class FixedHostPlanetUnitIntegrand:
         self.companion_fluxratio = 0.0
         self.companion_is_host = False
         self.photon_light = None
+        self.host_teff = reference.host_teff
         if getattr(reference, "stellar_light", None) is not None:
             from trex.stellar_light.native import NativeStellarLight
             self.photon_light = NativeStellarLight(reference.stellar_light, device)
-            self.host_mass, self.host_teff = reference.host_mass, reference.host_teff
+            self.host_mass = reference.host_mass
             self.host_metallicity, self.host_av_mag = reference.target_feh, reference.stellar_light.target_av_mag
 
     def _radius(self, quantile):
@@ -392,19 +482,26 @@ class FixedHostPlanetUnitIntegrand:
             models.jnp.logical_or(self.companion_fluxratio > 0.0, self.companion_is_host),
             diluted, lambda model: model, value)
 
-    def _flux_model(self, radius_ratio, ecc, argp, inc):
+    def _light_dip(self, hidden, radius_ratio, ecc, argp):
+        """Light lost while a planet as bright as it can be is behind its star; None without a host temperature."""
+        if self.host_teff is None:
+            return None
+        jnp = models.jnp
+        host = self.companion_fluxratio if self.companion_is_host else 1.0 - self.companion_fluxratio
+        return host * hidden * maximum_planet_light(radius_ratio, self.a_rs, ecc, argp, jnp.asarray(self.host_teff), jnp)
+
+    def _flux_model(self, radius_ratio, ecc, argp, inc, selected=None):
         """Full eccentric orbit and selected disc, no host callbacks/cutoff."""
         jnp = models.jnp
         coefficients, profile, profile_valid = self._disc_parameters()
-        instantaneous, valid = _quadratic_disc_flux(
-            self.time, self.period_days, radius_ratio, self.a_rs, ecc, argp, inc, coefficients,
-            angular_profile=profile,
-        )
-        model = jnp.sum(instantaneous.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
+        model, valid, hidden = self._exposures(lambda time: _quadratic_disc_flux(
+            time, self.period_days, radius_ratio, self.a_rs, ecc, argp, inc, coefficients,
+            angular_profile=profile, with_hidden=True), selected)
         model = self._dilute_model(model)
-        return model, valid & profile_valid & jnp.isfinite(model).all()
+        return (model, valid & profile_valid & jnp.isfinite(model).all(),
+                self._light_dip(hidden, radius_ratio, ecc, argp))
 
-    def evaluate(self, unit_point):
+    def evaluate(self, unit_point, selected=None):
         """Return log density/validity; structural zero is -inf, failure is NaN.
 
         Finite points outside [0,1) have zero prior density. Nonfinite inputs
@@ -426,9 +523,8 @@ class FixedHostPlanetUnitIntegrand:
                          & (self.a_rs * (1.0 - ecc) >= 1.0 + radius_ratio))
 
             def on_support(_unused):
-                model, valid = self._flux_model(radius_ratio, ecc, argp, inc)
-                likelihood = (self.baseline(model) if self.baseline is not None else
-                              -0.5 * jnp.sum((self.flux - model) ** 2 / self.sigma ** 2))
+                model, valid, dip = self._flux_model(radius_ratio, ecc, argp, inc, selected)
+                likelihood = _planet_log_likelihood(self.baseline, self.flux, self.sigma, model, dip)
                 value = likelihood + jnp.log(band_factor)
                 valid = valid & jnp.isfinite(value)
                 return UnitIntegrandEvaluation(jnp.where(valid, value, jnp.nan), valid)
@@ -446,24 +542,6 @@ class FixedHostPlanetUnitIntegrand:
             lambda _unused: jax.lax.cond(jnp.all((point >= 0.0) & (point < 1.0)), on_cube, lambda _unused: zero, None),
             lambda _unused: failure, None,
         )
-
-    def window_metadata(self):
-        """Observation rows and per-row quadrature offsets for host-side culling."""
-        if not hasattr(self, "_window_meta_ready"):
-            return None
-        if not self._window_meta_ready:
-            from trex.accelerators import _kepler_culling as culling
-
-            self._window_meta = culling._observation_window_set(
-                self.observation_time, np.asarray(self.time, dtype=np.float64),
-                np.asarray(self.weights, dtype=np.float64), self.nsamples,
-                self.exptime_days, self.period_days)
-            if self._window_meta is not None and self.photon_light is None:
-                u1, u2 = (float(value) for value in np.asarray(self.u_coeffs, dtype=np.float64))
-                if not (math.isfinite(u1) and math.isfinite(u2)) or (6.0 - 2.0 * u1 - u2) / 6.0 == 0.0:
-                    self._window_meta = None
-            self._window_meta_ready = True
-        return self._window_meta
 
     def window_bounds(self, unit_point):
         """Device orbital geometry for the conservative contact windows."""
@@ -477,57 +555,4 @@ class FixedHostPlanetUnitIntegrand:
 
     def evaluate_selected_rows(self, unit_point, row_indices, row_mask):
         """Evaluate only host-selected observation rows; inactive rows carry the exact baseline."""
-        jax, jnp = models.jax, models.jnp
-        point = jnp.asarray(unit_point, dtype=jnp.float64)
-        if point.shape != (4,):
-            raise ValueError("the fixed-host TP unit point must have shape (4,)")
-        row_indices = jnp.asarray(row_indices, dtype=jnp.int32)
-        row_mask = jnp.asarray(row_mask, dtype=jnp.bool_)
-
-        def on_cube(_unused):
-            parameters = self.prior_transform(point)
-            radius, ecc, argp, inc = parameters
-            radius_ratio = radius * Rearth / (self.host_radius * Rsun)
-            band_factor = 1.0 - self._band_low(radius_ratio, ecc, argp)
-            impact = jnp.abs(self.a_rs * jnp.cos(jnp.radians(inc)))
-            supported = ((band_factor > 0.0) & (impact <= self.a_rs * transit_cosine_limit(radius_ratio, ecc, argp, self.a_rs, jnp))
-                         & (self.a_rs * (1.0 - ecc) >= 1.0 + radius_ratio))
-
-            def on_support(_unused):
-                coefficients, profile, profile_valid = self._disc_parameters()
-                n_obs = self.observation_time.size
-                n_nodes = self.weights.shape[-1]
-                selected_time = self.time.reshape((n_obs, n_nodes))[row_indices].reshape(-1)
-                instantaneous, valid = _quadratic_disc_flux(
-                    selected_time, self.period_days, radius_ratio, self.a_rs, ecc, argp, inc,
-                    coefficients, angular_profile=profile,
-                )
-                selected_weights = self.weights if self.weights.ndim == 1 else self.weights[row_indices]
-                active_model = jnp.sum(
-                    instantaneous.reshape((-1, n_nodes)) * selected_weights, axis=1)
-                scatter_index = jnp.where(row_mask, row_indices, n_obs)
-                model = jnp.concatenate(
-                    (self.row_weights, jnp.zeros((1,), dtype=jnp.float64)))
-                model = model.at[scatter_index].set(
-                    jnp.where(row_mask, active_model, 0.0))[:n_obs]
-                model = self._dilute_model(model)
-                valid = valid & profile_valid & jnp.isfinite(model).all()
-                likelihood = (self.baseline(model) if self.baseline is not None else
-                              -0.5 * jnp.sum((self.flux - model) ** 2 / self.sigma ** 2))
-                value = likelihood + jnp.log(band_factor)
-                valid = valid & jnp.isfinite(value)
-                return UnitIntegrandEvaluation(jnp.where(valid, value, jnp.nan), valid)
-
-            return jax.lax.cond(
-                jnp.isfinite(parameters).all(),
-                lambda _unused: jax.lax.cond(supported, on_support, lambda _unused: zero, None),
-                lambda _unused: failure, None,
-            )
-
-        zero = UnitIntegrandEvaluation(jnp.asarray(-jnp.inf, dtype=jnp.float64), jnp.asarray(True))
-        failure = UnitIntegrandEvaluation(jnp.asarray(jnp.nan, dtype=jnp.float64), jnp.asarray(False))
-        return jax.lax.cond(
-            jnp.isfinite(point).all(),
-            lambda _unused: jax.lax.cond(jnp.all((point >= 0.0) & (point < 1.0)), on_cube, lambda _unused: zero, None),
-            lambda _unused: failure, None,
-        )
+        return self.evaluate(unit_point, (row_indices, row_mask))

@@ -27,6 +27,7 @@ from trex.accelerators._limb_dark_quadrature import (
 from trex.runtime._jax_runtime import jax, jnp, core_limb_dark
 from trex.accelerators._kepler_culling import _mean_anomaly, contact_windows, in_contact_window
 from trex.foundation.constants import Rearth, Rsun
+from trex.models.planet_light import hidden_planet_fraction
 from jaxoplanet.core.kepler import kepler as _device_kepler
 
 
@@ -265,8 +266,12 @@ def _jax_transit(
     nsamples: int = 20,
     t0_days: float = 0.0,
     compute_dtype=None,
+    with_hidden: bool = False,
 ) -> jnp.ndarray:
-    """Evaluate quadratic Mandel-Agol flux with numerical Keplerian supersampling."""
+    """Evaluate quadratic Mandel-Agol flux with numerical Keplerian supersampling.
+
+    ``with_hidden`` also returns the share of the planet's disc that is behind the star.
+    """
     dtype = jnp.float64 if compute_dtype is None else compute_dtype
     single_precision = compute_dtype is not None and dtype != jnp.float64
     geometry_dtype = jnp.float64 if single_precision else dtype
@@ -281,7 +286,7 @@ def _jax_transit(
         jnp.asarray(ecc, dtype=geometry_dtype),
         jnp.asarray(argp_deg, dtype=geometry_dtype),
         jnp.asarray(t0_days, dtype=geometry_dtype),
-        radius, secondary=False, single_precision=single_precision,
+        radius, secondary=with_hidden, single_precision=single_precision,
     )
     if single_precision:
         delta = quadratic_limb_dark_curve(
@@ -291,9 +296,12 @@ def _jax_transit(
     else:
         delta = core_limb_dark(
             jnp.array([u1, u2], dtype=jnp.float64), jnp.where(front, d, jnp.inf), radius)
-    return 1.0 + _exposure_mean(
+    flux = 1.0 + _exposure_mean(
         jnp.where(valid, delta, jnp.asarray(jnp.nan, dtype=jnp.float64
                                             if single_precision else dtype)), nsamples)
+    if not with_hidden:
+        return flux
+    return flux, _exposure_mean(hidden_planet_fraction(d, radius, front, jnp), nsamples)
 
 
 def _jax_secondary_eclipse_phase(ecc: jnp.ndarray, argp_deg: jnp.ndarray) -> jnp.ndarray:
@@ -320,8 +328,13 @@ def _simulate_tp_jax(
     companion_is_host: bool = False,
     nsamples: int = 20,
     compute_dtype=None,
+    planet_light=None,
 ) -> jnp.ndarray:
-    """Simulate a transiting planet light curve using JAX with third-light dilution."""
+    """Simulate a transiting planet light curve using JAX with third-light dilution.
+
+    With ``planet_light``, a fraction of the host's light, the light lost while a planet that bright is
+    behind its star is returned as well.
+    """
     dtype = jnp.float64 if compute_dtype is None else compute_dtype
     single_precision = compute_dtype is not None and dtype != jnp.float64
     geometry_dtype = jnp.float64 if single_precision else dtype
@@ -345,9 +358,12 @@ def _simulate_tp_jax(
     flux = _jax_transit(
         cast_geometry(time), period, rp_rs, a_rs, inc, u1_value, u2_value,
         exposure, ecc_value, argp, nsamples, t0_days=cast_geometry(0.0),
-        compute_dtype=compute_dtype)
+        compute_dtype=compute_dtype, with_hidden=planet_light is not None)
+    if planet_light is not None:
+        flux, hidden = flux
     host = jnp.where(companion_is_host, companion, 1.0 - companion)
-    return jnp.where(jnp.logical_or(companion > 0.0, companion_is_host), host * flux + (1.0 - host), flux)
+    model = jnp.where(jnp.logical_or(companion > 0.0, companion_is_host), host * flux + (1.0 - host), flux)
+    return model if planet_light is None else (model, host * planet_light * hidden)
 
 
 def _simulate_eb_jax(

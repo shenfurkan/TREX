@@ -69,9 +69,14 @@ def __getattr__(name: str):
 
 if HAS_JAX_TREX:
     from trex.accelerators import _jax_orbits
+    from trex.models.planet_light import light_log_factor
 
     jax, jnp, core_limb_dark = _jax_runtime.jax, _jax_runtime.jnp, _jax_runtime.core_limb_dark
     _MODEL_COMPUTE_DTYPE = jnp.float32 if MONTE_CARLO_PRECISION == "float32" else None
+
+    def _light_factor(diff, dip, inv_sigma_sq):
+        # Residual against a planet of light x dip: diff + x dip, so ln L is a parabola in x.
+        return light_log_factor(-jnp.sum(diff * dip * inv_sigma_sq), jnp.sum(jnp.square(dip) * inv_sigma_sq), jnp)
 
     @partial(jax.jit, static_argnames=("companion_is_host", "nsamples"))
     def _batch_lnL_TP_jit(
@@ -92,28 +97,31 @@ if HAS_JAX_TREX:
         companion_is_host: bool,
         nsamples: int,
         bin_weights: "jnp.ndarray | None" = None,
+        light_arr: "jnp.ndarray | None" = None,
     ) -> jnp.ndarray:
-        def single_eval(r_p, inc_val, a_val, r_host, u1_val, u2_val, ecc_val, w_val, cfr_val):
+        def single_eval(r_p, inc_val, a_val, r_host, u1_val, u2_val, ecc_val, w_val, cfr_val, light):
             model = _jax_orbits._simulate_tp_jax(
                 time, r_p, p_orb, inc_val, a_val, r_host, u1_val, u2_val,
                 exptime_days, ecc=ecc_val, argp_deg=w_val,
                 companion_fluxratio=cfr_val,
                 companion_is_host=companion_is_host,
-                nsamples=nsamples, compute_dtype=_MODEL_COMPUTE_DTYPE,
+                nsamples=nsamples, compute_dtype=_MODEL_COMPUTE_DTYPE, planet_light=light,
             )
+            model, dip = (model, None) if light is None else model
             if bin_weights is not None:
                 # ``time`` arrived expanded to one row of quadrature nodes per
                 # phase bin; the instantaneous model there is weighted by the
                 # same trapezoid-kernel nodes and weights the batman reference
                 # path uses, so the two paths convolve the two boxes identically.
-                model = jnp.sum(
-                    model.reshape(-1, bin_weights.shape[-1]) * bin_weights, axis=1
-                )
+                model, dip = (None if curve is None else jnp.sum(
+                    curve.reshape(-1, bin_weights.shape[-1]) * bin_weights, axis=1
+                ) for curve in (model, dip))
             diff = flux_obs - model
-            return -0.5 * jnp.sum(jnp.square(diff) * inv_sigma_sq)
+            value = -0.5 * jnp.sum(jnp.square(diff) * inv_sigma_sq)
+            return value if dip is None else value + _light_factor(diff, dip, inv_sigma_sq)
 
         return jax.vmap(single_eval)(
-            rp_arr, inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr
+            rp_arr, inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr, light_arr
         )
 
 
@@ -197,31 +205,34 @@ if HAS_JAX_TREX:
     def _batch_lnL_windowed_TP_jit(
         time, flux_obs, inv_sigma_sq, p_orb, exptime_days, companion_is_host, nsamples,
         bin_weights, baseline_moments, row_weights, rp_arr, inc_arr, a_cm_arr, R_host_arr,
-        u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr, row_indices, row_mask,
+        u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr, row_indices, row_mask, light_arr=None,
     ):
         times, weights_all, flux_sel, inv_sel, row_weight_sel = _window_draw_inputs(
             time, flux_obs, inv_sigma_sq, bin_weights, row_indices, row_weights)
 
         def single_eval(r_p, inc_val, a_val, r_host, u1_val, u2_val, ecc_val, w_val, cfr_val,
-                        t_draw, f_draw, i_draw, mask_draw, w_draw, a_draw):
+                        t_draw, f_draw, i_draw, mask_draw, w_draw, a_draw, light):
             model = _jax_orbits._simulate_tp_jax(
                 t_draw, r_p, p_orb, inc_val, a_val, r_host, u1_val, u2_val,
                 exptime_days, ecc=ecc_val, argp_deg=w_val, companion_fluxratio=cfr_val,
                 companion_is_host=companion_is_host, nsamples=nsamples,
-                compute_dtype=_MODEL_COMPUTE_DTYPE)
+                compute_dtype=_MODEL_COMPUTE_DTYPE, planet_light=light)
+            model, dip = (model, None) if light is None else model
             if bin_weights is not None:
-                model = jnp.sum(model * w_draw, axis=-1)
+                model, dip = (None if curve is None else jnp.sum(curve * w_draw, axis=-1) for curve in (model, dip))
             chi2_in = jnp.sum(jnp.where(mask_draw, i_draw * jnp.square(f_draw - model), 0.0))
+            factor = (0.0 if light is None else
+                      _light_factor(f_draw - model, jnp.where(mask_draw, dip, 0.0), i_draw))
             host = jnp.where(companion_is_host, cfr_val, 1.0 - cfr_val)
             baseline = jnp.where(cfr_val > 0.0, host * 1.0 + (1.0 - host), 1.0)
             chi2_base = jnp.sum(jnp.where(
                 mask_draw, i_draw * jnp.square(f_draw - baseline * a_draw), 0.0))
-            return chi2_in, chi2_base, baseline
+            return chi2_in, chi2_base, baseline, factor
 
-        chi2_in, chi2_base, baseline = jax.vmap(single_eval)(
+        chi2_in, chi2_base, baseline, factor = jax.vmap(single_eval)(
             rp_arr, inc_arr, a_cm_arr, R_host_arr, u1_arr, u2_arr, ecc_arr, w_arr, cfr_arr,
-            times, flux_sel, inv_sel, row_mask, weights_all, row_weight_sel)
-        return _out_of_window_chi2(chi2_in, chi2_base, baseline, baseline_moments)
+            times, flux_sel, inv_sel, row_mask, weights_all, row_weight_sel, light_arr)
+        return _out_of_window_chi2(chi2_in, chi2_base, baseline, baseline_moments) + factor
     @partial(jax.jit, static_argnames=("nsamples", "secondary_to_host", "fold_shift_days"))
     def _batch_lnL_windowed_EB_jit(
         time, flux_obs, inv_sigma_sq, p_orb, exptime_days, companion_is_host, nsamples,
@@ -377,11 +388,15 @@ def batch_lnL_TP(
     nsamples: int = 20,
     bin_integration_days: float = 0.0,
     *,
+    planet_light: np.ndarray | None = None,
     chunk_size_divisor: int = 1,
     _chunk_plan: Optional[dict] = None,
     _prepare_only: bool = False,
 ) -> np.ndarray | _jax_dispatch._PreparedBatch:
     """Evaluate log-likelihoods for an array of transiting planet draws concurrently.
+
+    ``planet_light`` is the most light each planet can give as a fraction of its host's; its eclipse is
+    integrated over every depth up to that (``trex.models.planet_light``). ``None`` keeps the planet dark.
 
     ``a_cm_arr``, ``R_host``, ``u1``, ``u2``, and ``companion_fluxratio`` each
     accept either a scalar shared by every draw or a per-draw array: the
@@ -408,6 +423,7 @@ def batch_lnL_TP(
         R_host_arr=_per_draw(R_host, n_items, "R_host"), u1_arr=_per_draw(u1, n_items, "u1"),
         u2_arr=_per_draw(u2, n_items, "u2"), ecc_arr=ecc_arr, w_arr=w_arr,
         cfr_arr=_per_draw(companion_fluxratio, n_items, "companion_fluxratio"),
+        **({} if planet_light is None else {"light_arr": _per_draw(planet_light, n_items, "planet_light")}),
     )
     return _evaluate_batch(_batch_lnL_TP_jit, shared, draws, n_items, eval_times, exposure_samples,
                            chunk_size_divisor, _chunk_plan, _prepare_only,

@@ -41,6 +41,7 @@ from trex.foundation.constants import G, Msun, Rsun
 from trex.foundation.environment import read_environment
 from trex.models.flux_calibration import validate_flux_uncertainty
 from trex.populations.spatial_prior import neighbor_log_priors
+from trex.evidence.velocity_scatter import VelocityScatter
 from trex.stellar_light.host_limb_darkening import TARGET_HOST_LDC_ROLE, LimbDarkeningNode, load_triceratops_tess_grid
 from trex.acquisition.target_scene import TargetScene
 from trex.acquisition.gaia_constraints import require_neutral_release_constraints
@@ -187,7 +188,8 @@ def _input_identity(scene, evidence_inputs, *settings):
 
     The scene's `background_sha256` binds the population file. Its parsed radii and
     temperatures differ in the last bits between NumPy SIMD builds, and its path is a
-    host detail, so neither enters the digest. Identical kits and inputs remain
+    host detail, so neither enters the digest. The velocity evidence is a function of the
+    scene's own Gaia fields, which do. Identical kits and inputs remain
     comparable across hosts; a source change requires fresh Monte Carlo.
     """
     from trex.evidence.nested_checkpoint import checkpoint_identity
@@ -199,7 +201,8 @@ def _input_identity(scene, evidence_inputs, *settings):
             key: value for key, value in bound_scene.contrast_provenance.items() if key not in {"source", "limitation"}
         }
     return checkpoint_identity((
-        bound_scene, {key: value for key, value in evidence_inputs.items() if key != "background_population"}, *settings,
+        bound_scene, {key: value for key, value in evidence_inputs.items()
+                      if key not in {"background_population", "velocity_scatter"}}, *settings,
     ))
 
 
@@ -479,6 +482,26 @@ def _pixel_evidence(result, nearby_stars) -> dict:
             "nfpp_without_pixels": float(without[N_TARGET_SCENARIOS:].sum())}
 
 
+def _velocity_evidence(result, velocity_scatter, reason) -> dict:
+    """How much of the FPP rests on Gaia's velocities: the same probabilities without their weight."""
+    if velocity_scatter is None:
+        return {"status": "unavailable", "reason": reason}
+    weights = {index: entry["velocity_log_weight"] for index, entry in enumerate(result.scenario_fits)
+               if "velocity_log_weight" in entry}
+    record = {**velocity_scatter.record(),
+              "log_weights": {_SCENARIO_NAMES[index]: float(weight) for index, weight in weights.items()}}
+    if result.probs is None or result.fpp is None or not math.isfinite(result.fpp):
+        return record
+    with np.errstate(divide="ignore"):
+        logs = np.log(np.asarray(result.probs, dtype=float))
+    for index, weight in weights.items():
+        logs[index] -= weight
+    without = np.exp(logs - np.max(logs))
+    without /= without.sum()
+    return {**record,
+            "fpp_without_velocities": float(np.delete(without, [SCENARIO_TP, SCENARIO_PTP, SCENARIO_DTP]).sum())}
+
+
 def _excluded_scene_scenario_records(scene, nearby_stars) -> list:
     """Declare the scenario slots of scene neighbours kept only for their flux share.
 
@@ -712,6 +735,7 @@ def run_trex_vetting(
             scene.target_aperture_flux_fractions, folded.pop("sector_weights"))
     if baseline is not None or native_shared_epoch:
         folded["odd_even_apart"] = True
+    velocity_scatter, velocity_reason = VelocityScatter.from_gaia(scene.target_velocity)
     evidence_inputs = dict(
         time=time,
         flux=flux,
@@ -741,6 +765,7 @@ def run_trex_vetting(
         **({"joint_observations": joint_observations} if joint_observations is not None else {}),
         **({"target_distribution": scene.target_distribution} if scene.target_distribution is not None else {}),
         **({"folded": folded} if folded else {}),
+        **({"velocity_scatter": velocity_scatter} if velocity_scatter is not None else {}),
     )
     # The model precision is fixed per process and changes every likelihood, so a
     # checkpoint from the other precision is never resumed.
@@ -1044,11 +1069,15 @@ def run_trex_vetting(
         if importance is not None:
             importance_seconds = importance.get("wall_seconds")
 
+        refinement_inputs = {key: value for key, value in evidence_inputs.items() if key != "velocity_scatter"}
+        refinement_inputs["velocity_log_weights"] = {
+            index: fit["velocity_log_weight"] for index, fit in scenario_fits.items() if "velocity_log_weight" in fit}
+
         def run_stage():
             return _run_mc_importance(
                 lnZ=lnZ, ess=scenario_ess, state=importance_state, n_draws=n_draws,
                 input_identity=input_identity, n_jobs=n_jobs, checkpoint_directory=importance_directory,
-                wall_time_seconds=wall_seconds, deadline_monotonic=deadline, **evidence_inputs,
+                wall_time_seconds=wall_seconds, deadline_monotonic=deadline, **refinement_inputs,
             )
 
         if escalation_state_out is not None:
@@ -1116,7 +1145,7 @@ def run_trex_vetting(
                     unresolved_refinements={
                         attempt["index"]: attempt["log_evidence"] for attempt in importance["attempts"].values()
                         if attempt["status"] == "unresolved" and attempt.get("log_evidence") is not None},
-                    **evidence_inputs,
+                    **refinement_inputs,
                 )
             except NestedCheckpointPaused as exc:
                 elapsed = _time.monotonic() - escalation_started
@@ -1247,6 +1276,7 @@ def run_trex_vetting(
     def _finished(value: TrexResult) -> TrexResult:
         value.prior_robustness = prior_robustness(value)
         value.pixel_evidence = _pixel_evidence(value, nearby_stars)
+        value.velocity_evidence = _velocity_evidence(value, velocity_scatter, velocity_reason)
         return value
 
     if deferred_escalation:
@@ -1397,7 +1427,7 @@ def scenario_monte_carlo_evidence(result: TrexResult) -> list[dict[str, Any]]:
         if not isinstance(name, str) or not name:
             continue
         evidence = entry.get("mc_ln_evidence")
-        prior = entry.get("neighbor_log_prior")
+        prior = entry.get("neighbor_log_prior", entry.get("velocity_log_weight"))
         if (
             isinstance(evidence, (int, float))
             and not isinstance(evidence, bool)

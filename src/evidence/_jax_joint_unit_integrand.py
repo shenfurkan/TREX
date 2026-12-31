@@ -311,6 +311,7 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
             _stellar_splines_on_device,
         )
         from trex.populations.mass_ratio_priors import broken_power_law_coefficients
+        from trex.stellar.mass_ratio_floor import eclipsing_mass_ratio_floors
 
         joint = getattr(reference, "joint_observations", None)
         if joint is None:
@@ -329,7 +330,7 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
         self.companion_is_host = False
         self.eccentricity_limit, self.eccentricity_exponent = (
             priors.binary_eccentricity_transform_parameters(self.period_days))
-        self.q_floor = priors._stellar_mass_ratio_floor(self.host_mass)
+        self.q_floor = float(eclipsing_mass_ratio_floors(np.array([self.host_mass]))[0])
         if self.q_floor >= 1.0:
             raise ValueError("Moe mass-ratio prior has no support for this host")
         self.q_twin = priors.MOE2017_Q_TWIN_THRESHOLD
@@ -337,7 +338,7 @@ class JointEclipsingPairUnitIntegrand(_FixedHostEclipsingPair):
         self.s = priors.MOE2017_Q_SLOPE_HIGH + 1.0
         coefficients = broken_power_law_coefficients(
             np.array([self.q_floor]), np.array([priors.MOE2017_Q_SLOPE_HIGH]),
-            np.array([priors.MOE2017_TWIN_FRACTION]))
+            np.array([priors.MOE2017_TWIN_FRACTION]), eclipsing=True)
         (self.steep_lower, _twin_lower, self.a1, self.a2,
          self.i1, self.i2, self.i3) = (float(value[0]) for value in coefficients)
         self.splines = _stellar_splines_on_device(device)

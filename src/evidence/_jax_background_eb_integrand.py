@@ -19,15 +19,16 @@ import numpy as np
 from trex.accelerators import _jax_models as models
 from trex.populations import priors
 from trex.populations.mass_ratio_priors import broken_power_law_coefficients
+from trex.stellar.mass_ratio_floor import eclipsing_mass_ratio_floors
 from trex.evidence._jax_background_unit_integrand import BackgroundPlanetUnitIntegrand
 from trex.evidence._jax_eb_unit_integrand import FixedHostEclipsingPairUnitIntegrand
-from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation
+from trex.evidence._jax_unit_integrand import DrawnHostWindows, UnitIntegrandEvaluation, _evaluate_view
 from trex.stellar.stellar_relations import stellar_relations
 from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
 from trex.stellar_light.host_limb_darkening import load_triceratops_tess_grid
 
 
-class BackgroundEclipsingPairUnitIntegrand:
+class BackgroundEclipsingPairUnitIntegrand(DrawnHostWindows):
     """Six-dimensional DEB/BEB callback with dynamic per-row binary hosts."""
 
     def __init__(self, reference, *, device):
@@ -43,11 +44,11 @@ class BackgroundEclipsingPairUnitIntegrand:
         self.host_masses = np.asarray(reference.population.mass_solar) if self.hosted else np.full(
             reference.population.mass_solar.size, reference.host_mass)
         q_masses = np.maximum(self.host_masses, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-        q_floor = priors._stellar_mass_ratio_floors(q_masses)
+        q_floor = eclipsing_mass_ratio_floors(q_masses)
         # The CPU inverse CDF's own coefficients, so device and CPU q agree.
         lower, _twin_lower, a1, a2, i1, i2, i3 = broken_power_law_coefficients(
             q_floor, np.full(q_floor.shape, priors.MOE2017_Q_SLOPE_HIGH),
-            np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION))
+            np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION), eclipsing=True)
         temperatures = (np.asarray(reference.population.teff_k) if self.hosted
                         else np.full(q_floor.size, reference.host_teff))
         self.row_values = tuple(models.jax.device_put(value, device) for value in (
@@ -111,7 +112,7 @@ class BackgroundEclipsingPairUnitIntegrand:
         view, _domain, _clamped = self._view(point)
         return jnp.concatenate((view.prior_transform(point[:4]), point[4:]))
 
-    def evaluate(self, unit_point):
+    def evaluate(self, unit_point, selected=None):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(unit_point, dtype=jnp.float64)
         if point.shape != (6,):
@@ -135,7 +136,7 @@ class BackgroundEclipsingPairUnitIntegrand:
                 supported = supported & ~(jnp.isfinite(limit) & (contrast < limit))
 
             def retained(_unused):
-                result = view.evaluate(point[:4])
+                result = _evaluate_view(view, point[:4], selected)
                 return result._replace(grid_boundary_clamped=result.grid_boundary_clamped | clamped)
 
             return jax.lax.cond(supported, retained, lambda _unused: zero, None)

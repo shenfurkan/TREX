@@ -78,7 +78,8 @@ from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_li
 from trex.populations import priors
 from trex.populations import radius_prior
 from trex.populations.companion_orbits import companion_hierarchical_stability_supported
-from trex.populations.mass_ratio_priors import broken_power_law_coefficients
+from trex.populations.mass_ratio_priors import broken_power_law_coefficients, small_q_area
+from trex.stellar.mass_ratio_floor import eclipsing_mass_ratio_floors
 from trex.stellar import stellar_relations as stellar
 from trex.stellar_light.native import NativeStellarLight
 
@@ -109,7 +110,7 @@ def _mass_ratio_inverse(quantile, floor, steep_lower, a1, a2, i1, i2, i3):
     p1, s, q_twin = (priors.MOE2017_Q_SLOPE_LOW, priors.MOE2017_Q_SLOPE_HIGH + 1.0,
                      priors.MOE2017_Q_TWIN_THRESHOLD)
     target = quantile * (i1 + i2 + i3)
-    first = (target * (p1 + 1.0) + floor ** (p1 + 1.0)) ** (1.0 / (p1 + 1.0))
+    first = (small_q_area(target, floor, jnp) * (p1 + 1.0) + floor ** (p1 + 1.0)) ** (1.0 / (p1 + 1.0))
     second = jnp.exp(jnp.log(steep_lower) + jnp.log1p(
         (target - i1) / a1 * s / steep_lower ** s) / s)
     twin_lower = jnp.maximum(q_twin, floor)
@@ -246,6 +247,10 @@ class JointBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
     hosted atmosphere uses that draw's A_V in every band.
     """
 
+    def window_metadata(self):
+        """None: a joint likelihood reads every row of every band."""
+        return None
+
     def __init__(self, reference, *, device, planet):
         joint = getattr(reference, "joint_observations", None)
         if joint is None:
@@ -290,12 +295,12 @@ class JointBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
             self.fixed_axis = semi_major_axis_cgs(
                 self.period_days, self.reference_host_mass * Msun) / (
                 self.reference_host_radius * Rsun)
-            floor = priors._stellar_mass_ratio_floor(self.reference_host_mass)
+            floor = float(eclipsing_mass_ratio_floors(np.array([self.reference_host_mass]))[0])
             if floor >= 1.0:
                 raise ValueError("Moe mass-ratio prior has no support for this host")
             coefficients = broken_power_law_coefficients(
                 np.array([floor]), np.array([priors.MOE2017_Q_SLOPE_HIGH]),
-                np.array([priors.MOE2017_TWIN_FRACTION]))
+                np.array([priors.MOE2017_TWIN_FRACTION]), eclipsing=True)
             (steep_lower, _twin_lower, a1, a2, i1, i2, i3) = (
                 float(value[0]) for value in coefficients)
             self.fixed_q_coefficients = (floor, steep_lower, a1, a2, i1, i2, i3)
@@ -349,7 +354,7 @@ class JointBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
                 # The trailing exponent (SLOPE_HIGH + 1) is the one _mass_ratio_inverse fixes itself.
                 coefficients = _ratio_coefficients(
                     jnp.maximum(host_mass, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR),
-                    priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION)[:7]
+                    priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION, eclipsing=True)[:7]
                 support = support & (host_mass >= priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
             else:
                 coefficients = self.fixed_q_coefficients

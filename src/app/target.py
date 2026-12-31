@@ -843,6 +843,8 @@ class target:
                     "status": "unavailable", "reason": "not-computed"},
                 pixel_evidence=getattr(result, "pixel_evidence", None) or {
                     "status": "unavailable", "reason": "not-computed"},
+                velocity_evidence=getattr(result, "velocity_evidence", None) or {
+                    "status": "unavailable", "reason": "not-computed"},
                 scenario_monte_carlo_evidence=scenario_monte_carlo_evidence(result),
                 scenario_evidence_refinement=scenario_evidence_refinement(result),
                 period_log_priors=dict(getattr(result, "period_log_priors", None) or {}),

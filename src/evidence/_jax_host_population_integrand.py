@@ -25,7 +25,7 @@ from trex.populations.companion_orbits import (
     companion_hierarchical_stability_supported,
 )
 from trex.populations.mass_ratio_priors import broken_power_law_coefficients
-from trex.stellar.mass_ratio_floor import _stellar_mass_ratio_floors
+from trex.stellar.mass_ratio_floor import _stellar_mass_ratio_floors, eclipsing_mass_ratio_floors
 from trex.foundation import physical_constants as physical
 from trex.foundation.constants import Msun, Rearth, Rsun
 from trex.foundation.physical_constants import FULL_TURN_DEGREES, MILLIARCSECONDS_PER_ARCSECOND
@@ -42,10 +42,13 @@ from trex.evidence._jax_background_eb_integrand import BackgroundEclipsingPairUn
 from trex.evidence._jax_eb_unit_integrand import _stellar_geometry_from_splines
 from trex.evidence._jax_unit_integrand import (
     UnitIntegrandEvaluation,
+    _evaluate_view,
     _inverse_planet_eccentricity,
+    _planet_log_likelihood,
     _planet_radius_quantile,
     _quadratic_disc_flux,
 )
+from trex.models.planet_light import maximum_planet_light
 
 
 def _node_index(point, cdf):
@@ -126,10 +129,10 @@ class CharacterizedBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
                 masses > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, device)
         else:
             q_masses = np.maximum(masses, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-            q_floor = _stellar_mass_ratio_floors(q_masses)
+            q_floor = eclipsing_mass_ratio_floors(q_masses)
             lower, _twin_lower, a1, a2, i1, i2, i3 = broken_power_law_coefficients(
                 q_floor, np.full(q_floor.shape, priors.MOE2017_Q_SLOPE_HIGH),
-                np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION))
+                np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION), eclipsing=True)
             self.node_q_rows = tuple(models.jax.device_put(value, device) for value in (
                 q_floor, lower, a1, a2, i1, i2, i3))
         self.n_dimensions = 4 + 3 + 1
@@ -309,7 +312,7 @@ class CharacterizedBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
             else:
                 q_mass = jnp.maximum(mass, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
                 coefficients = _ratio_coefficients(
-                    q_mass, priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION)
+                    q_mass, priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION, eclipsing=True)
                 view.q_floor, view.steep_lower, view.a1, view.a2, view.i1, view.i2, view.i3, view.s = coefficients
                 support = support & (mass >= priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
         view.companion_fluxratio, view.companion_is_host = fraction, self.hosted
@@ -336,7 +339,7 @@ class CharacterizedBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
             )
         return view, support, clamped
 
-    def evaluate(self, unit_point):
+    def evaluate(self, unit_point, selected=None):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(unit_point, dtype=jnp.float64)
         if point.shape != (self.n_dimensions,):
@@ -349,7 +352,7 @@ class CharacterizedBoundPopulationUnitIntegrand(BoundPopulationUnitIntegrand):
             node = _node_index(point, self.grid_cdf)
 
             def retained(_unused):
-                result = view.evaluate(point[:4])
+                result = _evaluate_view(view, point[:4], selected)
                 shifted = result.log_integrand + self.node_log_occurrence[node]
                 return result._replace(
                     log_integrand=shifted,
@@ -389,9 +392,9 @@ class CharacterizedBackgroundPlanetUnitIntegrand(BackgroundPlanetUnitIntegrand):
             masses > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, device)
         self.n_dimensions = 6 + 1
 
-    def _host(self, point):
+    def _axis_and_radius(self, point):
         node = _node_index(point, self.grid_cdf)
-        return self.node_mass[node], self.node_radius[node]
+        return self.node_axis[node], self.node_radius[node]
 
     def prior_transform(self, unit_point):
         jnp = models.jnp
@@ -412,7 +415,7 @@ class CharacterizedBackgroundPlanetUnitIntegrand(BackgroundPlanetUnitIntegrand):
         inc = jnp.degrees(jnp.arccos(1.0 - quantile / norm))
         return jnp.concatenate((jnp.stack((radius, ecc, argp, inc)), point[4:]))
 
-    def evaluate(self, unit_point):
+    def evaluate(self, unit_point, selected=None):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(unit_point, dtype=jnp.float64)
         if point.shape != (7,):
@@ -440,13 +443,12 @@ class CharacterizedBackgroundPlanetUnitIntegrand(BackgroundPlanetUnitIntegrand):
 
             def on_support(_unused):
                 coefficients = jnp.stack((self.node_u1[node], self.node_u2[node]))
-                instantaneous, valid = _quadratic_disc_flux(
-                    self.time, self.period_days, k, axis, ecc, argp, inc, coefficients)
-                model = jnp.sum(instantaneous.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
+                model, valid, hidden = self._exposures(lambda time: _quadratic_disc_flux(
+                    time, self.period_days, k, axis, ecc, argp, inc, coefficients, with_hidden=True), selected)
                 companion_flux = fractions[index] / (1.0 - fractions[index])
                 model = (model + companion_flux) / (1.0 + companion_flux)
-                likelihood = (self.baseline(model) if self.baseline is not None else
-                              -0.5 * jnp.sum((self.flux - model) ** 2 / self.sigma ** 2))
+                dip = hidden / (1.0 + companion_flux) * maximum_planet_light(k, axis, ecc, argp, self.node_teff[node], jnp)
+                likelihood = _planet_log_likelihood(self.baseline, self.flux, self.sigma, model, dip)
                 value = likelihood + jnp.log(band)
                 valid = valid & jnp.isfinite(value)
                 return UnitIntegrandEvaluation(jnp.where(valid, value, jnp.nan), valid, clamped[index])
@@ -476,10 +478,10 @@ class CharacterizedBackgroundEclipsingPairUnitIntegrand(BackgroundEclipsingPairU
             self.node_u1, self.node_u2) = _host_arrays(measure, device)
         masses = np.asarray(measure.values["mass_solar"], dtype=np.float64)
         q_masses = np.maximum(masses, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-        q_floor = _stellar_mass_ratio_floors(q_masses)
+        q_floor = eclipsing_mass_ratio_floors(q_masses)
         lower, _twin_lower, a1, a2, i1, i2, i3 = broken_power_law_coefficients(
             q_floor, np.full(q_floor.shape, priors.MOE2017_Q_SLOPE_HIGH),
-            np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION))
+            np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION), eclipsing=True)
         self.node_q = tuple(models.jax.device_put(value, device) for value in (
             q_floor, lower, a1, a2, i1, i2, i3))
         self.n_dimensions = 6 + 1
@@ -507,7 +509,7 @@ class CharacterizedBackgroundEclipsingPairUnitIntegrand(BackgroundEclipsingPairU
         view, _domain, _clamped = self._view(point)
         return jnp.concatenate((view.prior_transform(point[:4]), point[4:]))
 
-    def evaluate(self, unit_point):
+    def evaluate(self, unit_point, selected=None):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(unit_point, dtype=jnp.float64)
         if point.shape != (7,):
@@ -529,7 +531,7 @@ class CharacterizedBackgroundEclipsingPairUnitIntegrand(BackgroundEclipsingPairU
                 supported = supported & ~(jnp.isfinite(limit) & (contrast < limit))
 
             def retained(_unused):
-                result = view.evaluate(point[:4])
+                result = _evaluate_view(view, point[:4], selected)
                 return result._replace(grid_boundary_clamped=result.grid_boundary_clamped | clamped)
 
             return jax.lax.cond(supported, retained, lambda _unused: zero, None)

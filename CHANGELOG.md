@@ -8,6 +8,15 @@ literature and the pages under `docs/`.
 
 ### Added
 
+- Gaia's radial velocities weigh the explanations in which a star orbits the target. A star the size of a planet looks
+  like a planet in the light curve, but it moves its host by several km/s, and Gaia DR3 tells how much a star's velocity
+  scatters between visits. `trex.toi` reads it, `summary.json` shows its weight and the FPP without it
+  (`velocity_evidence`). It works for stars of 3,900 to 8,000 K, G_RVS up to 12 and at least 10 visits; other stars get
+  the same answer as before. `TargetScene` accepts the values as `target_velocity`.
+- An eclipsing star may be as light as 0.075 solar masses, the size of Jupiter, when it orbits a star of at least 0.6 solar
+  masses. The lightest used to be a tenth of the host, and a smaller one could only be explained as a planet: TOI-165 is
+  such a star. These stars count 3/19 of what the mass-ratio law gives, the share measured by Triaud et al. (2017). A
+  planet of 9 to 14 Earth radii without velocities can look a little less certain than before.
 - A folded light curve can hold sectors with different exposure times. `exptime_days` accepts one value per point when
   `bin_integration_days` is per point too, and each point is averaged over its own exposure on every route, processor
   and graphics card. One exposure for the whole curve gives the same numbers as before.
@@ -19,6 +28,9 @@ literature and the pages under `docs/`.
 
 ### Fixed
 
+- `trex.toi` set the light level outside the eclipses from the median of all points, the transits among them. The level came
+  out too high, by 15 to 320 ppm on the stars checked, and every eclipse too shallow by as much; a shallow second eclipse
+  could disappear. The level now comes from the points outside the eclipses.
 - On a processor, a scenario whose nested sampling needed the two confirmation runs stopped the whole calculation with
   `type object 'FunctionCache' has no attribute 'loglike'`. The two ran side by side and shared one record in dynesty; they
   now run one after the other, each with every worker.
@@ -27,11 +39,26 @@ literature and the pages under `docs/`.
   sector, and the calculation continues.
 - A calculation stopped with `neighbor upper aperture scene does not cover observed sector N` when a neighbour's light
   share had an upper limit in only some of the sectors. The sectors without a limit now keep the share itself.
+- A star could not be prepared while IRSA, which serves the dust map, did not answer. NASA's SkyView serves the same map
+  and is asked then.
 - A busy TRILEGAL server was given up after a minute and a half, although it asks for a wait of a few minutes. TREX now
   tries again for about eight and a half minutes.
 
 ### Changed
 
+- A planet may shine. In every planet scenario it can lose light while it is behind its star, by any amount from zero to
+  the most its radius and orbit allow. KELT-9 b, a confirmed planet hotter than many stars, was called a false positive
+  because of that dip. For cool or small planets nothing changes. A binary whose second eclipse is no deeper than a planet
+  of that size could give is no longer exposed by that eclipse alone. Joint observations keep a dark planet.
+- `trex.toi` widens the folded errors, by one factor for all points and scenarios, when the points outside the transit
+  and half phase scatter more than their errors allow, for example because of scattered light. The factor is
+  `folded_baseline_scatter_factor` in `inputs.json`.
+- On a processor the refinement of scenarios with a companion or background star computes the light curve only near the
+  eclipses. On processor and card it draws from the prior what a star with a stellar grid cannot teach it. Loading a
+  crowded field takes less time, and so does recognising a calculation that can continue: the card no longer waits
+  minutes for it.
+- The precise stage on a card may use twice as many calls before it is given up and repeated on the processor. The old
+  limit cut TOI-834 b a moment before the end.
 - Preparing a star asks TRILEGAL for the background stars while the metallicity queries run, instead of after them.
 - Preparing a star asks the metallicity catalogues, and opens the MIST stellar models, only for the star and the
   neighbours with enough light to make the event. The others never enter the calculation, their light still counts in the

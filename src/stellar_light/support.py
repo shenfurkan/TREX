@@ -7,7 +7,7 @@ from numpy.polynomial import Polynomial
 
 from trex.stellar import stellar_relations as funcs
 from trex.stellar.mass_ratio_floor import (
-    MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR, stellar_mass_ratio_floor, stellar_mass_ratio_floors,
+    MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR, eclipsing_mass_ratio_floors, stellar_mass_ratio_floor,
 )
 from trex.foundation.constants import G, Msun, Rsun
 from .release import (LOGG_AXIS, METALLICITY_AXIS, RELEASE, TEFF_AXIS,
@@ -141,13 +141,13 @@ def population_atmosphere_demand(population, av_axis, *, release=V3_RELEASE, bou
     supported = ((mass >= MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
                  & (mass <= funcs.STELLAR_RELATIONS_MASS_MAX_SOLAR))
     # Axis crossings depend on the SAME retained splines, not population composition or host row.
-    floors = stellar_mass_ratio_floors(mass[supported])*mass[supported]
+    floors = eclipsing_mass_ratio_floors(mass[supported])*mass[supported]
     bound_lows = []
     for i in bound_hosts:
         if supported[i]:
             companion_low = stellar_mass_ratio_floor(mass[i])*mass[i]
             secondary_host_low = max(companion_low, MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-            bound_lows.append(min(companion_low, stellar_mass_ratio_floor(secondary_host_low)*secondary_host_low))
+            bound_lows.append(min(companion_low, float(eclipsing_mass_ratio_floors(np.array([secondary_host_low]))[0])*secondary_host_low))
     pieces = (_relation_pieces(float(np.min(np.r_[floors, bound_lows])),
                                float(np.max(mass[supported]))) if np.any(supported) else [])
     rows, all_nodes, paths = [], set(), {}
@@ -161,7 +161,7 @@ def population_atmosphere_demand(population, av_axis, *, release=V3_RELEASE, bou
         if m < MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR:
             row["secondary_prior_status"] = "no-stellar-secondary-prior-support"
         else:
-            low = stellar_mass_ratio_floor(m)*m
+            low = float(eclipsing_mass_ratio_floors(np.array([m]))[0])*m
             row["secondary_mass_interval_solar"] = [float(low), float(m)]
             if low < funcs.STELLAR_RELATIONS_MASS_MIN_SOLAR or m > funcs.STELLAR_RELATIONS_MASS_MAX_SOLAR:
                 row["secondary_prior_status"] = "outside-retained-stellar-relation"
@@ -176,7 +176,7 @@ def population_atmosphere_demand(population, av_axis, *, release=V3_RELEASE, bou
                 all_nodes.update(nodes)
                 if index in bound_hosts:
                     secondary_host_low = max(low, MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-                    nested_low = min(low, stellar_mass_ratio_floor(secondary_host_low)*secondary_host_low)
+                    nested_low = min(low, float(eclipsing_mass_ratio_floors(np.array([secondary_host_low]))[0])*secondary_host_low)
                     path = _relation_cells(nested_low, m, pieces)
                     queries = np.column_stack([path, np.full(len(path), z), np.full(len(path), extinction)])
                     nodes, invalid = positive_weight_nodes(queries, axes)

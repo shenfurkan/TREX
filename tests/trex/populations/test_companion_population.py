@@ -435,6 +435,28 @@ def test_floor_quantile_secondaries_stay_inside_the_stellar_relation_domain():
         assert np.all(companion >= STELLAR_RELATIONS_MASS_MIN_SOLAR)
 
 
+@pytest.mark.parametrize("host_mass", [0.3, 0.6, 0.8, 1.24, 1.8])
+def test_rare_eclipsing_secondaries_below_a_tenth_of_the_primary(host_mass):
+    """The law below the old floor is 3/19 of itself; lighter primaries keep their floor."""
+    from trex.stellar.mass_ratio_floor import RARE_COMPANION_FACTOR, eclipsing_mass_ratio_floors
+
+    hosts = np.full(100001, host_mass)
+    law = priors.host_mass_ratio_inverse_cdf(hosts)
+    quantiles = np.linspace(0.0, 1.0, hosts.size)
+    ratios = law(quantiles)
+    floor, old = eclipsing_mass_ratio_floors(hosts)[0], priors._stellar_mass_ratio_floors(hosts)[0]
+
+    np.testing.assert_allclose(law.cdf(ratios), quantiles, atol=1e-14)
+    assert np.all(ratios * hosts >= (0.075 if host_mass >= 0.6 else 0.1))
+    if host_mass < 0.6:
+        assert floor == old
+        return
+    below = law.cdf(np.full(hosts.size, old))[0]
+    above = law.cdf(np.full(hosts.size, 0.2))[0] - below
+    law_ratio = (old ** 1.3 - floor ** 1.3) / (0.2 ** 1.3 - old ** 1.3)
+    np.testing.assert_allclose(below / above, RARE_COMPANION_FACTOR * law_ratio, rtol=1e-9)
+
+
 def test_eclipsing_pair_with_a_collapsed_proposal_window_evaluates(monkeypatch):
     """Production boundary: a planet-sized depth on a host whose floor rounds short.
 

@@ -304,6 +304,7 @@ def resolved_neighbor_host(
         host_u1_n, host_u2_n = _host_grid_coefficients(
             neighbor_teff_k, np.array([M_n]), np.array([R_n]), neighbor_feh,
             scenario=f"neighbor-{index}-source-{neighbor.get('source_id', index)}-host-setup", provenance=ldc_provenance)
+        physical = dict(target_teff_k=float(neighbor_teff_k[0]))
     else:
         from dataclasses import replace
         atmosphere = neighbor.get("stellar_atmosphere")
@@ -387,6 +388,7 @@ def calc_target_evidences(
     initial_mc_recovery=None,
     target_distribution=None,
     folded: Optional[Mapping[str, Any]] = None,
+    velocity_scatter=None,
 ) -> Tuple[np.ndarray, str]:
     """Compute log-evidences for all target-star and neighbour scenarios.
 
@@ -397,6 +399,8 @@ def calc_target_evidences(
     (whether odd and even events keep their own times), ``target_shares`` (the
     target's aperture share of every point) and ``host_depth_ppm`` (the
     shallowest depth the photometry allows, which decides the possible hosts).
+    ``velocity_scatter`` weighs every draw of a star that orbits the target by
+    Gaia's velocities (:class:`trex.evidence.velocity_scatter.VelocityScatter`).
 
     ``importance_centres_out`` receives optional unit-cube continuation pilots
     by scenario index, independently of the representative model records.
@@ -794,7 +798,9 @@ def calc_target_evidences(
                 host_depth_sigma=target_depth_sigma,
                 host_duration_days=duration_days,
                 host_duration_sigma_days=duration_sigma_days,
-                representative_fit_out=scenario_fit if representative_fit_out is not None else None,
+                representative_fit_out=(scenario_fit if representative_fit_out is not None or velocity_scatter is not None
+                                        else None),
+                **({"velocity_scatter": velocity_scatter} if velocity_scatter is not None else {}),
                 **({"importance_centres_out": scenario_centres} if importance_centres_out is not None else {}),
             )
 
@@ -818,6 +824,7 @@ def calc_target_evidences(
                                            if target_distribution is not None
                                            and TARGET_SCENARIO_SPECS[idx][-1] != "background" else {}),
                     ),
+                    scenario_fit[-1].get("velocity_log_weight") if scenario_fit else None,
                     centres=scenario_centres,
                     events=scenario_events,
                 )
@@ -929,7 +936,8 @@ def calc_target_evidences(
                             shares=host["dataset_shares"])}
                            if joint_observations is not None else {}),
                         target_feh=host.get("target_feh", target_feh),
-                        **({"stellar_light": host["stellar_light"], "target_teff_k": host["target_teff_k"]} if stellar_light is not None else {}),
+                        target_teff_k=host["target_teff_k"],
+                        **({"stellar_light": host["stellar_light"]} if stellar_light is not None else {}),
                         ldc_scenario="Neighbor {0}".format(ni),
                         scenario_label=NEIGHBOR_SCENARIO_NAMES[local],
                         ldc_provenance=neighbor_ldc,

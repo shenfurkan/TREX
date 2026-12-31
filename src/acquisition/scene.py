@@ -24,6 +24,7 @@ from astropy.coordinates import SkyCoord
 
 from trex.acquisition.target_scene import TargetScene, with_measured_contrast_curve
 from trex.acquisition.contrast_curve import measured_contrast_curve
+from trex.evidence.velocity_scatter import GAIA_VELOCITY_FIELDS
 from trex.acquisition.scene_records import _metallicity_record
 from trex.foundation.constants import GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC
 
@@ -448,6 +449,7 @@ def acquire_target_scene(tic_id, sectors, output_dir, *, depth_ppm, cache_dir=No
         unresolved_resolution_limit_arcsec=GAIA_DR2_CLOSE_PAIR_RESOLUTION_ARCSEC,
         neighbor_parameter_evaluations=evaluations,
         localization_evidence=located,
+        target_velocity={name: target.get(name) for name in GAIA_VELOCITY_FIELDS},
     )
     unresolved_limitation = ("No high-resolution contrast curve; unresolved companions are bounded by the "
                              "Gaia DR2 close-pair limit.")

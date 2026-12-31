@@ -236,6 +236,7 @@ frequencies.
 | `simulate_TP(...)` | `trex.models.likelihoods` | Predict a transiting-planet light curve for one draw |
 | `simulate_EB(...)` | `trex.models.likelihoods` | Predict an eclipsing-binary light curve, including the secondary |
 | `quadratic_transit_flux(...)` | `trex.models.transit_flux` | Compute instantaneous NumPy transit flux; does not average over exposures |
+| `maximum_planet_light(...)` | `trex.models.planet_light` | The most light a planet of a given radius, orbit and host can give |
 | `lnL_TP(...)` | `trex.models.likelihoods` | Gaussian log likelihood of a planet draw against the observations |
 | `lnL_EB(...)` | `trex.models.likelihoods` | Gaussian log likelihood of a binary draw against the observations |
 | `DrawUnsupportedError` | `trex.models.likelihoods` | A draw's forward model could not be evaluated numerically |
@@ -258,7 +259,8 @@ scenario-specific noise scale with these unnormalized expressions.
 
 `calibrate_trex_noise` is a one-time, per-sector calibration on native times.
 Do not estimate beta on folded times, and do not add a second per-scenario
-inflation.
+inflation. `trex.toi` widens the folded errors once more when the folded baseline
+itself scatters more than they allow: one factor, the same for every scenario.
 
 ### Orbital mechanics and flux calibration
 

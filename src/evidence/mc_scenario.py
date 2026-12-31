@@ -21,6 +21,7 @@ from trex.foundation._numerics import _log_mean_exp, _log_weight_ess, exposure_w
 from trex.foundation.constants import Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError, TrexEvidenceUnavailableError
 from trex.models.likelihoods import lnL_EB, lnL_TP
+from trex.models.planet_light import maximum_planet_light
 from trex.models.prepared_observations import alias_fold_shift_days
 from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_limit
 from trex.populations.companion_orbits import companion_hierarchical_stability_supported
@@ -355,6 +356,7 @@ def _scenario_stages(
     host_distribution=None,
     importance_centres_out: Optional[list] = None,
     joint_observations=None,
+    velocity_scatter=None,
 ):
     """Estimate lnZ for one astrophysical scenario via Monte Carlo integration.
 
@@ -700,6 +702,11 @@ def _scenario_stages(
         R_EB / R_host if is_EB else R_p * Rearth / (R_host * Rsun)
     )
 
+    planet_light = None
+    if not is_EB and host_teff_k is not None and joint_observations is None:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            planet_light = maximum_planet_light(occultor_rs, a_rs, ecc, w, host_teff_k)
+
     # Inclination is drawn only from the band that transits. ``sample_inc``
     # with its default bounds is the isotropic inverse CDF ``cos i = 1 - x``,
     # and ``_geometric_transit_mask`` requires
@@ -837,7 +844,8 @@ def _scenario_stages(
                     bin_integration_days=at_points(bin_integration_days),
                     **(dict(u1_EB=eb_u1[draws], u2_EB=eb_u2[draws],
                             secondary_to_host_flux_ratio=secondary_to_host_ratio[draws],
-                            fold_shift_days=fold_shift_days) if is_EB else {}),
+                            fold_shift_days=fold_shift_days) if is_EB else
+                       {} if planet_light is None else dict(planet_light=planet_light[draws])),
                 )
 
             screening = batch is original_batch and not audit
@@ -987,7 +995,8 @@ def _scenario_stages(
                         bin_integration_days=bin_integration_days,
                         **(dict(u1_EB=float(eb_u1[i]), u2_EB=float(eb_u2[i]),
                                 secondary_to_host_flux_ratio=float(secondary_to_host_ratio[i]),
-                                fold_shift_days=fold_shift_days) if is_EB else {}),
+                                fold_shift_days=fold_shift_days) if is_EB else
+                           {} if planet_light is None else dict(planet_light=float(planet_light[i]))),
                         **angular_options(i),
                     )
                 except NumericalLikelihoodError as exc:
@@ -1104,6 +1113,11 @@ def _scenario_stages(
                 "transiting_draws": int(np.count_nonzero(transit_mask)),
                 "finite_likelihood_draws": int(finite_indices.size),
             }
+        if velocity_scatter is not None and is_EB and not companion_is_host:
+            # Weighed by the same draws; the caller adds it to this evidence and to its refinement.
+            fit_record["velocity_log_weight"], fit_record["velocity_log_weight_error"] = velocity_scatter.log_evidence_weight(
+                np.where(numerical_failures, -np.inf, logw), M_host_arr, M_EB, eff_period,
+                secondary_to_host_ratio, companion_fluxratio)
         if host_distribution is not None:
             fit_record["stellar_parameter_treatment"] = {
                 "method": host_distribution["method"], "marginalized": True,

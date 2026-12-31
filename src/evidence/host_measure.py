@@ -37,8 +37,11 @@ class HostMeasure:
         self.values = {}
         for key in ("mass_solar", "radius_solar", "teff_k", "weights"):
             raw = record.get(key)
-            if (not isinstance(raw, (list, np.ndarray))
-                    or any(isinstance(v, (bool, np.bool_)) for v in np.asarray(raw, dtype=object).flat)):
+            # NumPy would read a boolean as 0 or 1. A nested list is refused by its dimension below.
+            kinds = set(map(type, raw)) if isinstance(raw, list) else {getattr(getattr(raw, "dtype", None), "type", None)}
+            if (not isinstance(raw, (list, np.ndarray)) or kinds & {bool, np.bool_}
+                    or (np.asarray(raw).dtype == object
+                        and any(isinstance(v, (bool, np.bool_)) for v in np.asarray(raw, dtype=object).flat))):
                 raise ValueError(f"stellar distribution {key} must be a numeric array")
             values = np.asarray(raw, dtype=np.float64)
             if values.ndim != 1 or not values.size or not np.all(np.isfinite(values)) or np.any(values <= 0):
@@ -154,6 +157,9 @@ class CharacterizedHostIntegrand:
     MC and nested sampling integrate exactly the same stellar measure.
     No central-host refinement may replace a marginalized-host MC evidence.
     """
+    # The stellar quantile comes last, so the wrapped integral's coordinates keep their places.
+    prior_coordinates = property(lambda self: self.base.prior_coordinates)
+
     def __init__(self, base, record):
         if base.stellar_light is not None:
             raise ValueError("characterized hosts currently require the reference light model")

@@ -18,6 +18,7 @@ from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_li
 from trex.populations import priors
 from trex.populations import radius_prior
 from trex.populations.mass_ratio_priors import broken_power_law_coefficients
+from trex.stellar.mass_ratio_floor import eclipsing_mass_ratio_floors
 from trex.stellar import stellar_relations as stellar
 from trex.stellar_light.native import NativeStellarLight
 from trex.evidence._jax_joint_population_integrand import (
@@ -120,10 +121,10 @@ class JointBackgroundPopulationUnitIntegrand:
         # The q prior's domain floor applies to the drawn row and to a fixed
         # target alike, exactly as the single-band background twin computes it.
         q_masses = np.maximum(q_masses, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-        q_floor = priors._stellar_mass_ratio_floors(q_masses)
+        q_floor = eclipsing_mass_ratio_floors(q_masses)
         coefficients = broken_power_law_coefficients(
             q_floor, np.full(q_floor.shape, priors.MOE2017_Q_SLOPE_HIGH),
-            np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION))
+            np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION), eclipsing=True)
         (_lower, _twin_lower, a1, a2, i1, i2, i3) = coefficients
         self.rows = tuple(models.jax.device_put(value, device) for value in (
             masses, radii, temperatures, metallicity,

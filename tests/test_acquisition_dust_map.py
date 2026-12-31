@@ -111,6 +111,21 @@ def test_a_map_outage_is_a_typed_field_extinction_failure(tmp_path, monkeypatch)
     assert not (tmp_path / dust_map.MAP_FILE_NAME).exists()
 
 
+def test_skyview_supplies_the_map_when_irsa_does_not(tmp_path, monkeypatch):
+    def irsa_down(request, timeout):
+        if "irsa" in request.full_url:
+            raise URLError("service down")
+        assert parse_qs(request.full_url.partition("?")[2])["Survey"] == ["SFD Dust Map"]
+        reply = BytesIO(_fits_bytes())
+        reply.headers = {}
+        return reply
+
+    monkeypatch.setattr(transport, "urlopen", irsa_down)
+    record = dust_map.field_extinction_from_map(*FIELD, NetworkPolicy(True, attempts=1), output_dir=tmp_path, record_prefix=tmp_path)
+    assert record["service_url"] == dust_map.MIRROR_URL and record["service_reference_ebv_sfd"] is None
+    assert record["av_infinity_mag"] == pytest.approx(0.8226)
+
+
 def test_an_image_in_another_unit_is_refused(tmp_path, monkeypatch):
     header = HEADER.copy()
     header["BUNIT"] = "MJy/sr"

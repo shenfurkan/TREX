@@ -9,7 +9,7 @@ import numpy as np
 
 from trex.evidence import evidence_escalation as escalation
 from trex.evidence import nested_controls as controls
-from trex.evidence.evidence_escalation_calls import _neighbor_plan_entry
+from trex.evidence.evidence_escalation_calls import _neighbor_plan_entry, _velocity_weight
 from trex.evidence.host_measure import HostMeasure
 from trex.evidence.mc_scenario import concurrent_scenarios
 from trex.evidence.nested_checkpoint import NestedCheckpointPaused, checkpoint_identity
@@ -95,7 +95,7 @@ def validate_state(state, input_identity, scenario_count, target_mass=None, *, t
 @escalation._bounded_escalation
 def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
                       checkpoint_directory=None, wall_time_seconds=escalation._DEFAULT_ESCALATION_WALL_SECONDS,
-                      deadline_monotonic=None, **inputs):
+                      deadline_monotonic=None, velocity_log_weights=None, **inputs):
     """Refine every finite sub-floor MC scenario; failures retain their MC entry.
 
     The estimator is the same on both hosts: an admitted accelerator evaluates
@@ -142,7 +142,8 @@ def run_mc_importance(*, lnZ, ess, state, n_draws, input_identity, n_jobs=None,
             if index < escalation.N_TARGET_SCENARIOS:
                 distribution = inputs.get("target_distribution")
                 plan = escalation._target_plan_entry(
-                    index, **({"target_distribution": distribution} if distribution is not None else {}))
+                    index, **({"target_distribution": distribution} if distribution is not None else {}),
+                    **_velocity_weight(velocity_log_weights, index))
             else:
                 plan = _neighbor_plan_entry(
                     index, inputs.get("nearby_stars"), inputs["target_feh"],

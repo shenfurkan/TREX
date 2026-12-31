@@ -16,6 +16,19 @@ MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR = np.nextafter(MOE2017_Q_BREAK_LOW, 
 _MASS_RATIO_FLOOR_MAX_ULP_STEPS = 8
 
 
+# Lowest stellar mass of the Winters et al. (2019) companion survey, the bound-companion law's limit too.
+ECLIPSING_SECONDARY_MASS_MINIMUM_SOLAR = 0.075
+
+# Triaud et al. (2017), A&A 608, A129, DOI 10.1051/0004-6361/201730993, table of orbital parameters:
+# F/G/K primaries (0.81-1.86 Msun) with transit-like eclipses. Three companions lie between
+# the two floors below, against 19 expected from the 57 between the upper floor and q = 0.2
+# and the q**0.3 law. The 68 % Poisson range of the three is 0.07 to 0.31.
+RARE_COMPANION_FACTOR = 3.0 / 19.0
+# shortcut: the deficit is measured for F/G/K primaries only; lighter ones keep the 0.1 Msun floor
+# until a survey measures companions of 0.075-0.1 Msun around M dwarfs.
+RARE_COMPANION_PRIMARY_MASS_MINIMUM_SOLAR = 0.6
+
+
 def _stellar_mass_ratio_floor(primary_mass_solar: float) -> float:
     """Smallest mass ratio whose secondary is still a star.
 
@@ -47,12 +60,45 @@ def _stellar_mass_ratio_floors(primary_mass_solar: np.ndarray) -> np.ndarray:
         raise ValueError("primary masses must be positive")
     with np.errstate(over="ignore", divide="ignore"):
         floors = np.where(masses >= 1.0, MOE2017_Q_BREAK_LOW, MOE2017_Q_BREAK_LOW / masses)
+    return _lifted_floors(floors, masses, MOE2017_Q_BREAK_LOW)
+
+
+def eclipsing_mass_ratio_floors(primary_mass_solar: np.ndarray) -> np.ndarray:
+    """Per-primary mass-ratio floors of an eclipsing pair.
+
+    From 0.6 Msun up the secondary reaches the hydrogen-burning limit; its rarity below
+    ``rare_companion_edge`` is part of the mass-ratio law. Lighter primaries keep
+    ``_stellar_mass_ratio_floors``.
+    """
+    floors = _stellar_mass_ratio_floors(primary_mass_solar)
+    masses = real_array(primary_mass_solar, "primary masses")
+    lower = ECLIPSING_SECONDARY_MASS_MINIMUM_SOLAR / np.maximum(masses, RARE_COMPANION_PRIMARY_MASS_MINIMUM_SOLAR)
+    solar = masses >= RARE_COMPANION_PRIMARY_MASS_MINIMUM_SOLAR
+    lower = _lifted_floors(lower, np.maximum(masses, RARE_COMPANION_PRIMARY_MASS_MINIMUM_SOLAR),
+                           ECLIPSING_SECONDARY_MASS_MINIMUM_SOLAR)
+    return np.where(solar, lower, floors)
+
+
+def rare_companion_edge(floors, array_module=np):
+    """Mass ratio below which an eclipsing secondary is rare; the floor itself where none is.
+
+    ``floors`` come from ``eclipsing_mass_ratio_floors``: only primaries from 0.6 Msun up reach
+    below 0.075/0.6, so the floor alone recovers ``max(0.1, 0.1 Msun / M1)``.
+    """
+    ratio = MOE2017_Q_BREAK_LOW / ECLIPSING_SECONDARY_MASS_MINIMUM_SOLAR
+    reach = ECLIPSING_SECONDARY_MASS_MINIMUM_SOLAR / RARE_COMPANION_PRIMARY_MASS_MINIMUM_SOLAR
+    return array_module.where(floors <= reach * (1.0 + 1e-12),
+                              array_module.maximum(MOE2017_Q_BREAK_LOW, floors * ratio), floors)
+
+
+def _lifted_floors(floors, masses, minimum_mass_solar):
+    """Raise each floor by the few ULPs that keep its secondary at or above the minimum mass."""
     if not np.isfinite(floors).all():
         raise ValueError("mass-ratio floor cannot represent the stellar secondary-mass boundary")
     # The shortfall is at most an ulp of the boundary, so a few increments of
     # the ratio suffice; the bound only guards the loop.
     for _ in range(_MASS_RATIO_FLOOR_MAX_ULP_STEPS):
-        short = floors * masses < MOE2017_Q_BREAK_LOW
+        short = floors * masses < minimum_mass_solar
         if not np.any(short):
             return floors
         floors = np.where(short, np.nextafter(floors, np.inf), floors)

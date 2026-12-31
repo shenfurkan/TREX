@@ -8,15 +8,33 @@ import numpy as np
 
 from trex.populations._parameters import MOE2017_Q_BREAK_MID, MOE2017_Q_SLOPE_LOW, MOE2017_Q_TWIN_THRESHOLD
 from trex.foundation._validation import boolean, real_array, unit_quantiles
+from trex.stellar.mass_ratio_floor import RARE_COMPANION_FACTOR, rare_companion_edge
 
 
-def broken_power_law_coefficients(q_min: np.ndarray, p2: np.ndarray, F_twin: np.ndarray):
+def rare_area(floor, array_module):
+    """Unnormalized probability between an eclipsing floor and the edge of the rare companions."""
+    power = MOE2017_Q_SLOPE_LOW + 1.0
+    return RARE_COMPANION_FACTOR * (rare_companion_edge(floor, array_module) ** power - floor ** power) / power
+
+
+def small_q_area(target, floor, array_module=np):
+    """Area under ``q**0.3`` above the floor that holds the same quantile as ``target``.
+
+    Rare companions keep the shape of the law and only ``RARE_COMPANION_FACTOR`` of its weight,
+    so their part of the quantile axis is stretched back before the power law is inverted.
+    """
+    return target + array_module.minimum(target, rare_area(floor, array_module)) * (1.0 / RARE_COMPANION_FACTOR - 1.0)
+
+
+def broken_power_law_coefficients(q_min: np.ndarray, p2: np.ndarray, F_twin: np.ndarray, *, eclipsing: bool = False):
     """Segment bounds and normalization of the Moe & Di Stefano (2017) Fig. 2 law.
 
     Returns ``(steep_lower, twin_lower, A1, A2, I1, I2, I3)`` broadcast over the
     inputs: the lower bounds of the steep and twin segments, the continuity
     factors and the unnormalized integral of each segment. The NumPy inverse
     CDF and the device background-EB integrand share this one evaluation.
+    ``eclipsing`` marks floors from ``eclipsing_mass_ratio_floors``; ``I1`` then
+    counts the companions below ``rare_companion_edge`` at their measured rarity.
     """
     p1 = MOE2017_Q_SLOPE_LOW
     q_break = MOE2017_Q_BREAK_MID
@@ -48,11 +66,14 @@ def broken_power_law_coefficients(q_min: np.ndarray, p2: np.ndarray, F_twin: np.
     )
     A2 = 1.0 + (F_twin / (1.0 - F_twin)) * twin_ratio
 
+    first_floor = rare_companion_edge(q_min) if eclipsing else q_min
     I1 = np.where(
         has_small_q_segment,
-        (q_break ** (p1 + 1.0) - np.power(q_min, p1 + 1.0)) / (p1 + 1.0),
+        (q_break ** (p1 + 1.0) - np.power(first_floor, p1 + 1.0)) / (p1 + 1.0),
         0.0,
     )
+    if eclipsing:
+        I1 = I1 + rare_area(q_min, np)
     # Above the twin threshold only q**p2 remains; its constant twin factor cancels.
     twin_lower = np.maximum(q_twin, q_min)
     I2 = A1 * _power_law_integral(steep_lower, twin_lower, s)
@@ -63,7 +84,7 @@ def broken_power_law_coefficients(q_min: np.ndarray, p2: np.ndarray, F_twin: np.
 
 
 def _broken_power_law_mass_ratio_inverse(
-    q_min: np.ndarray, p2: np.ndarray, F_twin: np.ndarray, shape: Tuple[int, ...]
+    q_min: np.ndarray, p2: np.ndarray, F_twin: np.ndarray, shape: Tuple[int, ...], *, eclipsing: bool = False
 ):
     """Prepare the dimensionless three-segment law and return ``u -> q``.
 
@@ -80,7 +101,7 @@ def _broken_power_law_mass_ratio_inverse(
         ((q_min, "mass-ratio floors"), (p2, "mass-ratio slopes"), (F_twin, "twin fractions"))
     )
     s = p2 + 1.0
-    steep_lower, twin_lower, A1, A2, I1, I2, I3 = broken_power_law_coefficients(q_min, p2, F_twin)
+    steep_lower, twin_lower, A1, A2, I1, I2, I3 = broken_power_law_coefficients(q_min, p2, F_twin, eclipsing=eclipsing)
     total = I1 + I2 + I3
     if np.any(total <= 0.0) or not np.all(np.isfinite(total)):
         raise ValueError("Moe & Di Stefano mass-ratio normalization is not positive")
@@ -99,8 +120,9 @@ def _broken_power_law_mass_ratio_inverse(
         second = (~first) & (target <= I12)
         third = ~(first | second)
 
+        area = small_q_area(target[first], q_min[first]) if eclipsing else target[first]
         q[first] = np.power(
-            target[first] * (p1 + 1.0) + q_min_power[first],
+            area * (p1 + 1.0) + q_min_power[first],
             1.0 / (p1 + 1.0),
         )
         q[second] = _power_law_inverse(
@@ -132,7 +154,10 @@ def _broken_power_law_mass_ratio_inverse(
         second = (~first) & (q < q_twin)
         third = ~(first | second)
         result = np.empty(shape)
-        result[first] = (np.power(q[first], p1 + 1.0) - q_min_power[first]) / (p1 + 1.0)
+        area = (np.power(q[first], p1 + 1.0) - q_min_power[first]) / (p1 + 1.0)
+        if eclipsing:
+            area -= np.minimum(area, rare_area(q_min[first], np) / RARE_COMPANION_FACTOR) * (1.0 - RARE_COMPANION_FACTOR)
+        result[first] = area
         result[second] = I1[second] + A1[second] * _power_law_integral(steep_lower[second], q[second], s[second])
         result[third] = I12[third] + A12[third] * _power_law_integral(twin_lower[third], q[third], s[third])
         return result / total

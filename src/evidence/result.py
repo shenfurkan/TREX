@@ -123,6 +123,8 @@ class TrexResult:
     prior_robustness: Dict[str, Any] = field(default_factory=dict)
     # How much of the FPP rests on the uncalibrated difference image: the same result without its weight.
     pixel_evidence: Dict[str, Any] = field(default_factory=dict)
+    # The same for Gaia's velocities, which weigh a star that orbits the target.
+    velocity_evidence: Dict[str, Any] = field(default_factory=dict)
     diagnostics: List[TrexDiagnostic] = field(default_factory=list)
     degenerate: bool = False
 

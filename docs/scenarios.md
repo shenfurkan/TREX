@@ -114,6 +114,16 @@ inclination from the transiting band. `PTP` and `DTP` are the same planet on the
 target with, respectively, an unresolved bound companion or a background star
 adding constant light. All three are planet-on-target scenarios for FPP.
 
+A planet also shines, and its light is lost while it is behind its star. Every
+planet scenario allows such a second dip, of any depth from zero to the most a
+planet of the drawn radius and orbit can give, and averages the likelihood over
+that depth. The limit is about 830 ppm for KELT-9 b, whose measured dip is 630 ppm, and below 0.1 ppm for a
+1.5 R⊕ planet at fifty stellar radii, where nothing changes. A deeper second dip
+still counts against a planet. The other way round, a binary whose second eclipse
+is within the planet's limit is not exposed by that eclipse; its shape, its
+position on the sky and the priors must do it. Joint observations keep a planet
+without light of its own.
+
 `EB` and `EBx2P` replace the planet with a stellar secondary drawn from the
 binary mass-ratio and eccentricity distributions. The eclipsing pair contributes
 its own light, so the model includes both the eclipse shape and the constant
@@ -284,7 +294,7 @@ evidence; they are not fitted to the target.
 | Planet radius | every planet event (`TP`, `PTP`, `STP`, `DTP`, `BTP`, `NTP`) | Broken power law over 0.5–20 R⊕ with breaks at 3 and 6 R⊕: slopes `(0, -4, -0.5)` for hosts above 0.63 M☉ and `(0, -7, -0.5)` at or below it; above 20 R⊕ the last segment is multiplied by `exp[-(R - 20)/0.5407]` to 30 R⊕, normalized over 0.5–30 R⊕. The 0.63 M☉ boundary is a TREX modelling choice, not a published occurrence cutoff; the 20–30 R⊕ tail is a TREX extension beyond G21's fitted range whose taper scale fixes the high-mass tail fraction above 20 R⊕ at 22/4,832 (0.455%). | Giacalone et al. (2021) §2.4.2, Eqs. 10–11; NASA Exoplanet Archive PSCompPars (2026-12-21); tail construction TREX |
 | Inclination | every transiting or eclipsing event | Isotropic, uniform in `cos i`, restricted to the band that can transit. | Geometry; no fitted parameter |
 | Eccentricity | every event | Planets: Kipping Beta(0.867, 3.030). Binaries: `p(e) ∝ e^-0.8` for `P <= 10 d`, and the period-dependent Eq. 17 law above 10 d; circular for `P <= 2 d`, at most `1 − (P / 2 d)^(-2/3)` above it (Eq. 3). Evaluated at the scenario's model period (`2P` for `x2P`). | Kipping (2013), MNRAS 434, L51, <https://doi.org/10.1093/mnrasl/slt075>; Moe & Di Stefano (2017), ApJS 230, 15, <https://doi.org/10.3847/1538-4365/aa6fb6> |
-| Eclipsing-pair mass ratio | every EB family | Moe & Di Stefano broken power law with a twin excess. The support is split at `q = 0.95`: `EB` draws `q < 0.95`, `x2P` draws `q >= 0.95`. | Moe & Di Stefano (2017); Giacalone et al. (2021) §2.4.4 |
+| Eclipsing-pair mass ratio | every EB family | Moe & Di Stefano broken power law with a twin excess. The support is split at `q = 0.95`: `EB` draws `q < 0.95`, `x2P` draws `q >= 0.95`. Secondaries from 0.075 M☉ around primaries of at least 0.6 M☉; below `max(0.1, 0.1/M_1)` the law counts 3/19 (Triaud et al. 2017). | Moe & Di Stefano (2017); Giacalone et al. (2021) §2.4.4 |
 | Bound-companion frequency and orbit | `P*`/`S*` | Primaries 0.075–0.60 M☉: Winters et al. (2019) branch, 0.324 companions per primary before companions too light to be stars are removed, log-normal projected separation peaked at 20 AU with 1.16 dex scatter, Reggiani & Meyer (2013) `q^0.25` mass ratio. Primaries from 0.80 M☉: Moe & Di Stefano (2017) Eq. 23 period cumulative and broken-power-law mass ratio. Between 0.60 and 0.80 M☉ both populations contribute, with a weight that moves linearly in mass. Frequency capped at one companion per primary; above 40 M☉ is refused. | Winters et al. (2019), AJ 157, 216, <https://doi.org/10.3847/1538-3881/ab05dc>; Reggiani & Meyer (2013), A&A 553, A124, <https://doi.org/10.1051/0004-6361/201321631>; Moe & Di Stefano (2017) |
 | Companion mass, radius and temperature | `P*`/`S*`, EB secondaries | Mass from `q` times the primary mass; radius and temperature from the stellar mass–radius–temperature relation. A drawn bound companion is masked by the Mardling & Aarseth (2001) Eq. 90 stability criterion. | Torres, Andersen & Giménez (2010), A&ARv 18, 67, <https://doi.org/10.1007/s00159-009-0025-1>; Mardling & Aarseth (2001), MNRAS 321, 398, <https://doi.org/10.1046/j.1365-8711.2001.03974.x> |
 | Background-star occurrence and position | `D*`/`B*` | Retained TRILEGAL stars at least as faint as the target. Expected count `λ = N_stars / A_sim × π r_limit²`, with `A_sim` converted from square degrees to square arcseconds, used as a weight of at most one; separation uniform in area out to `r_limit`; contrast mask removes draws the imaging would detect. | Girardi et al. (2005), A&A 436, 895, <https://doi.org/10.1051/0004-6361:20042352> |

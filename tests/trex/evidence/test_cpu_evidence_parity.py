@@ -23,14 +23,16 @@ from trex.models.flux_calibration import renorm_flux_to_host
 # Mandel-Agol kernel shared with this scalar reference. Folded x2P entries
 # include both orbital aliases, matching the scalar folded model. The planet
 # slots were re-recorded when the radius prior gained its tail from 20 to 30
-# R_earth, which moves every inverse-CDF radius draw.
+# R_earth, which moves every inverse-CDF radius draw. The EB and EBx2P slots were
+# re-recorded when the companions of 0.075 to 0.1 Msun joined the mass-ratio law;
+# without them every slot keeps its earlier value to 1e-6.
 _MC_REFERENCE = (
-    -5.019656753061254, -14.94319936766983, -11.193918689305274,
-    -6.66021905907338, -15.674492222255942, -14.680986737772333,
-    -8.843817851506966, -11.767951806116937, -11.270444385092382,
-    -16.872887316556774, -25.279550445348754, -23.70367204111683,
-    -19.16858181593271, -23.472869564162252, -23.49819338352516,
-    -7.446879098563587, -12.256866335607489, -11.761814469231695,
+    -5.019657092218493, -14.875039569779172, -11.19699990597818,
+    -6.660219059073381, -15.680961579215456, -14.68406795444524,
+    -8.843818409377239, -11.655807485330453, -11.27046293962875,
+    -16.87288895177129, -25.266900189117624, -23.706753257789504,
+    -19.168581815923506, -23.386010282546625, -23.501085910799134,
+    -7.44687921145223, -12.256058404833468, -11.76816556081454,
 )
 
 

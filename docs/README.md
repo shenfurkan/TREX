@@ -270,7 +270,7 @@ keep the checkpoint and follow the [resume instructions](outputs.md#4-checkpoint
 
 TREX uses a visible NVIDIA GPU by default. On CPU, 1,000,000 draws per
 scenario take hours.
-Forty known stars took 5-32 minutes each on two shared T4 GPUs, excluding
+Twenty-four known stars took 5-35 minutes each on two shared T4 GPUs, excluding
 downloads; ten of them are in the [README](../README.md#ten-known-tois-measured).
 Runtime depends on the light curve, the scene, whether low-ESS
 scenarios need refinement, and the hardware. The 4,096-draw example finishes

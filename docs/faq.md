@@ -35,7 +35,8 @@ planet; ground-based photometry that locates the event on the target, or
 high-resolution imaging, lowers it. A short, V-shaped transit that grazes its
 star can keep FPP above 0.01 while NFPP stays near zero: two similar stars
 grazing each other at twice the period can give nearly the same shape, which a
-radial-velocity measurement tells apart. A catalogue period too uncertain to
+radial-velocity measurement tells apart. TREX uses Gaia's velocities for this
+where the star is bright enough. A catalogue period too uncertain to
 place the transits of a later sector would make the result unreliable; such a
 sector is left out, and a TOI with no other sector gets the reason instead of a
 probability. A smaller uncertainty is recorded in `inputs.json` as
@@ -120,8 +121,8 @@ are not a controlled speed benchmark; neither is a real-target timing.
 
 ### How long does a run take?
 
-Forty known stars at 1,000,000 draws per scenario took 5-32 minutes each, half
-of them 12 minutes or less, with two stars at a time sharing two T4 GPUs and
+Twenty-four known stars at 1,000,000 draws per scenario took 5-35 minutes each, half
+of them about 12 minutes or less, with two stars at a time sharing two T4 GPUs and
 downloads excluded. Ten of them are listed in the
 [README](../README.md#ten-known-tois-measured).
 On CPU,

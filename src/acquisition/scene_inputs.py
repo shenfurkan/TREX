@@ -9,6 +9,7 @@ from pathlib import Path
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 
+from trex.evidence.velocity_scatter import GAIA_VELOCITY_FIELDS
 from trex.acquisition.field import FIELD_CONTEXT_FILE, TIC_NEIGHBORS_QUERY_FILE
 from trex.acquisition.gaia_sources import GAIA_CONE_QUERY_FILE
 from trex.acquisition.tic import TIC_TARGET_QUERY_FILE
@@ -207,6 +208,9 @@ def _load_field(directory, tic_id):
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
         return None
     if not isinstance(context.get("target"), dict) or not isinstance(context.get("neighbors"), list):
+        return None
+    # A field kept before Gaia's velocities were read is asked again.
+    if not set(GAIA_VELOCITY_FIELDS) <= context["target"].keys():
         return None
     return rows[0], context.get("target"), context.get("neighbors"), {
         "tic": _load_record(directory / TIC_TARGET_QUERY_FILE),

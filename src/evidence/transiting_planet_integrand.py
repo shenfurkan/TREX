@@ -11,6 +11,7 @@ from trex.foundation.constants import Msun, Rearth, Rsun
 from trex.foundation.errors import NumericalLikelihoodError
 from trex.models.likelihoods import lnL_TP, prepare_observations
 from trex.models.orbital_mechanics import semi_major_axis_cgs
+from trex.models.planet_light import maximum_planet_light
 from trex.populations.priors import sample_ecc, sample_inc, sample_rp, sample_w
 from trex.evidence.mc_population import _host_grid_coefficients
 from trex.evidence.mc_scenario import _geometric_transit_mask
@@ -272,6 +273,7 @@ class _TransitingPlanetIntegrand:
             u1_value, u2_value = float(component.u1), float(component.u2)
             if component.angular_profile is not None:
                 angular_options["angular_profile"] = component.angular_profile
+        host_teff = draw.teff_k if self.hosted else self.host_teff
         lnL = lnL_TP(
             self.time, self.flux, self.sigma, R_p, self.period_days, inc,
             a_cm, host_radius, u1_value, u2_value, self.exptime_days,
@@ -280,6 +282,8 @@ class _TransitingPlanetIntegrand:
             nsamples=self.nsamples,
             bin_integration_days=self.bin_integration_days,
             prepared=self.prepared,
+            planet_light=(0.0 if host_teff is None else float(
+                maximum_planet_light(occultor_rs, a_rs, ecc, argp, float(host_teff)))),
             **({"baseline_likelihood": self.baseline_likelihood} if self.baseline_likelihood is not None else {}),
             **angular_options,
         )

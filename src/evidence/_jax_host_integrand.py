@@ -13,16 +13,16 @@ import numpy as np
 from trex.accelerators import _jax_models as models
 from trex.evidence._jax_bound_unit_integrand import _ratio_coefficients
 from trex.evidence._jax_eb_unit_integrand import FixedHostEclipsingPairUnitIntegrand
-from trex.evidence._jax_unit_integrand import FixedHostPlanetUnitIntegrand, UnitIntegrandEvaluation
+from trex.evidence._jax_unit_integrand import DrawnHostWindows, FixedHostPlanetUnitIntegrand, UnitIntegrandEvaluation, _evaluate_view
 from trex.foundation.constants import G, Msun, Rsun
 from trex.foundation import physical_constants as physical
 from trex.populations import priors
 from trex.populations import radius_prior
 from trex.populations.mass_ratio_priors import broken_power_law_coefficients
-from trex.stellar.mass_ratio_floor import _stellar_mass_ratio_floors
+from trex.stellar.mass_ratio_floor import eclipsing_mass_ratio_floors
 
 
-class CharacterizedHostUnitIntegrand:
+class CharacterizedHostUnitIntegrand(DrawnHostWindows):
     """Device twin of ``host_measure.CharacterizedHostIntegrand``.
 
     The scalar owner admits only the reference light model, so continuous
@@ -60,10 +60,10 @@ class CharacterizedHostUnitIntegrand:
                     masses > radius_prior.RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR, device)
             else:
                 q_masses = np.maximum(masses, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR)
-                q_floor = _stellar_mass_ratio_floors(q_masses)
+                q_floor = eclipsing_mass_ratio_floors(q_masses)
                 lower, _twin_lower, a1, a2, i1, i2, i3 = broken_power_law_coefficients(
                     q_floor, np.full(q_floor.shape, priors.MOE2017_Q_SLOPE_HIGH),
-                    np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION))
+                    np.full(q_floor.shape, priors.MOE2017_TWIN_FRACTION), eclipsing=True)
                 self.q_rows = tuple(models.jax.device_put(value, device) for value in (
                     q_floor, lower, a1, a2, i1, i2, i3))
                 self.node_support = models.jax.device_put(
@@ -118,7 +118,7 @@ class CharacterizedHostUnitIntegrand:
         else:
             support = mass >= priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR
             coefficients = _ratio_coefficients(jnp.maximum(mass, priors.MOE2017_Q_DOMAIN_MINIMUM_PRIMARY_MASS_SOLAR),
-                                               priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION)
+                                               priors.MOE2017_Q_SLOPE_HIGH, priors.MOE2017_TWIN_FRACTION, eclipsing=True)
             view.q_floor, view.steep_lower, view.a1, view.a2, view.i1, view.i2, view.i3, view.s = coefficients
         return view, support, valid, clamped
 
@@ -134,7 +134,7 @@ class CharacterizedHostUnitIntegrand:
                                      lambda _: jnp.array([1., 0., 0., 90.]), None)
         return jnp.concatenate((orbit, point[4:]))
 
-    def evaluate(self, point):
+    def evaluate(self, point, selected=None):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(point, dtype=jnp.float64)
         if point.shape != (self.n_dimensions,):
@@ -145,7 +145,7 @@ class CharacterizedHostUnitIntegrand:
         def on_cube(_):
             view, support, valid, clamped = self._view(point)
             def retained(_):
-                result = view.evaluate(point[:4])
+                result = _evaluate_view(view, point[:4], selected)
                 return result._replace(grid_boundary_clamped=result.grid_boundary_clamped | clamped)
             return jax.lax.cond(valid, lambda _: jax.lax.cond(support, retained, lambda _: zero, None),
                                 lambda _: failure, None)

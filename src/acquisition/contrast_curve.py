@@ -57,7 +57,7 @@ def _tess_equivalent_curve(scene, band, separations, magnitudes, source):
     from trex.populations.companion_imaging import ContrastCurve, tess_effective_contrast_curve
     from trex.stellar.stellar_relations import (
         STELLAR_RELATIONS_MASS_MAX_SOLAR,
-        STELLAR_RELATIONS_MASS_MIN_SOLAR,
+        STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR,
         stellar_relations,
     )
     from trex.stellar_light.contrast_bands import retained_contrast_passband
@@ -76,7 +76,7 @@ def _tess_equivalent_curve(scene, band, separations, magnitudes, source):
             "a {0}-band contrast curve needs the measured host effective temperature "
             "and radius for its TESS-band pair ratio; this scene has none".format(band)
         )
-    masses = np.geomspace(STELLAR_RELATIONS_MASS_MIN_SOLAR, STELLAR_RELATIONS_MASS_MAX_SOLAR, 48)
+    masses = np.geomspace(STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR, STELLAR_RELATIONS_MASS_MAX_SOLAR, 48)
     radii, teffs = stellar_relations(masses)
     return tess_effective_contrast_curve(
         ContrastCurve(

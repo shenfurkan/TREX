@@ -476,7 +476,7 @@ TargetScene(
     contrast_provenance=None, background_population_provenance=None,
     datasets=None, target_source_id=None, target_identity=None,
     background_selection_band=None, background_completeness=None,
-    target_distribution=None,
+    target_distribution=None, target_velocity=None,
 )
 ```
 
@@ -522,6 +522,8 @@ Validation responsibilities owned by the constructor:
 - `localization_evidence` is retained as a diagnostic only;
   `neighbor_parameter_evaluations` may name only scene neighbours and must carry
   source, status and reason strings.
+- `target_velocity`, when supplied, must name exactly the five Gaia fields listed
+  in [From a scene](from-scene.md), each a finite number or `None`.
 
 Useful members:
 
@@ -977,7 +979,8 @@ its slow trend divided out
 (Savitzky-Golay, window max(3 T14, 1 d), every TOI transit and this TOI's
 half-phase window masked); the other TOIs' transits removed (a TOI without a period loses only its
 listed transit, and beside your own signal a TOI without an epoch or duration stays in; both are warned about);
-`calibrate_trex_noise` on the native cadences; whole-orbit phase bins;
+`calibrate_trex_noise` on the native cadences; whole-orbit phase bins, all their errors widened by one factor
+when the bins outside the transit and half phase scatter about their median more than they allow (`folded_baseline_scatter_factor`);
 `target.from_tic`; `calc_probs` at `--draws` (default 1,000,000). When the
 scene's selected host carries finite positive 1σ mass, radius and temperature
 intervals, the acquired scene includes their joint Gauss-Hermite

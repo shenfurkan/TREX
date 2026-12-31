@@ -22,17 +22,21 @@ import numpy as np
 
 from trex.accelerators import _jax_models as models
 from trex.populations import radius_prior
-from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _photometry_on_device, _quadratic_disc_flux, _planet_radius_quantile, _inverse_planet_eccentricity
+from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _PlanetRows, _planet_log_likelihood, _quadratic_disc_flux, _planet_radius_quantile, _inverse_planet_eccentricity
 from trex.foundation.constants import G, Msun, Rearth, Rsun
 from trex.foundation.physical_constants import FULL_TURN_DEGREES
 from trex.foundation.physical_constants import POGSON_FLUX_EXPONENT
 from trex.models.orbital_mechanics import semi_major_axis_cgs, transit_cosine_limit
+from trex.models.planet_light import maximum_planet_light
 from trex.populations.companion_imaging import ContrastCurve
 from trex.stellar_light.host_limb_darkening import load_triceratops_tess_grid, LDC_GRID_CLAMP_CONTRACT
 
 
-class BackgroundPlanetUnitIntegrand:
+class BackgroundPlanetUnitIntegrand(_PlanetRows):
     """All-retained-row DTP/BTP callback with no host operation inside JIT."""
+
+    # As in ``DrawnHostWindows``: the second draw of the host costs a card more than the skipped rows.
+    window_on_card = False
 
     def __init__(self, reference, *, device):
         population = reference.population
@@ -58,7 +62,7 @@ class BackgroundPlanetUnitIntegrand:
         if any((value <= 0.0).any() for value in arrays[1:]):
             raise ValueError("background masses, radii and temperatures must be positive")
         self.device = device
-        self.time, self.weights, self.flux, self.sigma, _target_u = _photometry_on_device(reference, device)
+        self._place_rows(reference, device)
         self.baseline = (None if reference.baseline_likelihood is None
                          else reference.baseline_likelihood.on_device(device))
         self.hosted = bool(reference.hosted)
@@ -98,6 +102,8 @@ class BackgroundPlanetUnitIntegrand:
         axes = semi_major_axis_cgs(self.period_days, masses * Msun) / (radii * Rsun)
         self.rows = tuple(models.jax.device_put(value, device) for value in (
             masses, radii, axes, coefficients, fraction, delta_mag, clamped))
+        teffs = arrays[3] if self.hosted else reference.host_teff
+        self.row_teff = None if teffs is None else models.jax.device_put(np.broadcast_to(np.asarray(teffs, dtype=np.float64), (count,)), device)
         self.photon_light = None
         if getattr(reference, "stellar_light", None) is not None:
             from trex.stellar_light.native import NativeStellarLight
@@ -142,7 +148,22 @@ class BackgroundPlanetUnitIntegrand:
         inc = jnp.degrees(jnp.arccos(1.0 - quantile / norm))
         return jnp.concatenate((jnp.stack((radius, ecc, argp, inc)), point[4:]))
 
-    def evaluate(self, unit_point):
+    def _axis_and_radius(self, point):
+        index = self._index(point)
+        return self.rows[2][index], self.rows[1][index]
+
+    def window_bounds(self, unit_point):
+        """Device orbital geometry for the conservative contact windows."""
+        point = models.jnp.asarray(unit_point, dtype=models.jnp.float64)
+        radius, ecc, argp = self.prior_transform(point)[:3]
+        axis, host_radius = self._axis_and_radius(point)
+        return models.jnp.stack((ecc, argp, axis, radius * Rearth / (host_radius * Rsun)))
+
+    def evaluate_selected_rows(self, unit_point, row_indices, row_mask):
+        """Evaluate only host-selected observation rows; inactive rows carry the exact baseline."""
+        return self.evaluate(unit_point, (row_indices, row_mask))
+
+    def evaluate(self, unit_point, selected=None):
         jax, jnp = models.jax, models.jnp
         point = jnp.asarray(unit_point, dtype=jnp.float64)
         if point.shape != (6,):
@@ -175,15 +196,15 @@ class BackgroundPlanetUnitIntegrand:
                         temperature, _mass[index], radii[index], mh, av)
                     profile = component.angular_profile
                     host_coefficients = jnp.stack((component.u1, component.u2))
-                instantaneous, valid = _quadratic_disc_flux(self.time, self.period_days, k, axis,
-                                                            ecc, argp, inc, host_coefficients,
-                                                            angular_profile=profile)
-                model = jnp.sum(instantaneous.reshape(-1, self.weights.shape[-1]) * self.weights, axis=1)
+                model, valid, hidden = self._exposures(lambda time: _quadratic_disc_flux(
+                    time, self.period_days, k, axis, ecc, argp, inc, host_coefficients,
+                    angular_profile=profile, with_hidden=True), selected)
                 companion_flux = fractions[index] / (1.0 - fractions[index])
                 dilution = 1.0 / companion_flux if self.hosted else companion_flux
                 model = (model + dilution) / (1.0 + dilution)
-                likelihood = (self.baseline(model) if self.baseline is not None else
-                              -0.5 * jnp.sum((self.flux - model) ** 2 / self.sigma ** 2))
+                dip = None if self.row_teff is None else hidden / (1.0 + dilution) * maximum_planet_light(
+                    k, axis, ecc, argp, self.row_teff[index], jnp)
+                likelihood = _planet_log_likelihood(self.baseline, self.flux, self.sigma, model, dip)
                 value = likelihood + jnp.log(band)
                 valid = valid & profile_valid & jnp.isfinite(value)
                 return UnitIntegrandEvaluation(jnp.where(valid, value, jnp.nan), valid, clamped[index])

@@ -2,7 +2,9 @@
 
 Torres, Andersen & Gimenez (2010), A&ARv 18, 67,
 DOI 10.1007/s00159-009-0025-1, spans 0.26-40 Msun.  The cool-dwarf branch is
-the retained uncalibrated scenario grid over 0.1-0.63 Msun.  Out-of-domain
+the retained uncalibrated scenario grid over 0.1-0.63 Msun, continued to
+0.075 Msun with Baraffe et al. (2015), A&A 577, A42,
+DOI 10.1051/0004-6361/201425481, at 5 Gyr.  Out-of-domain
 masses must fail closed rather than extrapolate.
 """
 
@@ -14,18 +16,20 @@ import pytest
 from trex.stellar.stellar_relations import (
     STELLAR_RELATIONS_CDWRF_MASS_BOUNDARY_SOLAR,
     STELLAR_RELATIONS_MASS_MAX_SOLAR,
+    STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR,
     STELLAR_RELATIONS_MASS_MIN_SOLAR,
     stellar_relations,
 )
 
 
 def test_named_mass_domain_constants_exported():
-    assert STELLAR_RELATIONS_MASS_MIN_SOLAR == pytest.approx(0.1)
+    assert STELLAR_RELATIONS_MASS_MIN_SOLAR == pytest.approx(0.075)
+    assert STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR == pytest.approx(0.1)
     assert STELLAR_RELATIONS_MASS_MAX_SOLAR == pytest.approx(40.0)
     assert STELLAR_RELATIONS_CDWRF_MASS_BOUNDARY_SOLAR == pytest.approx(0.63)
 
 
-@pytest.mark.parametrize("mass", [0.1, 0.3, 0.63, 1.0, 40.0])
+@pytest.mark.parametrize("mass", [0.075, 0.1, 0.3, 0.63, 1.0, 40.0])
 def test_in_domain_masses_return_finite_positive_radius_and_temperature(mass):
     radii, teffs = stellar_relations(np.array([mass]))
     assert radii.shape == teffs.shape == (1,)

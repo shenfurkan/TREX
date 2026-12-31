@@ -73,7 +73,7 @@ availability conditions are in [Scenarios](scenarios.md).
 | Argument of periastron `ω` | uniform 0–360 | degrees |
 | Eclipsing-pair mass ratio `q = M_2/M_1` | `p(q) ∝ q^0.3` below `q = 0.3`, `q^-0.5` above, plus a twin excess above `q = 0.95` with `F_twin = 0.30` | Moe & Di Stefano (2017); solar-type short-period calibration |
 | Bound-companion mass ratio `q` | the same three-segment form, with the large-q slope steepened by −0.3 per dex above `log10(P/day) = 5`, and `F_twin = 0.30 − 0.15 log10(M_1/M_sun)` tapering from `log10(P/day) = 1` to a mass-dependent cutoff | Moe & Di Stefano (2017) Eqs. 5–9 |
-| Stellar mass-ratio floor | `max(0.1, 0.1/M_1)`, so the secondary is at least 0.1 `M_sun` | mass ratio; per draw |
+| Stellar mass-ratio floor | bound companions: `max(0.1, 0.1/M_1)`, at least 0.1 `M_sun`. Eclipsing secondaries of a primary from 0.6 `M_sun` up: `0.075/M_1`; between the two floors the law counts 3/19 | mass ratio; per draw; the factor from Triaud et al. (2017), see [Eclipsing binary](#eclipsing-binary-on-the-target-eb-ebx2p) |
 
 The 0.63 `M_sun` radius-prior boundary is a TREX modelling choice. Giacalone et
 al. use 0.63 `M_sun` for their stellar-property relations (Section 2.3), but the
@@ -143,7 +143,19 @@ power law and twin excess of Moe & Di Stefano (2017). The eclipsing pair uses
 their short-period law with `p(q) ∝ q^0.3` below `q = 0.3`, `p(q) ∝ q^-0.5`
 above, and a twin excess above `q = 0.95` with short-period fraction 0.30 at
 1 `M_sun`. The support floor is resolved against each draw's own host mass, so
-the secondary cannot fall below the stellar mass–radius domain (0.1 `M_sun`).
+the secondary cannot fall below the stellar mass–radius domain.
+
+A star of 0.075 to 0.12 `M_sun` has the size of Jupiter, and its eclipse looks
+like the transit of a giant planet. From a primary of 0.6 `M_sun` up the
+secondary may be as light as 0.075 `M_sun`. Such stars are rarer than the law
+says: around F, G and K stars with transit-like eclipses, Triaud et al. (2017)
+([DOI 10.1051/0004-6361/201730993](https://doi.org/10.1051/0004-6361/201730993))
+have 3 companions between `0.075/M_1` and `max(0.1, 0.1/M_1)`, where 19 would
+follow from their 57 up to `q = 0.2`. TREX multiplies the law by 3/19 there; the
+68 % range of that count is 0.07 to 0.31. Below 0.1 `M_sun` the radius and
+temperature follow Baraffe et al. (2015)
+([DOI 10.1051/0004-6361/201425481](https://doi.org/10.1051/0004-6361/201425481))
+at 5 Gyr. Lighter primaries, for which no such count exists, keep 0.1 `M_sun`.
 The secondary radius and temperature come from the same
 mass–radius–temperature relations used for bound companions.
 
@@ -315,6 +327,24 @@ where `F_1` and `F_2` are each body's normalized shape (unity outside its own
 eclipse). A bare pair is the `c = 0`, `h = 1` case; a diluted planet is the
 `r = 0` case.
 
+A planet's own light is treated the same way for every planet scenario. With `k`
+the radius ratio, `r` the star-planet distance at superior conjunction in stellar
+radii and `T` the host's temperature, the deepest dip it can give is
+
+```text
+δ_max = k² max[ (2/3)/r², B(T_day)/B(T) ],   T_day = T (2/3)^(1/4) / √r
+```
+
+`B` being the TESS-band brightness. Light is either reflected or absorbed and
+radiated again, so the larger of the two extremes counts: a white sphere, or a
+black day side that keeps its heat (Wong et al. 2021, Eqs. 1-2). Of fourteen
+companions whose eclipse TESS has measured (Wong et al. 2020, 2021), thirteen lie
+below this limit and the brown dwarf KELT-1 b 1.4σ above it. Albedo and heat
+transport are unknown, so the dip's depth has equal weight from zero to `δ_max`. The dip
+enters the model linearly, which makes the average over its depth exact and adds
+no sampled parameter. Only the planet's disc behind the star counts; the slow
+change of its light along the orbit is not modelled.
+
 The transit shape depends on the impact parameter, the radius ratio and limb
 darkening. A central transit of a small body is approximately a flat-bottomed
 box of fractional depth `k²`; limb darkening rounds the bottom, and a grazing
@@ -480,7 +510,11 @@ The production `σ` is calibrated once on the native, unfolded cadence:
 `β` the Pont et al. (2006) binned-RMS factor at `T14/cadence`. `trex.toi`
 multiplies each sector's own factor into that sector's `σ` once, before folding,
 and every scenario uses the result; the record also keeps the largest factor as
-`native_uncertainty_factor`, for information. A sector that cannot support the
+`native_uncertainty_factor`, for information. Scatter that repeats over a few
+orbits, such as scattered light, survives this and folds into the baseline, so
+`trex.toi` then compares the folded points outside both eclipse windows with their median
+and multiplies all errors by the square root of their reduced chi-square when it
+is above one. A sector that cannot support the
 estimate defers; TREX never falls back to `β = 1`.
 The default calibration mask assumes a circular phase-0.5 secondary; declare
 a measured eccentric secondary through `event_windows`.
@@ -673,6 +707,30 @@ P_i = exp(lnZ_i + lnΠ_i − logsumexp_j(lnZ_j + lnΠ_j))
 where `Π_i` is the period factor. The normalization is done in log space. The
 probability vector sums to one when the status is `ok`.
 
+### The target's velocity scatter
+
+`EB`, `PEB`, `DEB` and their `x2P` variants put a star in orbit around the
+target. Their `lnZ` carries one more term when Gaia DR3 measured the target's
+velocity often enough:
+
+```text
+ln W_i = ln ⟨ L(s | K_d) / L(s | 0) ⟩ over the scenario's weighted draws d
+```
+
+`s` is the scatter between Gaia's visits and `K_d` the velocity amplitude that
+draw's companion mass, host mass and period give the target. Gaia publishes no
+single visits; `s` and the noise of one visit follow from the visit count, the
+velocity error and its goodness of fit (Katz et al. 2023, A&A 674, A5, DOI
+10.1051/0004-6361/202244220). The phases of the visits are unknown and averaged
+over. Stars also scatter for other reasons, such as spots and rotation; how much
+is taken from 1,086 hosts of transiting planets, in units of one visit's noise.
+
+`K_d` is reduced by the companion's own light and by an unresolved third star in
+the same spectrum, so a pair of equal stars gets no weight. No weight is given
+below 10 visits, outside 3,900 to 8,000 K or fainter than G_RVS 12, where Katz et
+al. do not support the values; `velocity_evidence` gives the reason. Every other
+scenario is compared with a star that does not move.
+
 `FPP` is the direct sum over every scenario except `TP`, `PTP` and `DTP`:
 
 ```text
@@ -831,10 +889,9 @@ BlackJAX nested slice sampling is tried first on a GPU, as described above.
 `TREX_NESTED_ESTIMATOR=dynesty` turns it off. Its status in this version:
 
 - It runs at 3,200 live points, with a logical-call ceiling derived from the live
-  count and dimension: four rounded-up whole-million reservations in four to six
-  dimensions (12,000,000 in four and five, 16,000,000 in six), and five in seven
-  and eight (20,000,000 and 25,000,000), so those runs keep one complete deletion
-  batch available after four oversized reservations.
+  count and dimension: eight rounded-up whole-million reservations (24,000,000 in
+  four and five dimensions, 32,000,000 in six and seven, 40,000,000 in eight). It
+  only stops a run that does not converge; a converged run ends before it.
   A lower explicit live count is refused; a higher one is honoured but is not
   labelled calibrated.
 - It passed preregistered synthetic controls with a known answer: a
@@ -946,9 +1003,17 @@ whether the result applies to a given signal.
 - **The scenario inventory is fixed.** Explanations outside it receive no
   probability mass. The net effect of an omitted population on FPP has no fixed
   sign.
-- **A transit does not weigh the object.** Eclipsing stars start at 0.1 solar
-  masses, so a brown dwarf or a lighter star of planetary size counts as a planet.
-  A Jupiter-sized candidate needs a mass measurement.
+- **A transit does not weigh the object.** Eclipsing stars start at 0.075 solar
+  masses, so a brown dwarf of planetary size counts as a planet.
+  Gaia's velocity scatter (section 8) exposes many of them, but not around faint,
+  hot or rarely visited stars. A Jupiter-sized candidate needs a mass measurement.
+- **The velocity weight has limits.** It assumes circular orbits. The ordinary
+  scatter comes from stars with confirmed planets, most of which had already passed
+  a velocity check, so a very active star can look more suspicious than it is. On
+  353 confirmed giant planets, each left out of its own comparison, the weight spoke
+  against a companion of 0.1 to 0.2 solar masses by more than 3 nats for 338 and for
+  one by more than 3 nats for 4. For few effective draws its error is part of
+  `sampling_uncertainty`.
 - **Mixed exposure times.** The route that weighs observations with different
   exposure times together has not yet given a final FPP on a real star.
 - **Weak transits.** Giacalone et al. (2021, Section 4) found that FPP alone did
@@ -1023,6 +1088,7 @@ whether the result applies to a given signal.
 | Transit and eclipse model | Mandel & Agol (2002), ApJ 580, L171, <https://doi.org/10.1086/345520>; Kreidberg (2015), PASP 127, 1161, <https://doi.org/10.1086/683602> |
 | Transit geometry and duration | Winn (2010), <https://doi.org/10.48550/arXiv.1001.2010>; Seager & Mallen-Ornelas (2003), ApJ 585, 1038, <https://doi.org/10.1086/346105> |
 | Planet eccentricity prior | Kipping (2013), MNRAS 434, L51, <https://doi.org/10.1093/mnrasl/slt075> |
+| Limit of a planet's own light | Wong et al. (2021), AJ 162, 127, Eqs. 1-2, <https://doi.org/10.3847/1538-3881/ac0c7d>; Cowan & Agol (2011), ApJ 729, 54, Eq. 4, <https://doi.org/10.1088/0004-637X/729/1/54> |
 | Binary periods, mass ratios, eccentricities, companion frequency | Moe & Di Stefano (2017), ApJS 230, 15, <https://doi.org/10.3847/1538-4365/aa6fb6> |
 | M-dwarf companions | Winters et al. (2019), AJ 157, 216, <https://doi.org/10.3847/1538-3881/ab05dc>; Reggiani & Meyer (2013), A&A 553, A124, <https://doi.org/10.1051/0004-6361/201321631> |
 | Hierarchical stability | Mardling & Aarseth (2001), MNRAS 321, 398, <https://doi.org/10.1046/j.1365-8711.2001.03974.x> |

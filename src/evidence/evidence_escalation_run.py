@@ -31,6 +31,7 @@ from trex.evidence.evidence_escalation_calls import (
     _population_blocks,
     _scenario_seeds,
     _target_plan_entry,
+    _velocity_weight,
     _blackjax_likelihood_call_cap,
     _blackjax_live_points,
     NestedEvidenceUnavailableError,
@@ -111,6 +112,7 @@ def run_nested_escalation(
     joint_observations=None,
     target_distribution=None,
     unresolved_refinements: Optional[Mapping[int, float]] = None,
+    velocity_log_weights: Optional[Mapping[int, float]] = None,
     folded: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     """Re-integrate finite sub-floor scenarios with nested sampling.
@@ -213,7 +215,8 @@ def run_nested_escalation(
     for index in failures:
         if index < N_TARGET_SCENARIOS:
             plan = _target_plan_entry(
-                index, **({"target_distribution": target_distribution} if target_distribution is not None else {}))
+                index, **({"target_distribution": target_distribution} if target_distribution is not None else {}),
+                **_velocity_weight(velocity_log_weights, index))
             if plan is None:
                 continue
             plans[index] = plan

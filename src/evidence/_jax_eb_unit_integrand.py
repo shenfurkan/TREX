@@ -31,7 +31,8 @@ from trex.stellar import stellar_relations as stellar
 from trex.stellar_light import passband as bandpass
 from trex.foundation import physical_constants as physical
 from trex.populations import priors
-from trex.populations.mass_ratio_priors import broken_power_law_coefficients
+from trex.populations.mass_ratio_priors import broken_power_law_coefficients, small_q_area
+from trex.stellar.mass_ratio_floor import eclipsing_mass_ratio_floors
 from trex.evidence._jax_unit_integrand import UnitIntegrandEvaluation, _disc_flux_pair, _photometry_on_device
 from trex.foundation.constants import G, Msun, Rsun
 from trex.stellar_light import host_limb_darkening as ldc
@@ -142,7 +143,7 @@ class FixedHostEclipsingPairUnitIntegrand:
                                     for value in bandpass._tess_band_log_blackbody_flux())
         # The CPU inverse CDF's own coefficients (priors.sample_q), including the
         # documented ULP-safe hydrogen-burning floor. No interpolation of the inverse CDF.
-        self.q_floor = priors._stellar_mass_ratio_floor(self.host_mass)
+        self.q_floor = float(eclipsing_mass_ratio_floors(np.array([self.host_mass]))[0])
         if self.q_floor >= 1.0:
             raise ValueError("Moe mass-ratio prior has no support for this host")
         self.q_twin = priors.MOE2017_Q_TWIN_THRESHOLD
@@ -150,7 +151,7 @@ class FixedHostEclipsingPairUnitIntegrand:
         self.s = priors.MOE2017_Q_SLOPE_HIGH + 1.0
         coefficients = broken_power_law_coefficients(
             np.array([self.q_floor]), np.array([priors.MOE2017_Q_SLOPE_HIGH]),
-            np.array([priors.MOE2017_TWIN_FRACTION]))
+            np.array([priors.MOE2017_TWIN_FRACTION]), eclipsing=True)
         (self.steep_lower, _twin_lower, self.a1, self.a2,
          self.i1, self.i2, self.i3) = (float(value[0]) for value in coefficients)
         self.splines = _stellar_splines_on_device(device)
@@ -187,7 +188,7 @@ class FixedHostEclipsingPairUnitIntegrand:
     def _mass_ratio(self, quantile):
         jnp = models.jnp
         target = quantile * (self.i1 + self.i2 + self.i3)
-        first = (target * (self.p1 + 1.0) + self.q_floor ** (self.p1 + 1.0)) ** (1.0 / (self.p1 + 1.0))
+        first = (small_q_area(target, self.q_floor, jnp) * (self.p1 + 1.0) + self.q_floor ** (self.p1 + 1.0)) ** (1.0 / (self.p1 + 1.0))
         second = jnp.exp(jnp.log(self.steep_lower) + jnp.log1p(
             (target - self.i1) / self.a1 * self.s / self.steep_lower ** self.s) / self.s)
         twin_lower = jnp.maximum(self.q_twin, self.q_floor)

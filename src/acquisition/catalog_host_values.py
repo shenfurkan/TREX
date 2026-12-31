@@ -284,7 +284,7 @@ def flame_neighbor_properties(neighbor, source_id):
 def tic_neighbor_values(tic_record, source_id):
     """Admit retained TIC v8 mass/radius only within the stellar-relation domain."""
     import numpy as np
-    from trex.stellar.stellar_relations import validate_stellar_masses
+    from trex.stellar.stellar_relations import STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR, validate_stellar_masses
     from .tic import TIC_NEIGHBOR_METHOD
 
     if tic_record is None:
@@ -296,6 +296,8 @@ def tic_neighbor_values(tic_record, source_id):
         mass_solar = finite_number(entry.get("mass_solar"), "neighbor TIC mass", positive=True)
         radius_solar = finite_number(entry.get("radius_solar"), "neighbor TIC radius", positive=True)
         validate_stellar_masses(np.array([mass_solar]))
+        if mass_solar < STELLAR_RELATIONS_HOST_MASS_MIN_SOLAR:
+            return None
     except (SceneBuildError, ValueError):
         return None
     return {

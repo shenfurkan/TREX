@@ -78,9 +78,7 @@ _MAXIMUM_ESCALATED_SCENARIOS_PER_RUN: int = 18
 # default and cap above.
 # A batched deletion reserves (N/2) * 3d * 111 logical calls before dispatch; at
 # N=3,200, d=4 that is 2,131,200, so the old 2,000,000 cap forced the scalar path.
-# Four reservations rounded up to whole millions gives 12,000,000 here; the
-# seven- and eight-dimensional reservations receive five rounded-up reservations
-# so one complete batch remains available after four oversized reservations.
+# Eight reservations rounded up to whole millions give 24,000,000 here.
 # Reservations under one million get twice themselves.
 _BLACKJAX_SAMPLER_NAME: str = "blackjax-nss-experimental"
 
@@ -212,7 +210,7 @@ def _is_support_unreachable(
     return str(state.get("state")) in _SUPPORT_UNREACHABLE_STATES
 
 
-def _target_plan_entry(index: int, target_distribution=None) -> Optional[dict]:
+def _target_plan_entry(index: int, target_distribution=None, velocity_log_weight=0.0) -> Optional[dict]:
     """Nested call shape for one target-hosted scenario index, or ``None``."""
     if index >= N_TARGET_SCENARIOS:
         return None
@@ -237,10 +235,15 @@ def _target_plan_entry(index: int, target_distribution=None) -> Optional[dict]:
         "use_flat_priors": bool(use_flat_priors),
         "population": population,
         "hosted": hosted,
-        "log_prior": 0.0,
+        "log_prior": velocity_log_weight,
         **({"host_distribution": target_distribution}
            if target_distribution is not None and hosted != "background" else {}),
     }
+
+
+def _velocity_weight(weights, index) -> dict:
+    """The first stage's velocity weight of one target scenario, for its refined evidence."""
+    return {"velocity_log_weight": weights[index]} if weights and index in weights else {}
 
 
 def _neighbor_plan_entry(index, neighbors, target_feh, observed_depth_fraction, stellar_light=None,
@@ -267,7 +270,7 @@ def _neighbor_plan_entry(index, neighbors, target_feh, observed_depth_fraction, 
            if joint_observations is not None else {}),
         **({"host_distribution": host["stellar_parameter_distribution"]}
            if "stellar_parameter_distribution" in host else {}),
-        **({key: host[key] for key in ("stellar_light", "target_teff_k")} if stellar_light is not None else {}),
+        **{key: host[key] for key in ("stellar_light", "target_teff_k") if key in host},
     }
 
 
@@ -425,6 +428,7 @@ def _nested_call(
             u2=plan["host_u2"],
             target_aperture_flux_fraction=plan["aperture_flux_fraction"],
             target_feh=plan.get("target_feh", target_feh),
+            host_teff_k=plan["target_teff_k"],
         )
         distribution = plan.get("host_distribution")
         if distribution is not None:
@@ -468,7 +472,8 @@ def _nested_call(
         common["population"] = block
     if importance_posterior is not None:
         common["importance_posterior"] = importance_posterior
-    if (plan["kind"] == "eb" or stellar_light is not None) and "host_mass" not in plan and target_teff_k is not None:
+    # A pair needs it for its light ratio, a planet for the light it can give itself.
+    if "host_mass" not in plan and target_teff_k is not None:
         common["host_teff_k"] = target_teff_k
     runtime = _escalation_runtime.get()
     directory, deadline, costs = runtime if runtime is not None else (None, float("inf"), [])

@@ -73,6 +73,7 @@ from trex.populations.mass_ratio_priors import (
 from trex.stellar.mass_ratio_floor import (
     _stellar_mass_ratio_floor as _stellar_mass_ratio_floor,
     _stellar_mass_ratio_floors as _stellar_mass_ratio_floors,
+    eclipsing_mass_ratio_floors as eclipsing_mass_ratio_floors,
 )
 from trex.populations.companion_priors import (
     moe2017_cumulative_companion_frequency as moe2017_cumulative_companion_frequency,
@@ -345,7 +346,7 @@ def sample_q(x: np.ndarray, M_s: float) -> np.ndarray:
         )
     return _sample_broken_power_law_mass_ratio(
         x,
-        _stellar_mass_ratio_floor(M_s), MOE2017_Q_SLOPE_HIGH, MOE2017_TWIN_FRACTION,
+        eclipsing_mass_ratio_floors(np.array([M_s]))[0], MOE2017_Q_SLOPE_HIGH, MOE2017_TWIN_FRACTION,
     )
 
 
@@ -384,10 +385,11 @@ def host_mass_ratio_inverse_cdf(host_mass_solar: np.ndarray):
             "Moe & Di Stefano mass-ratio prior has no valid q support for this primary mass"
         )
     return _broken_power_law_mass_ratio_inverse(
-        _stellar_mass_ratio_floors(masses),
+        eclipsing_mass_ratio_floors(masses),
         MOE2017_Q_SLOPE_HIGH,
         MOE2017_TWIN_FRACTION,
         masses.shape,
+        eclipsing=True,
     )
 
 
@@ -401,7 +403,7 @@ def _sample_broken_power_law_mass_ratio(
     population above ``MOE2017_Q_TWIN_THRESHOLD`` -- with ``q_min``, ``p2``, and
     ``F_twin`` all resolved per draw.
     """
-    return _broken_power_law_mass_ratio_inverse(q_min, p2, F_twin, u.shape)(u)
+    return _broken_power_law_mass_ratio_inverse(q_min, p2, F_twin, u.shape, eclipsing=True)(u)
 
 
 # Log-prior for background stars  (TRILEGAL-based)

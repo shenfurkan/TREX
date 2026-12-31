@@ -36,6 +36,8 @@ GAIA_SOURCE_FIELDS = {
     "pmdec_error": "e_pmDE", "parallax_over_error": "RPlx",
     "phot_g_mean_flux_over_error": "RFG", "phot_bp_mean_flux_over_error": "RFBP",
     "phot_rp_mean_flux_over_error": "RFRP",
+    "rv_nb_transits": "o_RV", "radial_velocity_error": "e_RV", "rv_renormalised_gof": "RVgof",
+    "rv_template_teff": "RVtempTeff", "grvs_mag": "GRVSmag",
 }
 GAIA_AP_FIELDS = {
     "source_id": "Source",

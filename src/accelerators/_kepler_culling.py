@@ -294,7 +294,7 @@ def _packed_row_kernel(window_kernel):
 def _draw_windows(meta, draws, *, secondary):
     """Active rows of every draw of a Monte Carlo batch and their number."""
     def rows(draw):
-        radius = draw["reb_arr"] if secondary else draw["rp_arr"] * Rearth / Rsun
+        radius = draw["reb_arr"] if "reb_arr" in draw else draw["rp_arr"] * Rearth / Rsun
         active = _active_rows(meta, draw["ecc_arr"], draw["w_arr"], draw["a_cm_arr"] / (draw["R_host_arr"] * Rsun),
                               radius / draw["R_host_arr"], secondary=secondary)
         # The kernel of a draw with any nonfinite input has to see every row.
@@ -319,7 +319,8 @@ class _WindowedBatchEvaluator(BatchEvaluator):
         super().__init__(jax_module, jnp_module, kernel, shared, draws, elements_per_draw,
                          static_arguments=static_arguments)
         self.kernel_on_rows = _packed_row_kernel(window_kernel)
-        self.secondary = family == "eb"
+        # A planet's own light is hidden at superior conjunction, where a pair has its second eclipse.
+        self.secondary = family == "eb" or "light_arr" in draws
         self.window_meta = window_meta
         self.window_static = tuple((name, shared[name]) for name in ("nsamples", "secondary_to_host", "fold_shift_days")
                                    if name in shared)

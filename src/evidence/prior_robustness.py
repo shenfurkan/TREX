@@ -199,7 +199,7 @@ def _evidence_errors(result, count: int) -> np.ndarray:
               if "reported_log_evidence_error_nats" in record}
     importance = {name: record for name, record in records.items()
                   if "log_evidence_error_nats" in record}
-    return _scenario_log_evidence_errors(count, ess, nested, importance)
+    return _scenario_log_evidence_errors(count, ess, nested, importance, dict(enumerate(result.scenario_fits)))
 
 
 def _family_record(family: Mapping[str, Any], factors: np.ndarray, probs: np.ndarray,

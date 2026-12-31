@@ -45,7 +45,7 @@ planet and the same light curve could look promising in one run and hopeless in 
 |---|---|
 | TRICERATOPS 1.1.0, 1,000,000 draws | 0.03, 0.15, 0.15, 0.44, 0.74 |
 | TRICERATOPS 1.1.0, 5,000,000 draws | 0.10, 0.12, 0.14, 0.18, 0.31 |
-| TREX, an earlier version (one run today gives 0.064) | 0.078, 0.078, 0.078, 0.078, 0.078 |
+| TREX, an earlier version (one run today gives 0.067) | 0.078, 0.078, 0.078, 0.078, 0.078 |
 
 **Where the luck comes in.** Imagine throwing a million darts at a wall with your eyes closed.
 Only the few that land on the target tell you anything. For a difficult star, with very precise
@@ -63,8 +63,8 @@ real one. There are 15 explanations for the target and three more for every neig
 cause the dip, each with at least a million systems. The systems do not depend on each other, which is
 exactly the work a GPU is good at: it calculates thousands of them at the same time.
 
-Half of 40 known stars finished within **12 minutes** on two NVIDIA T4 cards, two stars at a time. The average
-was 13 minutes, the shortest 5 and the longest 32. Without a GPU the same calculation takes hours:
+Half of 24 known stars finished within about **12 minutes** on two NVIDIA T4 cards, two stars at a time. The average
+was 16 minutes, the shortest 5 and the longest 35. Without a GPU the same calculation takes hours:
 
 | Star | Two T4 cards, shared with a second star | Four processor cores |
 |---|---|---|
@@ -186,6 +186,9 @@ that the TESS data alone leave another explanation open.
   the other.
 - **It lets the data speak about the second eclipse.** TREX looks for it at the moment it is due. If
   TESS was not observing then, the explanation is not punished for it.
+- **It asks whether the star moves.** A small star can be the size of Jupiter, and light alone does not
+  weigh it. It does pull its host back and forth by kilometres per second. Where Gaia measured the
+  host's velocity often enough, TREX weighs that too.
 - **It knows the neighbourhood.** Neighbours come from Gaia and are moved to where they were on the
   date of the observation. The stars behind the target are simulated for its own place in the sky, with
   the dust found there.
@@ -232,9 +235,11 @@ FPP. If we have misread something, please tell us. Equations and sources are on 
 | Triple systems | companions beyond a fixed period (10 or 2,500 days) | only triples that are dynamically stable |
 | Eccentric orbits | as we read the code, the light curve uses 90° minus the angle that sets the impact parameter | the same angle for both |
 | Second eclipse of a binary | rejected when it should exceed 1.5 sigma, whether or not it was observed | compared with the data at the time it should occur; if that time was not observed, the binary is not penalized |
+| A planet's own light | none: a planet is dark | a hot planet may lose light behind its star, up to the most its size and orbit allow; a binary whose second eclipse is that shallow is not exposed by it |
+| Motion of the target star | not used | Gaia DR3's scatter between velocity visits weighs every explanation in which a star orbits the target (3,900-8,000 K, G_RVS up to 12, at least 10 visits) |
 | Near-twin binary at twice the period | the depth of the other eclipse is computed and not used | odd and even transits are compared separately |
 | Limb darkening | solar metallicity for every star; a binary uses the primary's | each star's own metallicity where known; each star of a binary its own |
-| Noise | one value for the curve | one per point; `trex.toi` measures it sector by sector |
+| Noise | one value for the curve | one per point; `trex.toi` measures it sector by sector and once more on the folded curve |
 | Binned light curves | exposure time only | exposure time and bin width |
 | Which star dims | flux share and light curve | also the TESS images in and out of transit (Bryson et al. 2013; compare Hadjigeorghiou & Armstrong 2024); this weight is not calibrated, so the FPP without it is reported beside the result |
 | Sampling | one round of random draws | 1,000,000 draws, partly aimed by the measured depth and duration, then up to 1,000,000 more where the evidence lies, then nested sampling if needed |
@@ -262,23 +267,35 @@ its result.
 
 | TOI | Known as | FPP | NFPP | Minutes |
 |---|---|---|---|---|
-| 5960.01 | planet | < 1e-15 | < 1e-15 | 9.4 |
-| 5793.01 | planet | 0.00025 | < 1e-15 | 14.1 |
-| 834.01 | planet | < 1e-15 | < 1e-15 | 12.3 |
-| 490.01 | planet | 0.0007 | < 1e-15 | 8.7 |
-| 7058.01 | planet | 0.0064 | < 1e-15 | 16.7 |
-| 1201.01 * | planet | 0.034 | 2e-12 | 6.8 |
-| 620.01 | planet | 0.064 | < 1e-15 | 14.9 |
-| 1432.01 * | planet | 0.043 | 1e-12 | 21.6 |
-| 390.01 | false positive | 1.000 | 0.002 | 11.6 |
-| 2541.01 * | false positive | 1.000 | 1.000 | 5.2 |
+| 5960.01 | planet | 3e-13 | < 1e-15 | 12.0 |
+| 5793.01 | planet | 2e-12 | < 1e-15 | 34.5 |
+| 834.01 | planet | < 1e-15 | < 1e-15 | 34.0 |
+| 490.01 | planet | 0.0012 | < 1e-15 | 10.6 |
+| 7058.01 | planet | 0.10 | < 1e-15 | 12.4 |
+| 1201.01 * | planet | 0.033 | 2e-12 | 7.3 |
+| 620.01 | planet | 0.067 | < 1e-15 | 17.3 |
+| 1432.01 * | planet | 0.043 | 1e-12 | 11.0 |
+| 390.01 | false positive | 1.000 | 0.0009 | 20.4 |
+| 2541.01 * | false positive | 1.000 | 1.000 | 5.4 |
 
-Measured on 27 December 2026 with the 1.0.5 development build, two stars at a time sharing two T4
-cards, downloads not included. Each run used 3.2-4.4 GB of memory.
+Measured on 31 December 2026 with the 1.0.6 development build, two stars at a time sharing two T4
+cards, downloads not included. Each run used 2.8-5.3 GB of memory.
 
 For comparison, Giacalone et al. (2021) call a signal validated when FPP < 0.015 and NFPP < 0.001,
 and a likely planet when FPP < 0.5 and NFPP < 0.001. Those limits were set for TRICERATOPS and have not
 been calibrated for TREX.
+
+**1.0.6 is slower on some stars.** These ten took 121 minutes together with 1.0.5 and 165 now. TOI-5793 and TOI-834, at 14
+and 12 minutes before, account for nearly all of it: their planet explanations now need the slower method.
+
+**1.0.6 is less sure of some planets than 1.0.5 was.** Of the sixteen planets in this table and the next, 1.0.5 gave
+eight an FPP below 0.015; 1.0.6 gives six. TOI-6546 and TOI-7058 moved up. 1.0.5 set
+the light level outside the eclipses a little too high, which could hide the shallow second dip of a small star:
+TOI-6546 gives 0.03 with that level and 0.35 with the right one. 1.0.5 also had no eclipsing star lighter than a tenth of
+its host: TOI-7058 went from 0.03 to 0.10 when those were added. The data had not ruled these stars out.
+
+**This is not an independent test.** We ran these stars again and again while we repaired TREX. That it catches all
+eight false positives in the two tables does not say how many unknown ones it would catch.
 
 \* The image comparison was developed on these three stars, so they are not independent evidence for
 it. We then tested it on thirty other TOIs with a close neighbour, drawn by a rule written beforehand: it pointed
@@ -287,32 +304,33 @@ The two it missed have neighbours 3 and 7 arcseconds away, well inside one 21-ar
 
 ### Beside TRICERATOPS
 
-We gave both programs the same fourteen known stars, fresh 1.0.5 prepared
-workspaces, a light curve folded from the same sectors and one million draws
-per scenario, with the aperture light removed once. TRICERATOPS 1.1.0 ran
-five times with different random numbers, TREX once. The cells show FPP,
+We gave both programs the same fourteen known stars, a light curve folded from
+the same sectors and one million draws per scenario, with the aperture light
+removed once. TRICERATOPS 1.1.0 ran five times with different random numbers on
+light curves prepared with version 1.0.5. TREX ran once, in its present version,
+and sets the light level outside the eclipses itself. The cells show FPP,
 with NFPP where it changes the reading. TOI-1358 and 1536 stopped in TRICERATOPS
 itself (`lnZ_SEB`).
 
 | TOI | Known as | TREX | TRICERATOPS, five runs |
 |---|---|---|---|
-| 6101.01 | planet | 0.0002 | 0 in all (max 1e-14) |
-| 6434.01 | planet | 0.0025 | 0.0011 - 0.0077, NFPP 5e-6 |
-| 6546.01 * | planet | 0.013 | 0.0077 - 0.081 |
-| 5797.01 | planet | 0.039 | 1 in three, 0 in two |
-| 2548.01 | planet | 0.027 | 0 in all (max 4e-9) |
-| 7496.01 | planet | 0.056, NFPP 4.7e-5 | 0.38 - 0.43, NFPP 0.36 - 0.42 |
-| 5374.01 | planet | 0.40 | 6e-11 - 0.99 |
-| 5820.01 | planet | 0.52 | 0.0047 - 0.999, NFPP up to 0.999 |
+| 6101.01 | planet | 0.00009 | 0 in all (max 1e-14) |
+| 6434.01 | planet | 0.0029 | 0.0011 - 0.0077, NFPP 5e-6 |
+| 6546.01 * | planet | 0.37 | 0.0077 - 0.081 |
+| 5797.01 | planet | 0.028 | 1 in three, 0 in two |
+| 2548.01 | planet | 0.028 | 0 in all (max 4e-9) |
+| 7496.01 | planet | 0.12, NFPP 4.9e-5 | 0.38 - 0.43, NFPP 0.36 - 0.42 |
+| 5374.01 | planet | 0.51 | 6e-11 - 0.99 |
+| 5820.01 | planet | 0.47 | 0.0047 - 0.999, NFPP up to 0.999 |
 | 1645.01 | false positive | 1.000 | 1 in all |
 | 4217.01 | false positive | 1.000 | ~1 in all, NFPP 0.998 |
 | 1358.01 | false positive | 1.000 | stopped with an error |
 | 1536.01 | false positive | 1.000 | stopped with an error |
 | 3217.01 * | false positive | 1.000 | 0.24 - 0.73, NFPP 0.0006 - 0.0037 |
-| 5962.01 | false positive | 0.96 | 0.70 - 0.95, NFPP 0.10 - 0.85 |
+| 5962.01 | false positive | 0.98 | 0.70 - 0.95, NFPP 0.10 - 0.85 |
 
-All six false positives had TREX FPP of 0.96 or more. Of the eight planets with
-a completed 1.0.5 run, seven fell below the quoted likely-planet limits
+All six false positives had TREX FPP of 0.97 or more. Of the eight planets,
+seven fell below the quoted likely-planet limits
 in TREX; TRICERATOPS did so in all five runs for four of them (TOI-6101, 6434, 6546, 2548).
 TREX also used in-transit and out-of-transit images. Fourteen stars cannot
 establish a population rate.
@@ -322,7 +340,7 @@ not aligned.
 
 ## Where we are heading
 
-We want most stars to finish in under 15 minutes (30 of the 40 above already do), a proper
+We want most stars to finish in under 15 minutes (15 of the 24 above already do), a proper
 calibration on many more stars, and support for other telescopes. The physics of a transit is the same whoever is watching.
 TESS is today's data; Roman is the next we have in mind.
 

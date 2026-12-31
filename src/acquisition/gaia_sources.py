@@ -22,7 +22,8 @@ from .tpf import BTJD_REFERENCE_BJD
 # Positions, proper motions and epoch for target matching; magnitudes and fluxes
 # for flux ratios; the Lindegren et al. (2021) parallax zero-point inputs
 # (nu_eff_used_in_astrometry, pseudocolour, ecl_lat, astrometric_params_solved);
-# RUWE and the non_single_star bitmask as measured multiplicity context.
+# RUWE and the non_single_star bitmask as measured multiplicity context;
+# the radial-velocity columns for the scatter between visits.
 # A missing value stays null rather than being given a numerical default.
 GAIA_CONE_QUERY_FILE = "gaia_cone_query.json"
 GAIA_DR3_SOURCE_TABLE = gaia_table("source")
@@ -37,6 +38,7 @@ GAIA_SOURCE_COLUMNS = (
     "nu_eff_used_in_astrometry", "pseudocolour", "ecl_lat", "astrometric_params_solved",
     "ra_error", "dec_error", "pmra_error", "pmdec_error", "parallax_over_error",
     "phot_g_mean_flux_over_error", "phot_bp_mean_flux_over_error", "phot_rp_mean_flux_over_error",
+    "rv_nb_transits", "radial_velocity_error", "rv_renormalised_gof", "rv_template_teff", "grvs_mag",
 )
 
 
@@ -191,6 +193,11 @@ def normalize_and_match_gaia(rows, ra_deg, dec_deg, epoch_jyear, *, match_radius
             "pmdec_error_mas_per_year": _finite_float(row.get("pmdec_error")),
             "ruwe": _finite_float(row.get("ruwe")),
             "non_single_star": _finite_float(row.get("non_single_star")),
+            "rv_nb_transits": _finite_float(row.get("rv_nb_transits")),
+            "radial_velocity_error_km_s": _finite_float(row.get("radial_velocity_error")),
+            "rv_renormalised_gof": _finite_float(row.get("rv_renormalised_gof")),
+            "rv_template_teff_k": _finite_float(row.get("rv_template_teff")),
+            "grvs_mag": _finite_float(row.get("grvs_mag")),
         }
         for band in ("g", "bp", "rp"):
             source[f"phot_{band}_mean_mag"] = _finite_float(row.get(f"phot_{band}_mean_mag"))

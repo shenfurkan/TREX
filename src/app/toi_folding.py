@@ -183,7 +183,8 @@ def _folded(time, flux, sigma, sectors, period, epoch, duration, exposure):
     each bin, and the inverse variance each sector gave to each bin.
     """
     phase = (time - epoch + 0.5 * period) % (2.0 * period) - 0.5 * period
-    norm = np.median(flux)
+    # Eclipses pull the median of all points below the light level outside them.
+    norm = np.median(flux[_outside_eclipses(phase, period, duration)])
     transit_bins = max(2, int(np.ceil(duration / exposure)))
     baseline_bins = max(1, int(np.ceil((0.5 * period - 0.5 * duration) / (BASELINE_BIN_DURATION_FRACTION * duration))))
     orbit = np.concatenate((
@@ -200,6 +201,23 @@ def _folded(time, flux, sigma, sectors, period, epoch, duration, exposure):
               for sector in np.unique(sectors)}
     return (binned["time_days"][order], binned["flux"][order], binned["flux_err"][order],
             binned["response_days"][order], shares)
+
+
+def _outside_eclipses(phase_days, period, duration):
+    """Points outside the transit and outside half phase, where a second eclipse is signal and not scatter."""
+    away = np.abs((phase_days + 0.25 * period) % (0.5 * period) - 0.25 * period) > 0.5 * duration
+    return away if np.count_nonzero(away) > 1 else np.ones_like(away)
+
+
+def _baseline_scatter_factor(time_days, flux, sigma, period, duration):
+    """How many times wider than its errors the folded curve scatters outside the eclipses; 1 when it does not.
+
+    Slow scatter that repeats over a few orbits, such as scattered light, survives the per-sector calibration
+    and folds into bumps no scenario can fit; with errors that small the least bad misfit decides the result.
+    """
+    outside = _outside_eclipses(time_days, period, duration)
+    residual = (flux[outside] - np.median(flux[outside])) / sigma[outside]
+    return math.sqrt(max(float(np.sum(residual ** 2)) / (residual.size - 1), 1.0))
 
 
 def _event_depth_ppm(time_days, flux, sigma, period, duration):
