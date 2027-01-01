@@ -162,7 +162,15 @@ def _broken_power_law_mass_ratio_inverse(
         result[third] = I12[third] + A12[third] * _power_law_integral(twin_lower[third], q[third], s[third])
         return result / total
 
-    invert.cdf = cdf
+    def density(q: np.ndarray) -> np.ndarray:
+        """Prior density at mass ratios ``q``, zero outside the support."""
+        q = np.asarray(q, dtype=float)
+        weight = np.where(q < steep_lower, np.power(q, p1), A1 * np.power(q, p2) * np.where(q < q_twin, 1.0, A2))
+        if eclipsing:
+            weight = np.where((q < steep_lower) & (q < rare_companion_edge(q_min)), RARE_COMPANION_FACTOR, 1.0) * weight
+        return np.where((q >= q_min) & (q <= 1.0), weight / total, 0.0)
+
+    invert.cdf, invert.density = cdf, density
     return invert
 
 

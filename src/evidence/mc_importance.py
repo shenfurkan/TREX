@@ -24,7 +24,7 @@ from trex.evidence.importance_pilot import (
 )
 
 
-VERSION = "mc-pilot-defensive-v5"
+VERSION = "mc-pilot-defensive-v6"
 def stage_controls():
     return {
         "version": VERSION,

@@ -1,5 +1,7 @@
 """Likelihood parity with the float64 scalar integrand, per model precision, at refinement points."""
 
+from functools import partial
+
 import numpy as np
 import pytest
 
@@ -16,6 +18,7 @@ from trex.evidence import nested_evidence as nested
 from trex.evidence.evidence_escalation_calls import _target_plan_entry
 from trex.evidence.host_measure import CharacterizedHostIntegrand
 from trex.evidence.scenario_table import _SCENARIO_NAMES
+from trex.models import likelihoods
 
 
 # Use the fixed-seed relevant points that produced the largest old error in each scenario.
@@ -38,12 +41,45 @@ def scenario_populations():
     }
 
 
-# The float32 orbit and limb-darkening quadrature differ from the float64 flux by about
-# 1e-7 of the eclipse depth; at these contact points that is at most 1.7e-4 nat per draw.
-@pytest.mark.parametrize("precision, tolerance", [("float64", 1e-10), ("float32", 2e-4)])
+def _reference_with_rounding_budget(scalar, point, monkeypatch):
+    reference_flux = likelihoods.quadratic_limb_dark_flux
+    reference_likelihood = likelihoods._model_log_likelihood
+    parameters = scalar.prior_transform(point)
+    curves = []
+
+    def record_model(model, flux, sigma, baseline_likelihood):
+        curves.append(model)
+        return reference_likelihood(model, flux, sigma, baseline_likelihood)
+
+    def displaced_flux(separation, radius_ratio, u1, u2, *, direction):
+        # Near conjunction the mixed-precision orbit resolves 1e-6 primary radii.
+        # In the smaller disc's frame the same displacement is proportionally larger.
+        displacement = direction * 1e-6 * max(1.0, radius_ratio)
+        return reference_flux(np.maximum(0., separation + displacement), radius_ratio, u1, u2)
+
+    with monkeypatch.context() as reference:
+        reference.setattr(likelihoods, "_model_log_likelihood", record_model)
+        expected = scalar.log_likelihood(parameters)
+        nominal = np.asarray(curves)
+        deviations = []
+        for direction in (-1, 1):
+            reference.setattr(likelihoods, "quadratic_limb_dark_flux", partial(displaced_flux, direction=direction))
+            curves.clear()
+            scalar.log_likelihood(parameters)
+            deviations.append(np.abs(np.asarray(curves) - nominal))
+
+    observations = scalar.base if isinstance(scalar, CharacterizedHostIntegrand) else scalar
+    # The Gaussian bound holds at every planet light level: model flux is linear in it.
+    flux_error = np.max(deviations, axis=(0, 1)) + (1.0 - nominal.min()) * 1e-7
+    error = flux_error / observations.sigma
+    residual = np.max(np.abs(observations.flux - nominal), axis=0) / observations.sigma
+    return expected, float(np.sum(error * (residual + 0.5 * error)))
+
+
+@pytest.mark.parametrize("precision", ["float64", "float32"])
 @pytest.mark.parametrize("scenario", _CONTACT_POINTS)
 def test_cpu_native_occultation_matches_the_scalar_integrand_at_the_same_unit_points(
-        scenario, precision, tolerance, scenario_populations, monkeypatch):
+        scenario, precision, scenario_populations, monkeypatch):
     monkeypatch.setattr(_jax_runtime, "MONTE_CARLO_PRECISION", precision)
     neighbor = scenario.startswith("N")
     if neighbor:
@@ -71,12 +107,16 @@ def test_cpu_native_occultation_matches_the_scalar_integrand_at_the_same_unit_po
         # Sample the narrow high-mass-ratio branch as well as the broad branch.
         points[1024:, 0] = .9 + .1 * points[1024:, 0]
     points = points[[_CONTACT_POINTS[scenario]]]
-    expected = np.asarray([scalar.log_likelihood(scalar.prior_transform(point)) for point in points])
+    if precision == "float32":
+        expected, rounding = _reference_with_rounding_budget(scalar, points[0], monkeypatch)
+    else:
+        expected, rounding = scalar.log_likelihood(scalar.prior_transform(points[0])), 0.0
     try:
         with models.jax.default_device(models.jax.devices("cpu")[0]):
             actual = NativeUnitCubeBatch(scalar, points)(slice(0, len(points)))
     finally:
         # The compiled scenario-specific executables should not accumulate across cases.
         models.jax.clear_caches()
-    assert np.isfinite(expected).all(), f"expected a supported {scenario} point, got {expected}"
-    np.testing.assert_allclose(actual, expected, rtol=0., atol=tolerance, err_msg=f"{scenario} lnL (nat)")
+    assert np.isfinite(expected), f"expected a supported {scenario} point, got {expected}"
+    np.testing.assert_allclose(actual, [expected], rtol=0., atol=1e-10 + rounding,
+                               err_msg=f"{scenario} lnL (nat)")

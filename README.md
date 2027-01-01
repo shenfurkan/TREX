@@ -267,26 +267,28 @@ its result.
 
 | TOI | Known as | FPP | NFPP | Minutes |
 |---|---|---|---|---|
-| 5960.01 | planet | 3e-13 | < 1e-15 | 12.0 |
-| 5793.01 | planet | 2e-12 | < 1e-15 | 34.5 |
-| 834.01 | planet | < 1e-15 | < 1e-15 | 34.0 |
-| 490.01 | planet | 0.0012 | < 1e-15 | 10.6 |
-| 7058.01 | planet | 0.10 | < 1e-15 | 12.4 |
-| 1201.01 * | planet | 0.033 | 2e-12 | 7.3 |
-| 620.01 | planet | 0.067 | < 1e-15 | 17.3 |
-| 1432.01 * | planet | 0.043 | 1e-12 | 11.0 |
-| 390.01 | false positive | 1.000 | 0.0009 | 20.4 |
-| 2541.01 * | false positive | 1.000 | 1.000 | 5.4 |
+| 5960.01 | planet | 3e-13 | < 1e-15 | 10.8 |
+| 5793.01 | planet | 3e-12 | < 1e-15 | 13.3 |
+| 834.01 | planet | < 1e-15 | < 1e-15 | 7.2 |
+| 490.01 | planet | 0.0011 | < 1e-15 | 9.1 |
+| 7058.01 | planet | 0.10 | < 1e-15 | 11.8 |
+| 1201.01 * | planet | 0.033 | 2e-12 | 7.6 |
+| 620.01 | planet | 0.071 | < 1e-15 | 26.8 |
+| 1432.01 * | planet | 0.043 | 1e-12 | 11.7 |
+| 390.01 | false positive | 1.000 | 0.00085 | 18.0 |
+| 2541.01 * | false positive | 1.000 | 1.000 | 5.9 |
 
-Measured on 31 December 2026 with the 1.0.6 development build, two stars at a time sharing two T4
-cards, downloads not included. Each run used 2.8-5.3 GB of memory.
+Both tables were measured on 1 January 2027 with the 1.0.6 development build, running up to two
+prepared targets at a time on two T4 cards. The times exclude preparation and downloads.
 
 For comparison, Giacalone et al. (2021) call a signal validated when FPP < 0.015 and NFPP < 0.001,
 and a likely planet when FPP < 0.5 and NFPP < 0.001. Those limits were set for TRICERATOPS and have not
 been calibrated for TREX.
 
-**1.0.6 is slower on some stars.** These ten took 121 minutes together with 1.0.5 and 165 now. TOI-5793 and TOI-834, at 14
-and 12 minutes before, account for nearly all of it: their planet explanations now need the slower method.
+**Refinement is faster on this set.** The 24 runs took a combined 319 minutes, down from 403
+minutes for the 31 December development build. TOI-834 took 7 rather than 36 minutes and TOI-5793
+took 13 rather than 37. TOI-620 took 27 rather than 18 minutes: its fast estimate for one
+eclipsing-binary scenario failed the reliability check, and nested sampling added nine minutes.
 
 **1.0.6 is less sure of some planets than 1.0.5 was.** Of the sixteen planets in this table and the next, 1.0.5 gave
 eight an FPP below 0.015; 1.0.6 gives six. TOI-6546 and TOI-7058 moved up. 1.0.5 set
@@ -314,33 +316,34 @@ itself (`lnZ_SEB`).
 
 | TOI | Known as | TREX | TRICERATOPS, five runs |
 |---|---|---|---|
-| 6101.01 | planet | 0.00009 | 0 in all (max 1e-14) |
-| 6434.01 | planet | 0.0029 | 0.0011 - 0.0077, NFPP 5e-6 |
+| 6101.01 | planet | 0.000083 | 0 in all (max 1e-14) |
+| 6434.01 | planet | 0.0033 | 0.0011 - 0.0077, NFPP 5e-6 |
 | 6546.01 * | planet | 0.37 | 0.0077 - 0.081 |
-| 5797.01 | planet | 0.028 | 1 in three, 0 in two |
-| 2548.01 | planet | 0.028 | 0 in all (max 4e-9) |
+| 5797.01 | planet | 0.031 | 1 in three, 0 in two |
+| 2548.01 | planet | 0.026 | 0 in all (max 4e-9) |
 | 7496.01 | planet | 0.12, NFPP 4.9e-5 | 0.38 - 0.43, NFPP 0.36 - 0.42 |
-| 5374.01 | planet | 0.51 | 6e-11 - 0.99 |
-| 5820.01 | planet | 0.47 | 0.0047 - 0.999, NFPP up to 0.999 |
+| 5374.01 | planet | 0.507 | 6e-11 - 0.99 |
+| 5820.01 | planet | 0.476 | 0.0047 - 0.999, NFPP up to 0.999 |
 | 1645.01 | false positive | 1.000 | 1 in all |
 | 4217.01 | false positive | 1.000 | ~1 in all, NFPP 0.998 |
 | 1358.01 | false positive | 1.000 | stopped with an error |
 | 1536.01 | false positive | 1.000 | stopped with an error |
-| 3217.01 * | false positive | 1.000 | 0.24 - 0.73, NFPP 0.0006 - 0.0037 |
-| 5962.01 | false positive | 0.98 | 0.70 - 0.95, NFPP 0.10 - 0.85 |
+| 3217.01 * | false positive | 1.000, NFPP 0.285 | 0.24 - 0.73, NFPP 0.0006 - 0.0037 |
+| 5962.01 | false positive | 0.969, NFPP 0.961 | 0.70 - 0.95, NFPP 0.10 - 0.85 |
 
-All six false positives had TREX FPP of 0.97 or more. Of the eight planets,
+All six false positives had TREX FPP above 0.96. Of the eight planets,
 seven fell below the quoted likely-planet limits
 in TREX; TRICERATOPS did so in all five runs for four of them (TOI-6101, 6434, 6546, 2548).
-TREX also used in-transit and out-of-transit images. Fourteen stars cannot
-establish a population rate.
+For TOI-5374 the light curve also supports a planet around an unresolved companion star.
+TREX used in-transit and out-of-transit images in these runs. Fourteen stars cannot establish a
+population rate.
 
 \* The sectors of these two stars disagree by several minutes. TREX aligned them; the light curve given to TRICERATOPS was
 not aligned.
 
 ## Where we are heading
 
-We want most stars to finish in under 15 minutes (15 of the 24 above already do), a proper
+We want most stars to finish in under 15 minutes (19 of the 24 above already do), a proper
 calibration on many more stars, and support for other telescopes. The physics of a transit is the same whoever is watching.
 TESS is today's data; Roman is the next we have in mind.
 

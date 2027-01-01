@@ -103,17 +103,22 @@ def _kernel_mixture(samples, weights, rng, *, regularize=False):
                          - math.log(count))}
 
 
-def _mixture_draws(mixture, rng, n_draws, ndim):
-    """Draw from the prior/kernel mixture; points outside the cube stay and count in the mean."""
-    uniform = rng.random(n_draws) < _IMPORTANCE_DEFENSIVE_FRACTION
-    draws = rng.random((n_draws, ndim))
-    kernel = ~uniform
-    picks = rng.integers(_IMPORTANCE_CENTRES, size=int(kernel.sum()))
-    steps = rng.standard_normal((picks.size, ndim))
-    for lo in range(0, picks.size, _IMPORTANCE_DENSITY_CHUNK):
+def _kernel_draws(mixture, rng, count):
+    """Draw ``count`` points from the mixture's kernels, in the coordinates it was learned in."""
+    picks = rng.integers(_IMPORTANCE_CENTRES, size=count)
+    steps = rng.standard_normal((count, mixture["centres"].shape[1]))
+    for lo in range(0, count, _IMPORTANCE_DENSITY_CHUNK):
         part = slice(lo, lo + _IMPORTANCE_DENSITY_CHUNK)
         steps[part] = np.einsum("nij,nj->ni", mixture["shapes"][mixture["kernel_of"][picks[part]]], steps[part])
-    draws[kernel] = mixture["centres"][picks] + steps @ mixture["chol"].T
+    return mixture["centres"][picks] + steps @ mixture["chol"].T
+
+
+def _mixture_draws(mixture, rng, n_draws, ndim):
+    """Draw from the prior/kernel mixture; points outside the cube stay and count in the mean."""
+    kernel = np.flatnonzero(rng.random(n_draws) >= _IMPORTANCE_DEFENSIVE_FRACTION)
+    draws = rng.random((n_draws, ndim))
+    part = _kernel_draws(mixture, rng, kernel.size)
+    draws[kernel] = mixture["shape"].inverse(part, draws[kernel]) if "shape" in mixture else part
     return draws, np.flatnonzero(np.all((draws > 0.0) & (draws < 1.0), axis=1))
 
 
@@ -163,8 +168,10 @@ def _device_mixture_log_sum(mixture, points):
     return np.concatenate([np.asarray(part)[:size] for part, size in parts]) if parts else np.empty(0)
 
 
-def _mixture_log_density(mixture, points):
+def _mixture_log_density(mixture, points, log_change=0.0):
     """Log density of the prior/kernel mixture at points inside the unit cube.
+
+    ``log_change`` is the log density of the change to the coordinates the kernels were learned in.
 
     The centre axis is evaluated in cache-sized blocks whose per-draw log-sums
     are combined online, so the largest temporary is ``draw_chunk x centre_block``.
@@ -181,7 +188,7 @@ def _mixture_log_density(mixture, points):
                 terms += mixture["centre_terms"][block]
                 log_sum[part] = np.logaddexp(log_sum[part], logsumexp(terms, axis=1))
     return np.logaddexp(math.log(_IMPORTANCE_DEFENSIVE_FRACTION),
-                        math.log1p(-_IMPORTANCE_DEFENSIVE_FRACTION) + mixture["log_norm"] + log_sum)
+                        math.log1p(-_IMPORTANCE_DEFENSIVE_FRACTION) + mixture["log_norm"] + log_sum + log_change)
 
 
 class _ProposalDensity:
@@ -310,12 +317,16 @@ def _probit_log_density(mixture, points):
     return log_q
 
 
-def _draw_proposal(proposal, samples, weights, rng, n_draws, ndim, prior_coordinates=()):
+def _draw_proposal(proposal, samples, weights, rng, n_draws, ndim, prior_coordinates=(), shape=None):
     """Fit the selected defensive family and draw it; the default calls are unchanged.
 
     ``prior_coordinates`` are drawn from the prior, where their density is one. The kernels learn only
     the others: a coordinate the light curve hardly feels narrows by chance and hides part of the solution.
+    With a ``shape`` the kernels learn the transit's own coordinates (see ``transit_shape``).
     """
+    if shape is not None and proposal == _PROPOSAL_KERNEL_MIXTURE:
+        mixture = {**_kernel_mixture(shape.forward(samples)[0], weights, rng, regularize=True), "shape": shape}
+        return mixture, *_mixture_draws(mixture, rng, n_draws, ndim)
     if prior_coordinates:
         learned = [i for i in range(ndim) if i not in prior_coordinates]
         mixture, part, inside = _draw_proposal(proposal, samples[:, learned], weights, rng, n_draws, len(learned))
@@ -331,6 +342,8 @@ def _draw_proposal(proposal, samples, weights, rng, n_draws, ndim, prior_coordin
 
 def _proposal_log_density(proposal, mixture, points):
     """Log density of the selected defensive family at points inside the cube."""
+    if "shape" in mixture:
+        return _mixture_log_density(mixture, *mixture["shape"].forward(points))
     if "learned" in mixture:
         points = points[:, mixture["learned"]]
     if proposal == _PROPOSAL_PROBIT_GAUSSIAN:

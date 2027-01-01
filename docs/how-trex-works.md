@@ -813,7 +813,20 @@ scenarios while their remaining mass could still clear the 10⁻³ allowance or
 flip the decision. It builds a defensive importance proposal from the retained
 Monte Carlo pilot draws: a kernel density concentrated on the high-weight
 region in occultor radius, eccentricity, argument of periastron, the
-transit-conditioned inclination, and the population/host variates. Each kernel
+transit-conditioned inclination, and the population variates. The kernels do not
+see these parameters one by one. A light curve fixes the light the crossing body
+takes and its speed over the disc, so they learn the body's size relative to its star,
+corrected for the light of a companion or background star in the same image, and, for a
+planet, `e cos ω` and the speed. A crossing star is measured by its mass over the
+crossed star's radius, and its eccentricity and periastron angle form a disc without a
+cut at 0 = 360 degrees. In the parameters themselves every star the target could be, and
+every companion bright enough to dilute the transit, has its own separate solution, and
+a proposal could miss some of them without a sign. The change of variables is exact and belongs to the proposal alone;
+priors, likelihood and the integral stay the same. A planet's free eccentricity fits
+its speed to any star, so there the target's mass and radius are drawn from their
+measured distribution; a close pair is nearly circular and its transit chooses the
+star, so there they are learned as well. A target whose properties are given as
+continuous distributions keeps the parameters themselves. Each kernel
 takes the shape of its nearest neighbours' scatter, so the density follows a
 thin or curved solution (Givens & Raftery 1996); every second kernel is three
 times wider, so the density also covers the tails. Up to 30 tempered passes move

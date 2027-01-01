@@ -189,3 +189,18 @@ def radius_quantile(radius: np.ndarray, M_s: np.ndarray, flatpriors: bool = Fals
     result[high] = branch(radius[high], _P1_HI, _P2_HI, _P3_HI, _A1, _A2, _I1, _I2, _I3, _NORM1)
     result[~high] = branch(radius[~high], _P1_LO, _P2_LO, _P3_LO, _A3, _A4, _I4, _I5, _I6, _NORM2)
     return result
+
+
+def radius_density(radius: np.ndarray, M_s: np.ndarray, flatpriors: bool = False) -> np.ndarray:
+    """Prior density [1/R_earth] at radii [R_earth] inside the support, for host masses [Msun]."""
+    radius, M_s = np.broadcast_arrays(real_array(radius, "radii"), real_array(M_s, "host masses"))
+    if boolean(flatpriors, "flatpriors"):
+        return np.full(radius.shape, 1.0 / (_R_MAX - _R_MIN))
+    taper = np.exp(-np.maximum(radius - _R_G21_MAX, 0.0) / _R_TAIL_SCALE)
+
+    def branch(p1, p2, p3, a1, a2, norm):
+        return norm * np.where(radius <= _R_BREAK1, radius ** p1, a1 * np.where(
+            radius <= _R_BREAK2, radius ** p2, a2 * radius ** p3 * taper))
+
+    return np.where(M_s > RADIUS_PRIOR_M_DWARF_MAXIMUM_MASS_SOLAR,
+                    branch(_P1_HI, _P2_HI, _P3_HI, _A1, _A2, _NORM1), branch(_P1_LO, _P2_LO, _P3_LO, _A3, _A4, _NORM2))

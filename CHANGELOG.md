@@ -31,6 +31,14 @@ literature and the pages under `docs/`.
 - `trex.toi` set the light level outside the eclipses from the median of all points, the transits among them. The level came
   out too high, by 15 to 320 ppm on the stars checked, and every eclipse too shallow by as much; a shallow second eclipse
   could disappear. The level now comes from the points outside the eclipses.
+- The fast refinement stage could miss part of a solution and still state a small error. A target is described by 125
+  possible stars, and each one puts the same transit at another planet radius; a companion whose light dilutes the
+  transit does the same. With a strong signal these are separate solutions, and the stage found only some of them. The
+  planet scenarios of TOI-834 b came out 1.6 to 2.5 times too small, the main one of TOI-5962 b 1.4 times. The stage now
+  learns the size of the crossing body against all the light in the image and, for planets, the speed of the transit.
+  The target-planet evidence for TOI-834 and TOI-5962 agrees with independent integrations. For an eclipsing star
+  beside an unresolved companion as bright as the target, it was still 14 % low on TOI-165, with a stated error of
+  4 %. Correcting the photometric integral alone moved that star's FPP by 0.006.
 - On a processor, a scenario whose nested sampling needed the two confirmation runs stopped the whole calculation with
   `type object 'FunctionCache' has no attribute 'loglike'`. The two ran side by side and shared one record in dynesty; they
   now run one after the other, each with every worker.

@@ -29,6 +29,7 @@ from trex.evidence.nested_controls import (
     _NATIVE_UNIT_LIKELIHOOD_VERSION,
 )
 from trex.evidence.nested_sampling import _cached_importance_block, _worker_pool
+from trex.evidence.transit_shape import TransitShape
 from trex.evidence.importance_proposal import (
     _PROPOSAL_KERNEL_MIXTURE,
     _PROPOSAL_PROBIT_GAUSSIAN,
@@ -143,7 +144,7 @@ def _block_pipeline_metrics(execution):
 
 
 def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None, evaluation_chunk=None,
-                    proposal="kernel-mixture", prior_coordinates=()):
+                    proposal="kernel-mixture", prior_coordinates=(), shape=None):
     """Move the proposal onto the integrand in small tempered passes.
 
     Population Monte Carlo (Cappe et al. 2004, JCGS 13, 907) with adaptive tempering: each pass
@@ -186,7 +187,8 @@ def _adapt_proposal(samples, weights, evaluate, rng, *, timings, checkpoint=None
         if checkpoint is not None:
             checkpoint.retain_adaptation(samples, weights, passes, state, values)
         mixture, draws, inside = _draw_proposal(
-            proposal, samples, weights, rng, controls._IMPORTANCE_ADAPTATION_DRAWS, ndim, prior_coordinates)
+            proposal, samples, weights, rng, controls._IMPORTANCE_ADAPTATION_DRAWS, ndim, prior_coordinates,
+            shape)
         if values.size > inside.size:
             raise ValueError("importance adaptation checkpoint has too many evaluated likelihoods")
         log_l = np.empty(inside.size, dtype=float)
@@ -345,7 +347,10 @@ def _run_importance_sampler(
     rng = np.random.default_rng(random_seed)
     accelerated = native_integrand is not None
     native = native_integrand if accelerated else cpu_native_integrand
-    prior_coordinates = getattr(native, "prior_coordinates", ())
+    # Every route learns the proposal in the same coordinates; only the likelihood's execution differs.
+    integrand = getattr(log_likelihood, "__self__", native)
+    prior_coordinates = getattr(integrand, "prior_coordinates", ())
+    shape = TransitShape.of(integrand)
     runtime = _checkpoint_context.get()
     completed_values = np.empty(0, dtype=float)
     executions = []
@@ -360,7 +365,7 @@ def _run_importance_sampler(
         identity_inputs = (
             "importance", prior_transform, log_likelihood, posteriors, n_dimensions,
             random_seed, rng_identity, int(n_draws), _IMPORTANCE_CENTRES, _IMPORTANCE_DEFENSIVE_FRACTION,
-            stage_identity,
+            stage_identity, *(() if shape is None else ("transit-shape-v2",)),
             # An old approximation must not be mixed with new likelihoods on resume.
             *((_NATIVE_UNIT_LIKELIHOOD_VERSION, "jax-native") if native is not None else ("scalar-cpu",)),
         )
@@ -393,7 +398,7 @@ def _run_importance_sampler(
                     samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
                     proposal=proposal, evaluation_chunk=(
                         _IMPORTANCE_ADAPTATION_DRAWS if accelerated else _IMPORTANCE_EVALUATION_CHUNK * _host_devices()),
-                    prior_coordinates=prior_coordinates,
+                    prior_coordinates=prior_coordinates, shape=shape,
                 )
         else:
             # No native scenario callback: the identical proposal is shaped by
@@ -415,7 +420,7 @@ def _run_importance_sampler(
                 samples, weights, adaptation = _adapt_proposal(
                     samples, weights, adapt, rng, timings=timings, checkpoint=checkpoint,
                     evaluation_chunk=_IMPORTANCE_EVALUATION_CHUNK * workers,
-                    proposal=proposal,
+                    proposal=proposal, prior_coordinates=prior_coordinates, shape=shape,
                 )
                 successful = True
             finally:
@@ -428,7 +433,7 @@ def _run_importance_sampler(
                         pool.join()
                     finally:
                         collect_worker_warnings(spool, workers)
-    mixture, draws, inside = _draw_proposal(proposal, samples, weights, rng, n_draws, ndim, prior_coordinates)
+    mixture, draws, inside = _draw_proposal(proposal, samples, weights, rng, n_draws, ndim, prior_coordinates, shape)
 
     if completed_values.size > inside.size:
         raise ValueError("importance checkpoint progress is incomplete or invalid")
